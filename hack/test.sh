@@ -7,9 +7,21 @@
 # 本脚本用 bash 内建 glob 自动发现所有 go.mod（无需手维护列表），并检查每个模块目录都在根 go.work 的 use 列表里。
 # 另外对不引用本地未发布模块的 module，额外用 GOWORK=off 模拟下游 go get 独立编译。
 #
+# 默认给每个 module 加 -timeout=120s（防止测试死锁无限挂住 CI）；显式传 -timeout 时以传入值为准。
 # 用法：hack/test.sh [额外的 go test 参数，如 -race]
 set -euo pipefail
 shopt -s globstar nullglob
+
+test_args=("$@")
+has_timeout=0
+for a in "$@"; do
+  case "$a" in
+    -timeout* | --timeout*) has_timeout=1 ;;
+  esac
+done
+if [[ "$has_timeout" -eq 0 ]]; then
+  test_args+=(-timeout=120s)
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -40,8 +52,8 @@ done
 
 # 3) 逐 module 跑测试（本地联调走 workspace）
 for d in "${dirs[@]}"; do
-  echo "==> go test ./...  (module: $d)  $*"
-  (cd "$d" && go test "$@" ./...)
+  echo "==> go test ./...  (module: $d)  ${test_args[*]}"
+  (cd "$d" && go test "${test_args[@]}" ./...)
 done
 
 # 4) 对不依赖本地未发布模块的 module，脱离 workspace 模拟下游 go get 编译

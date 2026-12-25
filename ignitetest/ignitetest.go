@@ -7,7 +7,9 @@ package ignitetest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"testing"
 	"time"
@@ -15,16 +17,23 @@ import (
 	"github.com/deeplooplabs/ignite"
 )
 
-// Run 在测试进程内运行 fn。fn 应当在内部调用 ignite.Run，并在 ctx 取消时优雅退出。
+// runWaitTimeout 是 Run 在 t.Cleanup 取消 ctx 后等待 fn 返回的上限。
+const runWaitTimeout = 30 * time.Second
+
+// Run 在测试进程内运行 fn，并注册 t.Cleanup：测试结束时取消 ctx、等待 fn 退出。
 //
-// t.Cleanup 里取消 ctx 并等待 fn 返回；返回非 nil 则 t.Errorf。
+// fn 应当在 ctx 取消后优雅退出并返回 nil（内部调用 ignite.Run 时天然满足）。
+// 若 fn 返回非 nil 或发生 panic，t.Cleanup 会通过 t.Errorf 报出（带 panic 堆栈）。
 // 因为 cleanup 会等 fn 返回，所以 fn 内部注册的日志不会打到已结束的测试上。
 func Run(t testing.TB, fn func(ctx context.Context) error) {
 	t.Helper()
+	if fn == nil {
+		t.Fatal("ignitetest: fn is nil")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- fn(ctx) }()
+	go func() { done <- runGuarded(ctx, fn) }()
 
 	t.Cleanup(func() {
 		cancel()
@@ -33,10 +42,19 @@ func Run(t testing.TB, fn func(ctx context.Context) error) {
 			if err != nil {
 				t.Errorf("ignitetest: run returned error: %v", err)
 			}
-		case <-time.After(30 * time.Second):
-			t.Errorf("ignitetest: run did not return within 30s after cancel")
+		case <-time.After(runWaitTimeout):
+			t.Errorf("ignitetest: run did not return within %s after cancel", runWaitTimeout)
 		}
 	})
+}
+
+func runGuarded(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("ignitetest: fn panicked: %v\n%s", r, debug.Stack())
+		}
+	}()
+	return fn(ctx)
 }
 
 // Logger 返回一个接到 testing.TB 的 logger（-v 可见）。
@@ -51,7 +69,7 @@ func (w *tbWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Recorder 收集生命周期事件，用于断言时序。
+// Recorder 收集生命周期事件，用于断言时序（并发安全）。
 type Recorder struct {
 	mu     sync.Mutex
 	events []ignite.Event
@@ -88,7 +106,7 @@ func (r *Recorder) Kinds() []ignite.EventKind {
 	return kinds
 }
 
-// Wait 轮询直到收集到至少 n 个事件或超时。
+// Wait 轮询直到收集到至少 n 个事件或超时，返回当前已收集事件的副本。
 func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []ignite.Event {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -98,7 +116,8 @@ func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []ignite.Eve
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("ignitetest: only %d event(s) collected within %s, want %d", len(r.All()), timeout, n)
+	all := r.All()
+	t.Fatalf("ignitetest: only %d event(s) collected within %s, want %d", len(all), timeout, n)
 	return nil
 }
 

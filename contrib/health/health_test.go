@@ -21,13 +21,18 @@ func do(h http.Handler) *httptest.ResponseRecorder {
 	return rec
 }
 
-func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]string {
+type body struct {
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks"`
+}
+
+func decode(t *testing.T, rec *httptest.ResponseRecorder) body {
 	t.Helper()
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("响应体不是 JSON：%v（%s）", err, rec.Body.String())
+	var b body
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatalf("响应体不是合法 JSON：%v（%s）", err, rec.Body.String())
 	}
-	return body
+	return b
 }
 
 func blockingUnit() ignite.Unit {
@@ -39,7 +44,9 @@ func blockingUnit() ignite.Unit {
 
 func TestLivenessAlwaysOK(t *testing.T) {
 	h := ignite.NewHealth()
-	h.Add("bad", func(ctx context.Context) error { return errors.New("nope") })
+	if err := h.Add("bad", func(ctx context.Context) error { return errors.New("nope") }); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := do(health.LivenessHandler(h))
 	if rec.Code != http.StatusOK {
@@ -56,13 +63,14 @@ func TestReadinessStates(t *testing.T) {
 		}
 		return nil
 	})
+	h.Add("always-ok", func(ctx context.Context) error { return nil })
 
 	// starting
 	rec := do(health.ReadinessHandler(h))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("starting 时 readiness = %d, want 503", rec.Code)
 	}
-	if got := decode(t, rec)["status"]; got != "starting" {
+	if got := decode(t, rec).Status; got != "starting" {
 		t.Errorf("status = %q, want starting", got)
 	}
 
@@ -81,21 +89,22 @@ func TestReadinessStates(t *testing.T) {
 		t.Fatal("未进入 running 状态")
 	}
 
-	// running + healthy
+	// running + healthy：checks 里两项都是 "ok"
 	rec = do(health.ReadinessHandler(h))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("healthy 时 readiness = %d, want 200", rec.Code)
+	b := decode(t, rec)
+	if rec.Code != http.StatusOK || b.Status != "ok" || b.Checks["dep"] != "ok" || b.Checks["always-ok"] != "ok" {
+		t.Fatalf("healthy readiness = %d %v, want 200 ok 且逐项 checks 为 ok", rec.Code, b)
 	}
 
-	// running + unhealthy
+	// running + unhealthy：失败项显示原因，通过项仍显示 ok
 	fail.Store(true)
 	rec = do(health.ReadinessHandler(h))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unhealthy 时 readiness = %d, want 503", rec.Code)
+	b = decode(t, rec)
+	if rec.Code != http.StatusServiceUnavailable || b.Status != "unhealthy" {
+		t.Fatalf("unhealthy readiness = %d %v, want 503 unhealthy", rec.Code, b)
 	}
-	body := decode(t, rec)
-	if body["status"] != "unhealthy" || body["error"] == "" {
-		t.Errorf("响应体 = %v, want status=unhealthy 且带 error", body)
+	if b.Checks["dep"] != "connection refused" || b.Checks["always-ok"] != "ok" {
+		t.Errorf("checks 内容不符预期：%v", b.Checks)
 	}
 
 	// draining
@@ -107,7 +116,7 @@ func TestReadinessStates(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("draining 时 readiness = %d, want 503", rec.Code)
 	}
-	if got := decode(t, rec)["status"]; got != "draining" {
+	if got := decode(t, rec).Status; got != "draining" {
 		t.Errorf("status = %q, want draining", got)
 	}
 }
@@ -142,5 +151,47 @@ func TestReadinessCheckTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("检查超时未生效，耗时 %s", elapsed)
+	}
+}
+
+func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
+	h := ignite.NewHealth()
+	release := make(chan struct{})
+	defer close(release) // 清理测试 goroutine
+	// 故意写一个完全无视 ctx 的坏检查项
+	h.Add("stuck-dep", func(ctx context.Context) error {
+		<-release
+		return nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit()},
+			ignite.WithSignals(), ignite.WithHealth(h))
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for h.State() != ignite.StateRunning && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	start := time.Now()
+	rec := do(health.ReadinessHandler(h, health.WithCheckTimeout(30*time.Millisecond)))
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("卡死检查项应导致 503，实际 %d", rec.Code)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("检查项无视 ctx 时 handler 仍应按预算返回，实际耗时 %s", elapsed)
+	}
+	b := decode(t, rec)
+	if b.Status != "unhealthy" || b.Checks["stuck-dep"] == "" || b.Checks["stuck-dep"] == "ok" {
+		t.Fatalf("超时项应在 checks 中体现错误，实际 %v", b)
 	}
 }

@@ -8,7 +8,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | 核心模型：`Unit` / `Closer` / `Health` / `Event` / `Run` + 9 个选项；关停五阶段状态机；生命周期事件；内核准入标准 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 核心模型：`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项；关停五阶段状态机；生命周期事件；内核准入标准 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置契约：静态 `Load` + 动态 `Store[T]` 快照 |
 | [docs/COVERAGE.md](docs/COVERAGE.md) | lynx 功能集覆盖复核与决议记录 |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | 从 lynx 迁移：完整示例、逐项映射、Wire 集成、渐进桥接 |
@@ -45,7 +45,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
 多 module 仓库下 `./...` 不会跨 module，直接 `go test ./...` 会漏测 `contrib/` 下的独立模块。统一用：
 
 ```bash
-bash hack/test.sh          # 逐 module 跑测试 + 独立 module 的 GOWORK=off 编译校验
+bash hack/test.sh          # 逐 module 跑测试（默认 -timeout=120s）+ 独立 module 的 GOWORK=off 编译校验
 bash hack/test.sh -race    # 加竞态检测
 ```
 
