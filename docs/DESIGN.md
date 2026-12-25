@@ -363,7 +363,9 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 | `health.LivenessHandler(h)` | 恒 200 | 只反映进程存活，**绝不调用业务 check** |
 | `health.ReadinessHandler(h)` | `State() == StateRunning` 且 `Check(ctx) == nil` | `starting` / `draining` / 任一 check 失败或超时 → 503 |
 
-默认响应体 `{"status":"ok|starting|draining","checks":{"postgres":"ok"}}`（失败项写错误文本），默认 check 超时 2s，均可覆盖。不用 `contrib/health` 也完全可以：自己读 `h.State()` + `h.Check(ctx)` 就能接 gRPC health、Prometheus、Consul。
+默认响应体 `{"status":"ok|starting|draining|unhealthy","error":"postgres: connection refused"}`（失败项已在 `error` 里带名字前缀），默认 check 超时 2s，均可覆盖。不用 `contrib/health` 也完全可以：自己读 `h.State()` + `h.Check(ctx)` 就能接 gRPC health、Prometheus、Consul。
+
+> 待办：核心的 `Check` 只返回 `errors.Join`，所以目前无法逐项列出"哪些通过、哪些失败"。要支持 `{"checks":{"postgres":"ok"}}` 这种响应体，需要在核心加一个返回结构化结果的方法（`Report`）。在加之前，实现保持简单。
 
 `Health` 与 `Run` 通过 `WithHealth` 绑定；不传则 `Run` 不接触任何健康状态，应用也完全可以不要健康端点。
 
@@ -525,7 +527,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
 | `contrib/wire` | `wireapp.App{ Units []ignite.Unit; Closers []ignite.Closer; Health *ignite.Health; Options []ignite.Option }` + `wireapp.Run(ctx, app)` + provider 适配器 | **不接管生命周期**：Wire 生成的 `cleanup` 就是 `run()` 里的 `defer cleanup()`（顺序天然 LIFO，与 `Closer` 栈一致）。只提供聚合结构、`Close(ctx) error` → Wire `func()` cleanup 的适配器、示例 `wire.Build` 模板。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
-| `contrib/eventbus` | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`Bus` / `Transport` / `Delivery` / `Topic[T]` / `Event[T]` / `RawEvent` / `Invoke` | 继承 lynx 内核，剥离三级隐式 Bus 解析、`lynx.*` 内建 topic、`EventHandler` 四方法 + `Init` 壳 |
+| `contrib/eventbus` | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`Bus` / `Transport` / `Topic[T]` / `Event[T]` / `RawEvent` / `Invoke` | 继承 lynx 内核，剥离三级隐式 Bus 解析、`lynx.*` 内建 topic、`EventHandler` 四方法 + `Init` 壳。**骨架阶段的取舍**：扇出是并发的（一个 handler 失败不影响其他），因此没有 lynx 的 `ContinueOnError`；`WithMaxInFlight` / `WithAutoAck` / `WithRetry` / `WithHandlerTimeout` 已实现；内存 transport 没有 ack 语义（失败不重投，重试只在 `Invoke` 内）；`transport.Subscribe` 在持有 bus 锁时调用以避免并发重复建订阅。尚未实现：配置路由（`Resolver` / `TopicConfig`）、重投限流、OTel middleware |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h)` | 默认 JSON + 2s check 超时，可覆盖 |
 | `contrib/httpx` / `grpcx` | `Unit(srv, ln)` | 见 §7 |
 | `ignitetest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine + `t.Cleanup` 取消 + 等返回 + 断言 nil；`Logger`：接到 `testing.TB`；`Recorder`：收集 `Event` 供顺序断言 |
