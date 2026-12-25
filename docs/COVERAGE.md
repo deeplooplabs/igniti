@@ -82,7 +82,7 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 |---|---|---|
 | `server/http`：`Server`（Init/Start/Stop、`Addr`/`AdvertiseAddr`/`Ready`、`ListenerFunc`、Stop-before-Start 竞态守卫） | `contrib/http`（`package http`，`New(srv, ln) *Unit`；提前 Listen，15 行） | contrib（核心扩展 module） |
 | `server/http`：middleware / recovery / requestid / requestlog / ratelimit（+ keyed）/ errors（`StatusError` / `ErrorHandler` / `HandleFunc`） | 标准 `func(http.Handler) http.Handler` 组合；`contrib/http` 提供开箱集合 | contrib（核心扩展 module） |
-| `server/grpc`：`Server` + interceptor（requestid） | `contrib/grpc`（`package grpc`，`New(srv, ln)`：`Serve` / `GracefulStop`，预算到期 `Stop`） | contrib（独立 module） |
+| `server/grpc`：`Server` + interceptor（requestid） | **`contrib/grpc`（已实现）**（`package grpc`，`New(srv, ln)`：`Serve` / `GracefulStop`，预算到期强制 `Stop`） | contrib（独立 module） |
 | `client/http`（retry、circuitbreaker）、`client/grpc` | 与生命周期无关的纯库：直接用 gobreaker/backoff，或 `contrib/client`（可选） | contrib / 不做 |
 | `contrib/registry`：`Registry` / `Discovery` / `Watcher` / `Advertiser` / `Registrar` / `Resolver` / `Picker` / `KeyedPicker` / DNS / `grpc_resolver` / `http_transport` / `PullPolicy` | `contrib/registry` 整体保留；**Registrar 的注销 = `WithDrain` 动作**；endpoint 因提前 Listen 立即可知（`waitForEndpoints` 50ms 轮询消失） | contrib |
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
@@ -129,3 +129,27 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 其中纯标准库的轻量适配（`http` / `health` / `clock` / `ordered`）合并进核心扩展 module `contrib`，其余各自独立 `go.mod`（module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
 需要新增的部件全部在 contrib 或测试配套层，**核心保持"监督 + 状态 + 事件"三件事，零第三方依赖、不 import `net/http`**。
+
+## 8. 模块落地状态（截至第二批模块补齐）
+
+| 包 | Module 归属 | 第三方依赖 | 状态 |
+|---|---|---|---|
+| `ignite`（核心）+ `ignitetest` | 核心 module | 无 | 已实现（测试含 `-race`） |
+| `contrib/http` | 核心扩展 module `contrib` | 无 | 已实现 |
+| `contrib/health` | 核心扩展 module `contrib` | 无（import 核心） | 已实现（待办：`Report` 逐项 checks map） |
+| `contrib/ordered` | 核心扩展 module `contrib` | 无 | 已实现 |
+| `contrib/debug` | 核心扩展 module `contrib` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
+| `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
+| `contrib/clock` | 独立 module（require 空） | 无 | 已实现（拆为独立模块供 schedule/cluster 按需引用） |
+| `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
+| `contrib/eventbus` | 独立 module | 无 | 内核与内存实现已实现；Kafka 驱动与 OTel 中间件未实现 |
+| `contrib/grpc` | 独立 module | `google.golang.org/grpc` | 已实现（v1.80.0，`go 1.25` 兼容；测试含优雅等待在途 RPC 与预算耗尽强断） |
+| `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `clock` | 已实现 |
+| `contrib/registry` | 独立 module | 无（含内存 Backend/Discovery） | 接口 + Registrar + 内存实现已实现；Consul / Redis / DNS 后端未实现 |
+| `contrib/cluster` | 独立 module | 本地 `clock`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
+
+**尚未实现**（依赖真实外部基础设施或重型 SDK，留待下一批）：
+- `messaging-kafka`（`eventbus.Transport` 的 Kafka 实现：producer/consumer/消费组/SASL/TLS，需要真实 broker 联调验证语义）
+- `telemetry`（OTel 显式 middleware 与 provider 生命周期）
+- `registry` / `cluster` 的外部后端实现（Consul、etcd、Redis）以及客户端 `resolver`/`picker`
+- `client`（retry/circuitbreaker 包装）——建议直接用现成库，非必要不包

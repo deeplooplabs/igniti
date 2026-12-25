@@ -3,13 +3,21 @@ go 1.25
 // 本地多模块联调工作区（不影响下游 go get 用户）。
 //
 // 关键：use 只声明主模块，不会替换模块图里 require 的版本节点。子模块 require 一个尚未发布的
-// 核心版本时，MVS 仍会去远端拉该版本 go.mod —— 因此必须在 go.work 里写"按版本"的 replace。
+// 本地模块版本时，MVS 仍会去远端拉该版本 go.mod —— 因此必须在 go.work 里写"按版本"的 replace。
 // replace 绝不写进任何 go.mod：go.mod 的 replace 会被下游忽略，导致"仓库内能编译、下游失败"。
 use (
 	.
 	./contrib
+	./contrib/clock
 	./contrib/config
 	./contrib/eventbus
+	./contrib/grpc
+	./contrib/schedule
+	./contrib/registry
+	./contrib/cluster
 )
 
-replace github.com/deeplooplabs/ignite v0.1.0 => .
+replace (
+	github.com/deeplooplabs/ignite v0.1.0 => .
+	github.com/deeplooplabs/ignite/contrib/clock v0.1.0 => ./contrib/clock
+)

@@ -493,22 +493,29 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 ├─ hack/test.sh        逐 module 跑测试的脚本（./... 不跨 module，单跑根目录会漏测）
 └─ contrib/
    ├─ go.mod           module github.com/deeplooplabs/ignite/contrib（核心扩展 module）
-   │                   require：仅 github.com/deeplooplabs/ignite（零第三方）
-   ├─ http/            *http.Server → Unit 适配器（package http）     ┐
-   ├─ health/          Readiness / Liveness handler（import 核心）     ├ 同属核心扩展 module
-   ├─ clock/           时间接缝 + 公开 Fake（不 import 核心）           │
-   ├─ ordered/         顺序启动组合子（不 import 核心）                ┘
-   ├─ config/          module .../ignite/contrib/config（独立 go.mod）require yaml.v3
-   ├─ eventbus/        module .../ignite/contrib/eventbus（独立 go.mod）require 为空（不 import 核心）
-   └─ <未来按需新建>    有第三方依赖的适配器一律独立 module 目录：
-                       grpc/（grpc）、wire/、registry/、cluster/、schedule/、
-                       messaging-kafka/（kafka 驱动）、telemetry/（OTel）、debug/（若引第三方）、client/
+   │                   require：仅核心 ignite（零第三方）
+   ├─ http/            *http.Server → Unit 适配器（package http）   ┐
+   ├─ health/          Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
+   ├─ ordered/         顺序启动组合子（不 import 核心）              │
+   ├─ debug/           pprof + /loglevel（slog.LevelVar）+ /version   │
+   ├─ wire/            Cleanup 幂等关闭适配器（不 import 核心）       ┘
+   ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
+   │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
+   ├─ config/          独立 module（go.mod）：require yaml.v3
+   ├─ eventbus/        独立 module（go.mod）：require 空（不 import 核心）
+   ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
+   ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 clock 模块
+   ├─ cluster/         独立 module（go.mod）：require 本地 clock 模块（零第三方）
+   ├─ registry/        独立 module（go.mod）：require 空（含内存 Backend/Discovery）
+   └─ <未来按需新建>    有重型第三方依赖 / 需要真实外部服务的适配器各自独立 module：
+                       messaging-kafka/（kafka 客户端）、telemetry/（OTel SDK）、registry-<backend>/、cluster-<backend>/
 ```
 
 **module 切分规则（4 条硬规矩）**：
 
 1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
-   - 纯标准库、API 面极小、与核心契约一一对应的薄适配（`http`/`health`/`clock`/`ordered`）→ 合并进 `contrib` 扩展 module：用户一次 `go get .../contrib` 拿到全部薄适配，**只多一个 require 且零第三方**，发版只需打一组 tag。
+   - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）→ 合并进 `contrib` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
+   - **被多个独立 module 共用的纯标准库基础件（如 `clock`）单独拆成零依赖 module**：否则 `schedule` / `cluster` 为了引一个 `Clock` 接口就得 `require` 整个扩展 module（连带核心版本），徒增耦合。
    - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`eventbus`）→ 各自独立 `go.mod`，按需 `go get`。
 2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/http` 属于 module `.../ignite/contrib`，import path 就是 `.../ignite/contrib/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
@@ -524,8 +531,8 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 **测试纪律（多 module 最容易踩的坑）**：
 
 `./...` **不会跨 module 边界**。在仓库根跑 `go test ./...` 只会测核心 module，`contrib/config`、`contrib/eventbus` 会被**静默跳过**。所以：
-- 本地与 CI 统一用 **`bash hack/test.sh`**（自动遍历所有 `go.mod` 逐 module 跑 `go test`，并对不依赖核心的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。
-- 新增独立 `go.mod` 时同步把它加进 `hack/test.sh` 的列表与 `go.work` 的 `use`。
+- 本地与 CI 统一用 **`bash hack/test.sh`**（用 bash 内建 `globstar` **自动发现**所有 `go.mod` 逐 module 跑测试，校验每个模块目录都在 `go.work` 的 `use` 中，并对不依赖本地未发布模块的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。
+- 新增独立 `go.mod` 时**只需把它加进 `go.work` 的 `use`**；若它 `require` 了本地尚未打 tag 的兄弟模块，在 `go.work` 里加对应的按版本 `replace`（`hack/test.sh` 会自动检查遗漏并跳过对它的 `GOWORK=off` 校验）。
 
 **为什么这么做（lynx 实测对照，非空谈）**：
 
@@ -569,13 +576,19 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 
 | 包 | 核心 API | 说明 |
 |---|---|---|
-| `contrib/ordered` | `ordered.Group(name string, units ...Unit) Unit` | 顺序启动（前一个 `Ready()` 关闭后才启动下一个；未实现可选接口 `interface{ Ready() <-chan struct{} }` 则视为"已调用 `Run`"），**逆序** `Shutdown`，共享框架给的 `sctx` 预算。文档必须写明：这是唯一一处"顺序"语义，且串行 Shutdown 下前一个吃光预算会影响后一个 |
+| `contrib/ordered` | `ordered.New(name string, units ...Unit) *ordered.Group` | 顺序启动（前一个 `Ready()` 关闭后才启动下一个；未实现可选接口 `Ready() <-chan struct{}` 则视为"已调用 `Run`"），**逆序** `Shutdown`，共享框架给的 `sctx` 预算。文档写明：这是唯一一处"顺序"语义，且串行 Shutdown 下前一个吃光预算会影响后一个 |
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
-| `contrib/wire` | `wireapp.App{ Units []ignite.Unit; Closers []ignite.Closer; Health *ignite.Health; Options []ignite.Option }` + `wireapp.Run(ctx, app)` + provider 适配器 | **不接管生命周期**：Wire 生成的 `cleanup` 就是 `run()` 里的 `defer cleanup()`（顺序天然 LIFO，与 `Closer` 栈一致）。只提供聚合结构、`Close(ctx) error` → Wire `func()` cleanup 的适配器、示例 `wire.Build` 模板。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
+| `contrib/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
 | `contrib/eventbus` | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`Bus` / `Transport` / `Topic[T]` / `Event[T]` / `RawEvent` / `Invoke` | 继承 lynx 内核，剥离三级隐式 Bus 解析、`lynx.*` 内建 topic、`EventHandler` 四方法 + `Init` 壳。**骨架阶段的取舍**：扇出是并发的（一个 handler 失败不影响其他），因此没有 lynx 的 `ContinueOnError`；`WithMaxInFlight` / `WithAutoAck` / `WithRetry` / `WithHandlerTimeout` 已实现；内存 transport 没有 ack 语义（失败不重投，重试只在 `Invoke` 内）；`transport.Subscribe` 在持有 bus 锁时调用以避免并发重复建订阅。尚未实现：配置路由（`Resolver` / `TopicConfig`）、重投限流、OTel middleware |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h)` | 默认 JSON + 2s check 超时，可覆盖 |
-| `contrib/http`（核心扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7；独立 module 的 `grpc` 未来同理：`grpc.New(srv, ln) *grpc.Unit` |
+| `contrib/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
+| `contrib/grpc`（独立 module） | `ignitegrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Run` 调 `Serve`（归一化 `ErrServerStopped`）；`Shutdown` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Shutdown` 的 ctx 决定优雅预算，重复/并发幂等 |
+| `contrib/schedule`（独立 module） | `schedule.New(opts...)`、`s.Cron(spec, fn, taskOpts...)`、`s.Every(d, fn, ...)`、`Remove(id)` | `Scheduler` 本身是 Unit（一次 Run）；无 `Init`；任务 ctx 派生自 Run 的 ctx（Shutdown 先停触发 → 取消任务 ctx → 在预算内等在途）；`WithExclusive` 本实例跳过重叠、`WithLock(Locker, key)` 显式跨实例互斥；cron 解析用 `robfig/cron/v3`（零传递依赖），时间源用 `clock.Clock`（Fake 可确定性测试） |
+| `contrib/registry`（独立 module） | `NewRegistrar(backend, inst, opts...)`（`Run`/`Shutdown` + `Deregister(ctx)`）、`Backend`/`Discovery`/`Watcher`、`NewMemory()` | Registrar 本身是 Unit；注销幂等且 `WithDrain(reg.Deregister)` 与 `Shutdown` 共享同一次执行，注销开始后立刻停发心跳；`inst.Addr` 装配时给定（提前 Listen，无轮询）；`Backend` 显式要求 Register/Deregister 幂等 |
+| `contrib/cluster`（独立 module） | `NewSingleton(name, elector, term TermFunc, opts...)`、`Elector`/`Lease` 接口、`NewMemoryElector(...)`（含 TTL 与 fencing） | Singleton 是 Unit。每次当选**全新调用** `term(termCtx)`（局部状态天然全新，杜绝跨任期 `doneOnce`/`taskCtx` 残留）；丢租约先取消 termCtx **并 join 任期退出**再竞选，结构上消除脑裂双跑；term 自然返回 nil → 释放租约并返回 nil；panic recover 成错误；Shutdown 有预算上界 |
+| `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h)` | 默认 JSON + 2s check 超时，可覆盖 |
+| `contrib/debug`（扩展 module 内） | `debug.New(opts...) http.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
 | `ignitetest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine + `t.Cleanup` 取消 + 等返回 + 断言 nil；`Logger`：接到 `testing.TB`；`Recorder`：收集 `Event` 供顺序断言 |
 
 `ignitetest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
