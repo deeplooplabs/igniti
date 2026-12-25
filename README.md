@@ -23,6 +23,8 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
 ├─ go.work       本地多模块联调工作区（含本地路径 replace，不影响下游）
 ├─ hack/test.sh  全模块测试脚本
 ├─ hack/kafka-it.sh  Kafka 真实 broker 集成测试脚本（自动起/清理 Docker KRaft Kafka）
+├─ _examples/      常见场景示例（每个子目录是独立 go.mod；_ 前缀使根 module ./... 自动忽略它们）
+│  ├─ http/  lifecycle/  messaging/  messaging-kafka/  schedule/  ha/  grpc/  testing/
 └─ contrib/
    ├─ module github.com/deeplooplabs/ignite/contrib（核心扩展 module，零第三方）
    │  ├─ http/      *http.Server → Unit 适配器（包名 http，构造函数 New）
@@ -44,9 +46,26 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
 
 核心的依赖图是平的：子包不需要 import 核心（结构化类型），核心也不 import 任何子包。
 
+## 示例（[`_examples/`](_examples/)）
+
+8 个常见场景的可运行示例，**每个目录独立一个 module**（只声明自己用到的依赖），并全部纳入根 `go.work` 与 `hack/test.sh`：
+
+| 示例 | 场景 |
+|---|---|
+| [`http`](_examples/http/) | HTTP 微服务：静态配置、探针、独立运维端口（`/loglevel`/pprof）、摘流优雅停机、LIFO 关资源 |
+| [`lifecycle`](_examples/lifecycle/) | 自然完成不拖死别人、fail-fast 跳过 drain、`context.Cause`、自定义取消原因与 LIFO 关闭 |
+| [`messaging`](_examples/messaging/) | 内存消息引擎开箱即跑：Publishers/Subscriptions 分工、Retry + DLQ、按 Key 顺序并发、零自动 header |
+| [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 Client、`WithClosers(kc, pubs)`、位点 Flush |
+| [`schedule`](_examples/schedule/) | 定时调度：`Every`/`Cron`、`WithExclusive`、`WithTaskTimeout`、`WithLock` 接缝、`clock.Fake` 测试 |
+| [`ha`](_examples/ha/) | 高可用：注册 + `WithDrain(Deregister)` 摘流 + `Singleton` 选主单活切换不双跑 |
+| [`grpc`](_examples/grpc/) | gRPC：免 protoc 手写 `ServiceDesc`、`GracefulStop` 与预算耗尽强制 `Stop` |
+| [`testing`](_examples/testing/) | 测试范式：`ignitetest` 三件套边界、`clock.Fake` 无 sleep 定时测试、`httptest` 探针、`t.Parallel` |
+
+在每个示例目录下 `go run .` 即可运行（除 `messaging-kafka` 需先 `docker compose up -d` 外，其余全部零外部依赖）。各示例的测试同样带 `-race` 可独立运行。
+
 ## 测试
 
-多 module 仓库下 `./...` 不会跨 module，直接 `go test ./...` 会漏测 `contrib/` 下的独立模块。统一用：
+多 module 仓库下 `./...` 不会跨 module（且根目录 `./...` 还会忽略 `_` 前缀的 `_examples`），直接 `go test ./...` 会漏测 `contrib/` 与 `_examples/` 下的全部独立模块。统一用 `hack/test.sh`（自动发现所有 `go.mod`、校验都在 `go.work` 的 `use` 中并逐个进入模块目录跑测试）：
 
 ```bash
 bash hack/test.sh          # 逐 module 跑测试（默认 -timeout=120s）+ 独立 module 的 GOWORK=off 编译校验

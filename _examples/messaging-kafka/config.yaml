@@ -1,0 +1,15 @@
+kafka:
+  brokers:
+    - "127.0.0.1:19092"
+  client_id: "ignite-example-kafka"
+orders_physical: "orders-v1"
+dlq_physical: "orders-dlt-v1"
+group: "order-worker"
+dlq_group: "dlq-inspector"
+retry_attempts: 3
+retry_delay: 50ms
+concurrency: 4
+drain_timeout: 3s
+receiver_close_timeout: 5s
+shutdown_timeout: 15s
+publish_demo: true

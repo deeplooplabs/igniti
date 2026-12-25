@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/ignitetest"
+)
+
+// traceLog 并发安全地记录步骤顺序。
+type traceLog struct {
+	mu    sync.Mutex
+	steps []string
+	ch    chan string
+}
+
+func newTraceLog() *traceLog { return &traceLog{ch: make(chan string, 256)} }
+
+func (l *traceLog) add(s string) {
+	l.mu.Lock()
+	l.steps = append(l.steps, s)
+	l.mu.Unlock()
+	select {
+	case l.ch <- s:
+	default:
+	}
+}
+
+func (l *traceLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, len(l.steps))
+	copy(out, l.steps)
+	return out
+}
+
+func (l *traceLog) indexOf(step string) int {
+	for i, s := range l.snapshot() {
+		if s == step {
+			return i
+		}
+	}
+	return -1
+}
+
+func waitForStep(t *testing.T, ch <-chan string, want string) {
+	t.Helper()
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case s := <-ch:
+			if s == want {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for step %q", want)
+		}
+	}
+}
+
+func TestNaturalCompletionDoesNotStopOthers(t *testing.T) {
+	trace := newTraceLog()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	cfg := Config{TickEvery: 15 * time.Millisecond, DrainWait: 30 * time.Millisecond}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	go func() {
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add}, ignite.WithSignals())
+	}()
+
+	// 等一次性迁移任务自然完成。
+	waitForStep(t, trace.ch, "migrate:done")
+	ticksAfterMigrate := 0
+	deadline := time.After(2 * time.Second)
+	for ticksAfterMigrate < 3 {
+		select {
+		case s := <-trace.ch:
+			if s == "worker:tick" {
+				ticksAfterMigrate++
+			}
+		case <-deadline:
+			t.Fatal("migrate returning nil wrongly stopped the worker")
+		}
+	}
+
+	// 外部 ctx 取消（等价于收到 SIGINT/SIGTERM）：返回 nil。
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("graceful shutdown returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+
+	// 顺序契约：drain 在 unit 停止之前；Closer 在所有 Shutdown 之后；LIFO 先关 cache 后关 db。
+	idxDrain := trace.indexOf("drain:deregister")
+	idxShutdown := trace.indexOf("worker:shutdown:done")
+	idxCloseCache := trace.indexOf("close:cache")
+	idxCloseDB := trace.indexOf("close:db")
+	if idxDrain < 0 || idxShutdown < 0 || idxCloseCache < 0 || idxCloseDB < 0 {
+		t.Fatalf("missing expected steps in trace: %v", trace.snapshot())
+	}
+	if !(idxDrain < idxShutdown && idxShutdown < idxCloseCache && idxCloseCache < idxCloseDB) {
+		t.Fatalf("unexpected order: drain=%d shutdown=%d cache=%d db=%d (steps=%v)",
+			idxDrain, idxShutdown, idxCloseCache, idxCloseDB, trace.snapshot())
+	}
+}
+
+func TestFailFastSkipsDrainButStillShutsDownAndCloses(t *testing.T) {
+	trace := newTraceLog()
+	causeCh := make(chan error, 1)
+	cfg := Config{TickEvery: 10 * time.Millisecond, DrainWait: 200 * time.Millisecond, FailAfter: 50 * time.Millisecond}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 父 ctx 不取消：关停完全由 flaky Unit 的失败触发。
+	err := run(context.Background(), cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, ignite.WithSignals())
+	if !errors.Is(err, ErrUpstreamDown) {
+		t.Fatalf("run error = %v, want wrapping ErrUpstreamDown", err)
+	}
+
+	// 异常失败跳过 drain（不重跑摘流窗口白等 200ms），但 Shutdown 与 Closers 照常执行。
+	if trace.indexOf("drain:deregister") != -1 {
+		t.Fatalf("drain must be skipped on failure, got trace: %v", trace.snapshot())
+	}
+	idxShutdown := trace.indexOf("worker:shutdown:done")
+	idxCloseCache := trace.indexOf("close:cache")
+	idxCloseDB := trace.indexOf("close:db")
+	if idxShutdown < 0 || !(idxShutdown < idxCloseCache && idxCloseCache < idxCloseDB) {
+		t.Fatalf("Shutdown and Closers must still run after failure: %v", trace.snapshot())
+	}
+
+	// workCtx 的取消原因透传了触发失败的错误。
+	select {
+	case cause := <-causeCh:
+		if !errors.Is(cause, ErrUpstreamDown) {
+			t.Fatalf("worker observed cause = %v, want ErrUpstreamDown", cause)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker never observed workCtx cause")
+	}
+}
+
+func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
+	trace := newTraceLog()
+	causeCh := make(chan error, 1)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	errMaintenance := errors.New("rolling restart maintenance")
+	done := make(chan error, 1)
+	cfg := Config{TickEvery: 20 * time.Millisecond, DrainWait: 10 * time.Millisecond}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	go func() {
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, ignite.WithSignals())
+	}()
+
+	waitForStep(t, trace.ch, "worker:start")
+	cancel(errMaintenance)
+
+	select {
+	case err := <-done:
+		// 非 context.Canceled 的自定义优雅关停原因会计入 Run 返回值，方便直接决定进程退出码。
+		if !errors.Is(err, errMaintenance) {
+			t.Fatalf("run error = %v, want wrapping errMaintenance", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not return after custom cause cancel")
+	}
+
+	select {
+	case cause := <-causeCh:
+		if !errors.Is(cause, errMaintenance) {
+			t.Fatalf("context.Cause(workCtx) = %v, want errMaintenance", cause)
+		}
+	default:
+		t.Fatal("worker did not report context.Cause")
+	}
+	// 自定义 cause 仍属优雅触发，drain 照跑。
+	if trace.indexOf("drain:deregister") < 0 {
+		t.Fatalf("custom cause cancel is graceful, drain should run: %v", trace.snapshot())
+	}
+}
+
+func TestEventsWithIgnitetest(t *testing.T) {
+	rec := ignitetest.Events()
+	cfg := Config{TickEvery: 50 * time.Millisecond, DrainWait: 0}
+
+	// ignitetest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
+	ignitetest.Run(t, func(ctx context.Context) error {
+		return run(ctx, cfg, ignitetest.Logger(t), Hooks{},
+			ignite.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
+			ignite.WithEvents(rec.Sink()),
+		)
+	})
+
+	// 契约保证：EventAppRunning 第一个发出，随后主 goroutine 按 units 切片顺序同步发 EventUnitStart。
+	// 事件 sink 是同步串行调用的，所以这里无需 sleep 等异步队列，Wait 到 3 条即可确定性断言。
+	events := rec.Wait(t, 2*time.Second, 3)
+	if events[0].Kind != ignite.EventAppRunning {
+		t.Fatalf("events[0].Kind = %v, want EventAppRunning", events[0].Kind)
+	}
+	if events[1].Kind != ignite.EventUnitStart || events[1].Unit != "migrate" {
+		t.Fatalf("events[1] = %+v, want EventUnitStart for migrate", events[1])
+	}
+	if events[2].Kind != ignite.EventUnitStart || events[2].Unit != "worker" {
+		t.Fatalf("events[2] = %+v, want EventUnitStart for worker", events[2])
+	}
+}

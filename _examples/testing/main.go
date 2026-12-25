@@ -1,0 +1,44 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"syscall"
+	"time"
+
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/clock"
+	"github.com/deeplooplabs/ignite/contrib/health"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
+)
+
+// 本示例的重点是 app_test.go（测试范式）；main.go 只是让它也能直接 go run 起来观察。
+func main() {
+	h := ignite.NewHealth()
+
+	// 用 mux 把同一个 Health 暴露到真实端口 18081，便于手动 curl 探针。
+	mux := http.NewServeMux()
+	mux.Handle("GET /healthz/live", health.LivenessHandler(h))
+	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+	ln, err := net.Listen("tcp", "127.0.0.1:18081")
+	if err != nil {
+		panic(err)
+	}
+	probeUnit := ignite.Named("probe-http", ignitehttp.New(&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}, ln))
+
+	deps := Deps{
+		Health: h,
+		Clock:  clock.Real(),
+		// 探针 HTTP 也作为 ExtraUnit 并入同一个 Health 监督（shutdown 时一起优雅停）。
+		ExtraUnits: []ignite.Unit{probeUnit},
+	}
+	if err := run(context.Background(), Config{Interval: 2 * time.Second}, deps,
+		ignite.WithLogger(slog.New(slog.NewTextHandler(os.Stderr, nil))),
+		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
+	); err != nil {
+		os.Exit(1)
+	}
+}
