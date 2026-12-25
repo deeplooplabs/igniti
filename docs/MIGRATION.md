@@ -1,0 +1,310 @@
+# 从 lynx 迁移到 ignite
+
+> 目标读者：已有 lynx 应用、要迁到 ignite 的团队。
+> 本文给出：一个完整可运行的迁移示例、lynx → ignite 逐项映射、Wire 集成方式、渐进迁移桥接与它的硬边界、迁移检查清单。
+
+## 1. 装配约定：模块贡献 units，跨切面集中在装配点
+
+**没有 `Plan` / `App` 这样的装配器对象。** 装配就是普通的 Go 代码：
+
+- **模块只贡献 `[]ignite.Unit`** —— 纯运行单元。
+- **跨切面的三件事集中在装配点显式列出**：健康检查（`WithHealth` + `h.Add`）、摘流动作（`WithDrain`）、资源关闭（`WithClosers` / `defer`）。
+
+这样做的理由和"不加胖 App"是同一条：**一个调用点就能看清这个进程跑什么、探针是什么、摘流做什么、关哪些资源**。把摘流和健康检查塞进各个模块里（无论通过 `Plan` 还是通过 lynx 的 `App`）都会让这件事变得不可推理。
+
+## 2. 完整示例
+
+lynx 侧的典型形状（`NewRunner` + `setup` + `app.Register` + `OnDrain` + `OnPostStop`）：
+
+```go
+// lynx（迁移前）
+func main() {
+	runner := lynx.NewRunner(setup,
+		lynx.WithConfigFile("config.yaml"),
+		lynx.WithDrainTimeout(5*time.Second),
+	)
+	if err := runner.Run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func setup(app lynx.App) error {
+	var cfg AppConfig
+	if err := app.Config().Unmarshal(&cfg); err != nil {
+		return err
+	}
+	bus := eventbus.Default()
+	srv := http.NewServer(http.WithAddr(cfg.HTTPAddr), http.WithHealthCheckers(app.HealthCheckers))
+	reg := registry.NewRegistrar(backend, registry.WithAdvertiser(srv))
+	app.Register(srv, reg, schedule.NewScheduler(tasks...))
+	app.OnPostStop(func() { cleanup() })
+	return nil
+}
+```
+
+ignite 侧（迁移后）：
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/lynxland/ignite"
+	"github.com/lynxland/ignite/contrib/config"
+	"github.com/lynxland/ignite/contrib/eventbus"
+	"github.com/lynxland/ignite/contrib/health"
+	"github.com/lynxland/ignite/contrib/httpx"
+	"github.com/lynxland/ignite/contrib/registry"
+)
+
+type AppConfig struct {
+	HTTPAddr    string        `yaml:"http_addr"    env:"APP_HTTP_ADDR"`
+	DatabaseDSN string        `yaml:"database_dsn" env:"APP_DATABASE_DSN"`
+	Registry    string        `yaml:"registry"     env:"APP_REGISTRY"`
+	DrainWindow time.Duration `yaml:"drain_window" env:"APP_DRAIN_WINDOW"`
+}
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		slog.Error("application exited", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	// 1) 配置：强类型、一次性、不可变
+	cfg, err := config.Load(AppConfig{
+		HTTPAddr:    ":8080",
+		DrainWindow: 5 * time.Second,
+	}, config.WithFile(os.Getenv("CONFIG_FILE")))
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+
+	// 2) 被动资源：构造期同步建好，defer 释放（ignite.Run 返回后逆序执行）
+	db, err := sql.Open("postgres", cfg.DatabaseDSN)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.PingContext(ctx); err != nil {
+		return err
+	}
+
+	bus := eventbus.NewMemoryBus()
+	defer bus.Close(context.WithoutCancel(ctx))
+
+	// 3) 先接线：端口冲突当场同步报错，ln.Addr() 立即可知
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return err
+	}
+
+	// 4) 模块只贡献 units（装配期同步失败 → 当场 return err）
+	orderUnits, err := orderModule(ctx, db, bus, logger)
+	if err != nil {
+		return err
+	}
+
+	backend, err := registry.NewBackend(ctx, cfg.Registry)
+	if err != nil {
+		return err
+	}
+	reg := registry.NewRegistrar(backend, registry.WithEndpoint(ln.Addr().String())) // 提前 Listen → 不需要 50ms 轮询
+
+	// 5) 跨切面的东西集中在装配点：探针、路由、运行单元
+	h := ignite.NewHealth()
+	h.Add("postgres", db.PingContext)
+	h.Add("registry", backend.Ping)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", handleIndex(cfg))
+	mux.Handle("GET /healthz/live", health.LivenessHandler(h))
+	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+
+	units := append([]ignite.Unit{
+		ignite.Named("http", httpx.Unit(&http.Server{Handler: mux}, ln)),
+		ignite.Named("registrar", reg), // Registrar 自身实现 Run/Shutdown
+	}, orderUnits...)
+
+	// 6) 通电：一个调用点看清全部配置；返回时 drain 已完成、unit 全退出、closers 已关
+	return ignite.Run(ctx, units,
+		ignite.WithLogger(logger),
+		ignite.WithHealth(h),
+		ignite.WithDrainTimeout(cfg.DrainWindow),
+		ignite.WithShutdownTimeout(10*time.Second),
+		ignite.WithCloseTimeout(5*time.Second),
+		ignite.WithDrain(reg.Deregister), // 摘流动作：注销注册中心（lynx 的 Drainer 自动挂载 → 显式一行）
+		ignite.WithClosers(bus),          // 资源：所有 unit 停完之后关
+	)
+}
+
+// 消息消费者：订阅在装配期同步建立（连不上 broker 当场报错），生命周期交给 SubscriptionUnit
+func orderModule(ctx context.Context, db *sql.DB, bus eventbus.Bus, logger *slog.Logger) ([]ignite.Unit, error) {
+	sub, err := eventbus.Subscribe(ctx, bus, OrderCreated,
+		func(ctx context.Context, e *eventbus.Event[Order]) error {
+			return saveOrder(ctx, db, e.Payload)
+		},
+		eventbus.WithRetry(eventbus.Retry{MaxRetries: 3, Backoff: 100 * time.Millisecond}),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("subscribe order.created: %w", err)
+	}
+	return []ignite.Unit{ignite.Named("order-consumer", eventbus.SubscriptionUnit(sub))}, nil
+}
+```
+
+关键差异（每条都对应 lynx 的一个具体病灶）：
+
+- `app.Config().GetString(...)` 全部消失 → 强类型字段。
+- `eventbus.Default()` 消失 → `bus` 是显式参数。
+- `srv.Ready()` / `AdvertiseAddr()` / `waitForEndpoints` 50ms 轮询消失 → `ln.Addr()` 在 `Run` 前就是已知字符串。
+- `OnPostStop(cleanup)` 消失 → `defer`（顺序由编译器保证）。
+- `Drainer` 自动挂 `OnDrain` 消失 → `WithDrain(reg.Deregister)` 显式一行。
+- `app.HealthCheckers()` 的类型断言收集消失 → `h.Add(name, fn)` 显式注册。
+
+## 3. lynx → ignite 逐项映射
+
+| lynx | ignite |
+|---|---|
+| `lynx.NewRunner(setup, opts...)` | 普通 `main` + `run(ctx)` |
+| `setup(app lynx.App) error` | `run()` 里的普通代码，控制权在你手里 |
+| `app.Config().Unmarshal(&cfg)` / `GetString` | `config.Load(&cfg, ...)` |
+| `app.Register(svc...)` | 收集 `[]ignite.Unit` 传给 `ignite.Run` |
+| `app.RegisterFactory` / `ServiceFactory` | 普通 `for` 循环 |
+| `app.OnPreStart` / `OnPostStart` | `ignite.Run` 之前的同步代码（迁移、预热） |
+| `app.OnDrain(fn)` / `Drainer` 自动挂载 | `ignite.WithDrain(fn)` |
+| `app.OnPreStop` | unit 的 `Shutdown` |
+| `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `ignite.WithClosers(c)` |
+| `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
+| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `httpx.Unit(srv, ln)` |
+| `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
+| `eventbus.Default()` / `Topic.Publish(ctx, v)` | 显式 `bus` + `eventbus.Publish(ctx, bus, topic, v)` |
+| `EventHandler[T]` + `NewEventHandlerService` | 闭包 + `eventbus.SubscriptionUnit(sub)` |
+| `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
+| `app.Run()` + `app.Close()` | `ignite.Run(ctx, units, opts...)` + `cancel()` |
+| 15 个 `lynx.*` 生命周期 topic | `ignite.WithEvents(sink)` + 结构化 `slog` |
+| `boot.Bootstrap`（5 个钩子切片命名类型） | Wire 在应用侧 + `defer cleanup()`（见 §4） |
+| `lynxtest.Run(t, setup, ...)` | `ignitetest.Run(t, fn)` |
+
+## 4. Wire 集成：Wire 只造依赖，装配用普通 Go 写
+
+```go
+// wire.go
+//go:build wireinject
+
+func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), error) {
+	wire.Build(
+		provideDB, provideBus, provideListener, provideHTTPServer, provideRegistrar, provideSubscription,
+		newUnits, // 普通 provider：接收上面造好的依赖，显式列出 units
+	)
+	return nil, nil, nil
+}
+```
+
+```go
+// providers.go —— newUnits 就是普通函数，没有任何 Wire 魔法
+func newUnits(
+	ln net.Listener, srv *http.Server,
+	reg *registry.Registrar, sub *eventbus.Subscription,
+) []ignite.Unit {
+	return []ignite.Unit{
+		ignite.Named("http", httpx.Unit(srv, ln)),
+		ignite.Named("registrar", reg),
+		ignite.Named("order-consumer", eventbus.SubscriptionUnit(sub)),
+	}
+}
+```
+
+```go
+func run(ctx context.Context) error {
+	cfg, err := config.Load(AppConfig{HTTPAddr: ":8080"}, config.WithFile(os.Getenv("CONFIG_FILE")))
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+
+	units, cleanup, err := BuildUnits(cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer cleanup() // Wire 的 cleanup 顺序天然 LIFO，与 Closer 栈一致
+
+	h := ignite.NewHealth()
+	h.Add("postgres", db.PingContext) // 跨切面：探针、摘流、资源都在装配点，不进 Wire 图
+
+	return ignite.Run(ctx, units,
+		ignite.WithLogger(logger),
+		ignite.WithHealth(h),
+		ignite.WithDrain(reg.Deregister),
+		ignite.WithClosers(bus),
+	)
+}
+```
+
+**为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。ignite 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。
+
+## 5. 渐进迁移桥接与它的硬边界
+
+### 5.1 还没改写的 lynx `Service` → ignite `Unit`
+
+```go
+// 迁移期临时适配器（放应用仓库，不进 ignite）
+func FromLynxService(s lynx.Service) ignite.Unit {
+	return ignite.NewUnit(
+		func(ctx context.Context) error {
+			// lynx 的 Start(ctx) 阻塞；它的 ctx 取消不是停止信号（框架在 Stop 之后才 cancel），
+			// 所以真正的停止靠 Shutdown → s.Stop
+			err := s.Start(ctx)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				return err
+			}
+			return nil
+		},
+		func(ctx context.Context) error { return s.Stop(ctx) },
+	)
+}
+```
+
+**硬边界：`Init(AppContext)` 是最大障碍。** lynx 组件在 `Init` 里向框架要 Config / Bus / Logger，桥接器只能给它一个 AppContext 实现——这等于把服务定位器重新引回 ignite 进程。所以规则是：
+
+- `Init` 不使用 AppContext（或只读 logger）的 Service → 可直接桥接。
+- `Init` 依赖 AppContext 的 Service（HTTP server、debug、registry registrar、scheduler…）→ **必须先改成构造函数注入**，再桥接。
+- 桥接期**不要同时跑** `lynx.App.Run()` 和 `ignite.Run`——两套信号处理与关停序列会打架。要么整个进程走 lynx，要么整个进程走 ignite（被桥接的 lynx Service 只是"被托管的 unit"，不再有 lynx App）。
+
+### 5.2 新组件先在老应用里跑（反向桥接）
+
+```go
+func ToLynxService(u ignite.Unit) lynx.Service {
+	return &lynxServiceAdapter{u: u}
+}
+
+type lynxServiceAdapter struct{ u ignite.Unit }
+
+func (a *lynxServiceAdapter) Name() string                    { return "ignite-unit" }
+func (a *lynxServiceAdapter) Init(lynx.AppContext) error       { return nil } // 依赖已在构造函数里
+func (a *lynxServiceAdapter) Start(ctx context.Context) error  { return a.u.Run(ctx) }
+func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shutdown(ctx) }
+```
+
+## 6. 迁移检查清单
+
+1. 删全局：`lynx.Get()` / `eventbus.Default()` / `slog.SetDefault` → 构造函数参数。
+2. `app.Config().GetString(...)` → 强类型 `cfg` 字段；需要动态的改 `*config.Store[T]`。
+3. 每个 `Service` → `Unit`（`Run` / `Shutdown`）；`Init` 里的依赖搬进构造函数。
+4. `OnDrain` / `Drainer` → `ignite.WithDrain(...)`。
+5. `OnPostStop(cleanup)` → `defer`。
+6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
+7. `EventHandler[T]` → 闭包 + `eventbus.Subscribe` + `SubscriptionUnit`。
+8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
+9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
+10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/ordered`。
