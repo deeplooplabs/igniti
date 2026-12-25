@@ -29,6 +29,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    ├─ module github.com/deeplooplabs/ignite/contrib（核心扩展 module，零第三方）
    │  ├─ http/      *http.Server → Unit 适配器（包名 http，构造函数 New）
    │  ├─ health/    Readiness / Liveness handler
+   │  ├─ web/       HTTP 日常件：中间件链（RequestID/AccessLog/Recover/Timeout/MaxBody）+ JSON/Decode/Problem/Handle + NewServer + MountHealth
    │  ├─ ordered/   顺序启动组合子（可选 Ready 接口）
    │  ├─ debug/     运维 Handler：pprof + /loglevel（slog.LevelVar）+ /version
    │  └─ wire/      Wire cleanup 的幂等 Closer 适配（不接管生命周期）
@@ -91,10 +92,18 @@ func run(ctx context.Context) error {
 	h.Add("postgres", db.PingContext)
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+	web.MountHealth(mux, h) // 挂 GET /healthz/live 与 GET /healthz/ready
+
+	handler := web.Chain(mux, // 第一个是最外层、最先执行
+		web.RequestID(),
+		web.AccessLog(logger),
+		web.Recover(logger),
+		web.MaxBody(1<<20),
+		web.Timeout(30*time.Second),
+	)
 
 	return ignite.Run(ctx,
-		[]ignite.Unit{ignite.Named("http", ignitehttp.New(&http.Server{Handler: mux}, ln))}, // contrib/http 包名是 http，这里用 ignitehttp 别名
+		[]ignite.Unit{ignite.Named("http", ignitehttp.New(web.NewServer(handler), ln))}, // contrib/http 包名是 http，这里用 ignitehttp 别名
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h),
 		ignite.WithDrainTimeout(5*time.Second),

@@ -81,7 +81,7 @@ ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | lynx | ignite | 位置 |
 |---|---|---|
 | `server/http`：`Server`（Init/Start/Stop、`Addr`/`AdvertiseAddr`/`Ready`、`ListenerFunc`、Stop-before-Start 竞态守卫） | `contrib/http`（`package http`，`New(srv, ln) *Unit`；提前 Listen，15 行） | contrib（核心扩展 module） |
-| `server/http`：middleware / recovery / requestid / requestlog / ratelimit（+ keyed）/ errors（`StatusError` / `ErrorHandler` / `HandleFunc`） | 标准 `func(http.Handler) http.Handler` 组合；`contrib/http` 提供开箱集合 | contrib（核心扩展 module） |
+| `server/http`：middleware / recovery / requestid / requestlog / ratelimit（+ keyed）/ errors（`StatusError` / `ErrorHandler` / `HandleFunc`） | 标准 `func(http.Handler) http.Handler` 组合；`contrib/web` 提供开箱集合（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout` + `JSON`/`Decode`/`Problem`/`Handle` + `NewServer` + `MountHealth`）；限流（+ keyed）不内建，按需用成熟中间件/库 | contrib（核心扩展 module） |
 | `server/grpc`：`Server` + interceptor（requestid） | **`contrib/grpc`（已实现）**（`package grpc`，`New(srv, ln)`：`Serve` / `GracefulStop`，预算到期强制 `Stop`） | contrib（独立 module） |
 | `client/http`（retry、circuitbreaker）、`client/grpc` | 与生命周期无关的纯库：直接用 gobreaker/backoff，或 `contrib/client`（可选） | contrib / 不做 |
 | `contrib/registry`：`Registry` / `Discovery` / `Watcher` / `Advertiser` / `Registrar` / `Resolver` / `Picker` / `KeyedPicker` / DNS / `grpc_resolver` / `http_transport` / `PullPolicy` | `contrib/registry` 整体保留；**Registrar 的注销 = `WithDrain` 动作**；endpoint 因提前 Listen 立即可知（`waitForEndpoints` 50ms 轮询消失） | contrib |
@@ -124,7 +124,7 @@ ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 
 ## 7. 结论
 
-核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `http` / `grpc` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `telemetry` / `debug`）。
+核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `telemetry` / `debug`）。
 
 其中纯标准库的轻量适配（`http` / `health` / `clock` / `ordered`）合并进核心扩展 module `contrib`，其余各自独立 `go.mod`（module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
@@ -137,6 +137,7 @@ ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `ignite`（核心）+ `ignitetest` | 核心 module | 无 | 已实现（测试含 `-race`） |
 | `contrib/http` | 核心扩展 module `contrib` | 无 | 已实现 |
 | `contrib/health` | 核心扩展 module `contrib` | 无（import 核心） | 已实现（已接入核心 `Report`，输出逐项 `checks` map；卡死检查项按超时返回 503） |
+| `contrib/web` | 核心扩展 module `contrib` | 无（import 核心） | 已实现（中间件链 `RequestID`/`AccessLog`/`Recover`/`MaxBody`/`Timeout`、RFC 9457 `Problem` 错误模型与 `Handle` 映射、`JSON`/`Decode` 严格解码、`NewServer` 安全默认值、`MountHealth`；不含路由器/绑定校验/鉴权/限流） |
 | `contrib/ordered` | 核心扩展 module `contrib` | 无 | 已实现 |
 | `contrib/debug` | 核心扩展 module `contrib` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
 | `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
