@@ -1,4 +1,4 @@
-package eventbus
+package messaging
 
 import (
 	"crypto/rand"
@@ -97,7 +97,7 @@ func (BytesMarshaler) Marshal(v any) ([]byte, error) {
 	case string:
 		return []byte(x), nil
 	default:
-		return nil, fmt.Errorf("eventbus: BytesMarshaler expects []byte or string, got %T", v)
+		return nil, fmt.Errorf("messaging: BytesMarshaler expects []byte or string, got %T", v)
 	}
 }
 
@@ -110,6 +110,6 @@ func (BytesMarshaler) Unmarshal(data []byte, v any) error {
 		*p = string(data)
 		return nil
 	default:
-		return errors.New("eventbus: BytesMarshaler target must be *[]byte or *string")
+		return errors.New("messaging: BytesMarshaler target must be *[]byte or *string")
 	}
 }

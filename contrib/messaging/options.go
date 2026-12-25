@@ -1,4 +1,4 @@
-package eventbus
+package messaging
 
 import (
 	"context"
@@ -18,12 +18,14 @@ type busOptions struct {
 	topicMapping map[string]string
 	middlewares  []Middleware
 	deadLetter   DeadLetterFunc
+	ownsDriver   bool
 }
 
 func defaultBusOptions() busOptions {
 	return busOptions{
-		logger:    slog.Default(),
-		marshaler: JSONMarshaler{},
+		logger:     slog.Default(),
+		marshaler:  JSONMarshaler{},
+		ownsDriver: true,
 	}
 }
 
@@ -74,6 +76,13 @@ func WithMiddleware(mws ...Middleware) Option {
 // WithDLQ 设置 Bus 级死信钩子（nil 表示不启用：超限时记录 Error 并确认跳过）。
 func WithDLQ(fn DeadLetterFunc) Option {
 	return func(o *busOptions) { o.deadLetter = fn }
+}
+
+// WithoutDriverOwnership 声明底层 Driver 由调用方管理：Bus.Close 不会关闭它。
+// 适用于多个 Bus 共享同一个 Driver、或 Driver 由上层统一关闭（例如自己实现 ignite.Closer）的场景。
+// 默认（不传此选项）Bus 拥有 Driver，Close(bus) 会连带关闭它。
+func WithoutDriverOwnership() Option {
+	return func(o *busOptions) { o.ownsDriver = false }
 }
 
 // PublishOption 单次发布参数。
@@ -170,27 +179,35 @@ func WithMembers(n int) SubscribeOption {
 	}
 }
 
-// WithMaxRedeliveries 设置单条消息最大重投轮数（默认 5；负数表示不限轮数，直到成功或关停取消）。
-// 第一轮失败算第 1 次重投。handler 返回 nil 即从本轮待处理集合中移除，后续重投不再执行它。
+// WithMaxRedeliveries 设置单条消息的**额外重投次数**（默认 5；负数表示不限，直到成功或关停取消）。
+// N 表示原始投递之外最多再重投 N 轮，即单个 handler 最多被调用 N+1 次；0 表示只跑原始一次不重投。
+// handler 返回 nil 即从本轮待处理集合中移除，后续重投不再执行它。
 func WithMaxRedeliveries(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.maxRedeliveries = n }
 }
 
 // WithRedeliveryBackoff 设置重投退避的最小与最大间隔（默认 100ms ~ 5s，指数退避带抖动）。
-// 最小值必须 > 0；若 max < min 则按 max = min 处理。
+// 最小值必须 > 0（否则忽略）；max 小于 min 时按 max = min 处理（绝不静默保留旧默认值）。
 func WithRedeliveryBackoff(minD, maxD time.Duration) SubscribeOption {
 	return func(s *subscribeOptions) {
 		if minD > 0 {
 			s.backoffMin = minD
 		}
-		if maxD >= s.backoffMin {
+		if maxD > 0 {
 			s.backoffMax = maxD
+		}
+		if s.backoffMax < s.backoffMin {
+			s.backoffMax = s.backoffMin
 		}
 	}
 }
 
-// WithHandlerTimeout 设置单次 handler 执行超时（默认 0 = 不限时）。
-// 超时视为本次执行失败（进入重投循环），同时框架会向 handler 的 ctx 发出取消信号。
+// WithHandlerTimeout 为**单次** handler 调用派生带 deadline 的 ctx（默认 0 = 不限时）。
+// handler 应尊重 ctx 并返回错误（返回错误即进入统一重投循环）。
+//
+// 框架不会为了"超时"遗弃 handler goroutine：那会造成 goroutine 泄漏、同一条消息被并发重入，
+// 以及 Subscription.Close 在 handler 仍在运行时提前返回。因此超时只负责取消 ctx，
+// 调用会一直等到 handler 真正返回 —— 忽略 ctx 的 handler 会阻塞该流（关闭预算由调用方 ctx 决定）。
 func WithHandlerTimeout(d time.Duration) SubscribeOption {
 	return func(s *subscribeOptions) {
 		if d >= 0 {

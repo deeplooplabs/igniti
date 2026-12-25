@@ -1,4 +1,4 @@
-package eventbus
+package messaging
 
 import (
 	"context"
@@ -8,6 +8,10 @@ import (
 	"sync"
 	"time"
 )
+
+// subscribeCleanupTimeout 是 Subscribe 失败路径清理订阅句柄、以及父 ctx 取消时自动收尾的预算
+// （避免在途 handler 卡住时永久阻塞）。
+const subscribeCleanupTimeout = 5 * time.Second
 
 // Bus 是消息总线：管理底层 Driver、共享消费流表与统一投递语义。
 //
@@ -33,9 +37,12 @@ type Bus struct {
 
 // New 用指定的底层驱动创建 Bus。driver 不可为 nil（nil 属于编程错误，直接 panic 提示尽早发现）。
 // 内存总线请用 NewMemory() 或 New(NewMemoryDriver())。
+//
+// 默认 Bus **拥有** driver：Close(bus) 会连带关闭它。driver 由外部管理（多 Bus 共享、
+// 或由上层 Closer 统一关闭）时，显式传 WithoutDriverOwnership()。
 func New(driver Driver, opts ...Option) *Bus {
 	if driver == nil {
-		panic("eventbus: New called with nil Driver (use NewMemory() for in-process bus)")
+		panic("messaging: New called with nil Driver (use NewMemory() for in-process bus)")
 	}
 	o := defaultBusOptions()
 	for _, fn := range opts {
@@ -68,26 +75,28 @@ func (b *Bus) resolveTopic(logical string) string {
 	return logical
 }
 
+func (b *Bus) isClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
+}
+
 // Publish 将原始字节事件发布到逻辑 topic（物理 topic 由 Bus 的 topicMapping 解析，未配置则同名）。
 // ev.ID 为空时自动生成 UUID v4 并写入 HeaderID；返回最终消息 ID。不会修改传入的 ev。
 func (b *Bus) Publish(ctx context.Context, topic string, ev *RawEvent, opts ...PublishOption) (string, error) {
 	if ctx == nil {
-		return "", errors.New("eventbus: nil context")
+		return "", errors.New("messaging: nil context")
 	}
 	if topic == "" {
 		return "", ErrInvalidTopic
 	}
 	if ev == nil {
-		return "", errors.New("eventbus: nil RawEvent")
+		return "", errors.New("messaging: nil RawEvent")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-
-	b.mu.Lock()
-	closed := b.closed
-	b.mu.Unlock()
-	if closed {
+	if b.isClosed() {
 		return "", ErrClosed
 	}
 
@@ -130,7 +139,7 @@ func (b *Bus) Publish(ctx context.Context, topic string, ev *RawEvent, opts ...P
 	c.Topic = b.resolveTopic(topic) // 逻辑名参数为准，物理名写入线上信封
 
 	if err := b.driver.Publish(ctx, c.Topic, *c); err != nil {
-		return "", fmt.Errorf("eventbus: publish topic %q: %w", topic, err)
+		return "", fmt.Errorf("messaging: publish topic %q: %w", topic, err)
 	}
 	return c.ID, nil
 }
@@ -138,14 +147,16 @@ func (b *Bus) Publish(ctx context.Context, topic string, ev *RawEvent, opts ...P
 // Subscribe 订阅逻辑 topic 并同步返回 Subscription。
 //
 // 生命周期与共享规则：
-//   - (逻辑 topic, Group) 相同的多个 Subscribe 共享底层一条消费流并在进程内扇出；流级参数
+//   - (物理 topic, Group) 相同的多个 Subscribe 共享底层一条消费流并在进程内扇出；流级参数
 //     （Members / MaxRedeliveries / RedeliveryBackoff）必须一致，不一致当场返回 ErrStreamConfigConflict。
-//   - 不同 Group 各自拥有独立底层流（消费组间广播，同组内多实例竞争消费由 Driver 保证）。
+//   - 两个不同逻辑 topic 映射到同一物理 topic 且同 Group 时返回 ErrTopicMappingConflict
+//     （它们会争抢同一个消费组，语义无法自洽）。
+//   - 不同 Group 各自拥有独立底层流（消费组间广播，同组内跨进程竞争消费由 Driver 保证）。
 //   - 传入 ctx 取消时自动关闭该订阅句柄；也可显式调用返回的 Subscription.Close(ctx)。
 //   - Bus 层绝不自动拼接消费组名：Group 就是传给 broker 的原样字符串。
 func (b *Bus) Subscribe(ctx context.Context, topic string, h HandlerFunc, opts ...SubscribeOption) (Subscription, error) {
 	if ctx == nil {
-		return nil, errors.New("eventbus: nil context")
+		return nil, errors.New("messaging: nil context")
 	}
 	if topic == "" {
 		return nil, ErrInvalidTopic
@@ -169,7 +180,7 @@ func (b *Bus) Subscribe(ctx context.Context, topic string, h HandlerFunc, opts .
 	}
 	spec := so.spec()
 	physical := b.resolveTopic(topic)
-	key := streamKey{logical: topic, physical: physical, group: group}
+	key := streamKey{physical: physical, group: group}
 
 	// handler 视角拿到的是逻辑 topic 的 RawEvent（由 deliver 负责设置 Topic）
 	finalFn := chainMiddleware(h, append(append([]Middleware{}, b.opts.middlewares...), so.h.middlewares...))
@@ -189,20 +200,28 @@ func (b *Bus) Subscribe(ctx context.Context, topic string, h HandlerFunc, opts .
 			b.mu.Unlock()
 			return nil, fmt.Errorf("%w (topic %q, group %q): %s", ErrStreamConfigConflict, topic, group, existing.diff(spec))
 		}
-		entry := sh.addHandler(id, finalFn, so.h)
-		if entry == nil {
-			// 极端并发：流恰好正在退出，从 map 移除后按新流重建
-			delete(b.streams, key)
-			sh = nil
-		} else {
+		entry, err := sh.addHandler(id, topic, finalFn, so.h)
+		switch {
+		case err == nil:
 			sub := newSubscription(b, sh, entry, ctx)
 			b.mu.Unlock()
 			return sub, nil
+		case errors.Is(err, errStreamClosing):
+			// 极端并发：流恰好正在退出，从 map 移除后按新流重建
+			delete(b.streams, key)
+			sh = nil
+		default:
+			b.mu.Unlock()
+			return nil, err
 		}
 	}
 
-	sh = newSharedStream(b, key, spec)
-	entry := sh.addHandler(id, finalFn, so.h)
+	sh = newSharedStream(b, key, spec, topic)
+	entry, err := sh.addHandler(id, topic, finalFn, so.h)
+	if err != nil {
+		b.mu.Unlock()
+		return nil, err
+	}
 	b.streams[key] = sh
 	b.mu.Unlock()
 
@@ -213,22 +232,40 @@ func (b *Bus) Subscribe(ctx context.Context, topic string, h HandlerFunc, opts .
 
 	select {
 	case <-sh.ready:
+		// ready 之后仍要确认流没有在同一瞬间异常退出，避免返回已死流上的订阅
+		select {
+		case <-sh.done:
+			return nil, b.subscribeFailed(sub, sh, topic)
+		default:
+		}
 		return sub, nil
 	case <-sh.done:
 		// 流在初始化阶段就退出了
-		_ = sub.Close(context.Background())
-		err := sh.exitErr
-		if err == nil {
-			err = errors.New("eventbus: stream closed during subscribe")
-		}
-		return nil, fmt.Errorf("eventbus: subscribe topic %q failed to start: %w", topic, err)
+		return nil, b.subscribeFailed(sub, sh, topic)
 	case <-ctx.Done():
-		_ = sub.Close(context.Background())
+		closeQuietly(sub)
 		return nil, ctx.Err()
 	case <-b.ctx.Done():
-		_ = sub.Close(context.Background())
+		closeQuietly(sub)
 		return nil, ErrClosed
 	}
+}
+
+// subscribeFailed 清理初始化阶段就失败的订阅并构造错误。
+func (b *Bus) subscribeFailed(sub Subscription, sh *sharedStream, topic string) error {
+	closeQuietly(sub)
+	err := sh.exitErr
+	if err == nil {
+		err = errors.New("messaging: stream closed during subscribe")
+	}
+	return fmt.Errorf("messaging: subscribe topic %q failed to start: %w", topic, err)
+}
+
+// closeQuietly 在有界预算内关闭订阅句柄（失败路径清理，绝不永久阻塞）。
+func closeQuietly(sub Subscription) {
+	cctx, cancel := context.WithTimeout(context.Background(), subscribeCleanupTimeout)
+	defer cancel()
+	_ = sub.Close(cctx)
 }
 
 func (b *Bus) removeStream(key streamKey, sh *sharedStream) {
@@ -239,8 +276,8 @@ func (b *Bus) removeStream(key streamKey, sh *sharedStream) {
 	b.mu.Unlock()
 }
 
-// Close 关闭 Bus 及其拥有的底层 Driver：
-// 先停止所有共享流（取消拉取并等在途退出），再关闭 Driver。幂等；并发调用只有一个执行关闭。
+// Close 关闭 Bus：先停止所有共享流（取消拉取并等在途退出），再关闭它拥有的底层 Driver。
+// 幂等；并发调用只有一个执行关闭。若构造时传了 WithoutDriverOwnership()，Driver 不会被关闭。
 func (b *Bus) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -263,7 +300,7 @@ func (b *Bus) closeAll(waitCtx context.Context) error {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		// 若已有另一个 Close 先启动了 closeAll，这里不应该发生（closeOnce 保证只进一次）
+		// closeOnce 保证只进一次；这里只是防御
 		return nil
 	}
 	b.closed = true
@@ -273,7 +310,9 @@ func (b *Bus) closeAll(waitCtx context.Context) error {
 	}
 	b.mu.Unlock()
 
-	b.cancel() // 通知所有流的 WithoutCancel(b.ctx) 派生祖先？b.ctx 用于 value/生命周期根
+	// 取消 Bus 根 ctx：Subscribe 的等待路径据此感知 Bus 已关闭（流的 ctx 是 WithoutCancel(b.ctx) 派生，
+	// 不会被它取消，流关闭由下面的 beginClose 负责）。
+	b.cancel()
 	for _, sh := range streams {
 		sh.beginClose()
 	}
@@ -291,8 +330,12 @@ func (b *Bus) closeAll(waitCtx context.Context) error {
 		select {
 		case <-allDone:
 		case <-waitCtx.Done():
-			errs = append(errs, fmt.Errorf("eventbus: close timed out waiting for streams: %w", waitCtx.Err()))
+			errs = append(errs, fmt.Errorf("messaging: close timed out waiting for streams: %w", waitCtx.Err()))
 		}
+	}
+
+	if !b.opts.ownsDriver {
+		return errors.Join(errs...)
 	}
 
 	// 关闭底层 Driver：即使 waitCtx 超时也要尽力释放网络连接（给 3s 兜底预算）
@@ -303,7 +346,7 @@ func (b *Bus) closeAll(waitCtx context.Context) error {
 		defer cancel()
 	}
 	if err := b.driver.Close(dctx); err != nil && !errors.Is(err, ErrClosed) {
-		errs = append(errs, fmt.Errorf("eventbus: close driver: %w", err))
+		errs = append(errs, fmt.Errorf("messaging: close driver: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -315,6 +358,9 @@ func (b *Bus) publishDLQ(fn DeadLetterFunc, msg *RawEvent, cause error, streamCt
 	for attempt := 0; attempt < 3; attempt++ {
 		if streamCtx.Err() != nil {
 			return streamCtx.Err()
+		}
+		if b.isClosed() {
+			return ErrClosed
 		}
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(streamCtx), 3*time.Second)
 		lastErr = safeDLQ(dctx, fn, msg, cause)
@@ -332,7 +378,7 @@ func (b *Bus) publishDLQ(fn DeadLetterFunc, msg *RawEvent, cause error, streamCt
 func safeDLQ(ctx context.Context, fn DeadLetterFunc, msg *RawEvent, cause error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("eventbus: DLQ func panicked: %v", r)
+			err = fmt.Errorf("messaging: DLQ func panicked: %v", r)
 		}
 	}()
 	return fn(ctx, msg.Clone(), cause)
@@ -346,7 +392,9 @@ type Subscription interface {
 	Close(ctx context.Context) error
 	// Done 在本句柄关闭（Close 完成）或所属底层流终止时关闭。
 	Done() <-chan struct{}
-	// Err 返回导致本订阅终止的意外错误（底层流异常退出时非 nil；正常 Close 返回 nil）。
+	// Err 返回导致本订阅终止的意外错误：
+	// 底层流异常退出先于本句柄关闭完成时为非 nil；本句柄先正常 Close 完成则为 nil
+	// （此后流再异常退出也不改写本值）。
 	Err() error
 }
 
@@ -357,14 +405,12 @@ type subscription struct {
 	done     chan struct{}
 	doneOnce sync.Once
 
-	mu     sync.Mutex
-	err    error
-	closed bool
+	mu  sync.Mutex
+	err error
 
 	closeOnce sync.Once
 	waitOnce  sync.Once
 	waitDone  chan struct{}
-	stopExit  func() bool
 	stopCtx   func() bool
 }
 
@@ -375,13 +421,16 @@ func newSubscription(b *Bus, sh *sharedStream, entry *handlerEntry, parentCtx co
 		done:   make(chan struct{}),
 	}
 
-	// 底层流退出时关闭句柄 Done（零常驻 goroutine：context.AfterFunc）
-	s.stopExit = context.AfterFunc(sh.exitCtx, func() {
+	// 底层流退出时关闭句柄 Done（零常驻 goroutine：context.AfterFunc）。
+	// 故意**不**在 beginClose 里注销它：若流已异常退出而本句柄恰好同时被关闭，
+	// 注销会让错误丢失（随后被 markDone(nil) 覆盖），应用将不会异常关停。
+	// markDone 由 doneOnce 保护（先到者生效）；流退出时 exitCtx 一定会被取消，因此不会泄漏。
+	context.AfterFunc(sh.exitCtx, func() {
 		s.markDone(sh.exitErr)
 	})
-	// 调用方传入的 ctx 取消时自动关闭本订阅句柄（给在途收尾最多 5s）
+	// 调用方传入的 ctx 取消时自动关闭本订阅句柄（给在途收尾最多 subscribeCleanupTimeout）
 	s.stopCtx = context.AfterFunc(parentCtx, func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cctx, cancel := context.WithTimeout(context.Background(), subscribeCleanupTimeout)
 		defer cancel()
 		_ = s.Close(cctx)
 	})
@@ -391,7 +440,6 @@ func newSubscription(b *Bus, sh *sharedStream, entry *handlerEntry, parentCtx co
 func (s *subscription) markDone(err error) {
 	s.doneOnce.Do(func() {
 		s.mu.Lock()
-		s.closed = true
 		s.err = err
 		s.mu.Unlock()
 		close(s.done)
@@ -401,9 +449,6 @@ func (s *subscription) markDone(err error) {
 func (s *subscription) beginClose() {
 	if s.stopCtx != nil {
 		s.stopCtx()
-	}
-	if s.stopExit != nil {
-		s.stopExit()
 	}
 	lastOne, _ := s.stream.removeHandler(s.entry.id)
 	if lastOne {
@@ -459,6 +504,9 @@ func SubscriptionUnit(sub Subscription) *SubUnit {
 }
 
 func (u *SubUnit) Run(ctx context.Context) error {
+	if u == nil || u.sub == nil {
+		return errors.New("messaging: SubscriptionUnit with nil Subscription")
+	}
 	select {
 	case <-u.sub.Done():
 		if err := u.sub.Err(); err != nil && ctx.Err() == nil {
@@ -471,5 +519,8 @@ func (u *SubUnit) Run(ctx context.Context) error {
 }
 
 func (u *SubUnit) Shutdown(ctx context.Context) error {
+	if u == nil || u.sub == nil {
+		return nil
+	}
 	return u.sub.Close(ctx)
 }

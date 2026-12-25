@@ -1,4 +1,4 @@
-package eventbus_test
+package messaging_test
 
 import (
 	"bytes"
@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/eventbus"
+	"github.com/deeplooplabs/ignite/contrib/messaging"
 )
 
 func TestMemoryDriver_GroupCompetingConsumersAndCrossGroupBroadcast(t *testing.T) {
-	d := eventbus.NewMemoryDriver(eventbus.WithMemoryBuffer(64))
+	d := messaging.NewMemoryDriver(messaging.WithMemoryBuffer(64))
 	defer d.Close(context.Background())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -26,8 +26,8 @@ func TestMemoryDriver_GroupCompetingConsumersAndCrossGroupBroadcast(t *testing.T
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = d.Consume(ctx, eventbus.ConsumeRequest{Topic: topic, Group: group, Members: 1, Ready: ready},
-				func(c context.Context, ev eventbus.RawEvent) bool {
+			_ = d.Consume(ctx, messaging.ConsumeRequest{Topic: topic, Group: group, Members: 1, Ready: ready},
+				func(c context.Context, ev messaging.RawEvent) bool {
 					if bytes.HasPrefix(ev.Payload, []byte("msg-")) {
 						counter.Add(1)
 					}
@@ -52,7 +52,7 @@ func TestMemoryDriver_GroupCompetingConsumersAndCrossGroupBroadcast(t *testing.T
 	startConsumer(topic2, "ga", &groupA)
 	startConsumer(topic2, "gb", &groupB)
 	for i := 0; i < 50; i++ {
-		if err := d.Publish(ctx, topic2, eventbus.RawEvent{Payload: []byte("msg-test")}); err != nil {
+		if err := d.Publish(ctx, topic2, messaging.RawEvent{Payload: []byte("msg-test")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestMemoryDriver_GroupCompetingConsumersAndCrossGroupBroadcast(t *testing.T
 }
 
 func TestMemoryDriver_BackpressureWhenQueueFull(t *testing.T) {
-	d := eventbus.NewMemoryDriver(eventbus.WithMemoryBuffer(1))
+	d := messaging.NewMemoryDriver(messaging.WithMemoryBuffer(1))
 	defer d.Close(context.Background())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -84,7 +84,7 @@ func TestMemoryDriver_BackpressureWhenQueueFull(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	go func() {
-		_ = d.Consume(ctx, eventbus.ConsumeRequest{Topic: "bt", Group: "g", Members: 1, Ready: ready}, func(c context.Context, ev eventbus.RawEvent) bool {
+		_ = d.Consume(ctx, messaging.ConsumeRequest{Topic: "bt", Group: "g", Members: 1, Ready: ready}, func(c context.Context, ev messaging.RawEvent) bool {
 			select {
 			case <-started:
 			default:
@@ -100,16 +100,16 @@ func TestMemoryDriver_BackpressureWhenQueueFull(t *testing.T) {
 	<-ready
 
 	// 第 1 条被 handler 拿走并阻塞，第 2 条进缓冲（容量 1），第 3 条会阻塞
-	if err := d.Publish(ctx, "bt", eventbus.RawEvent{Payload: []byte("1")}); err != nil {
+	if err := d.Publish(ctx, "bt", messaging.RawEvent{Payload: []byte("1")}); err != nil {
 		t.Fatal(err)
 	}
 	<-started
-	if err := d.Publish(ctx, "bt", eventbus.RawEvent{Payload: []byte("2")}); err != nil {
+	if err := d.Publish(ctx, "bt", messaging.RawEvent{Payload: []byte("2")}); err != nil {
 		t.Fatal(err)
 	}
 
 	pubDone := make(chan error, 1)
-	go func() { pubDone <- d.Publish(ctx, "bt", eventbus.RawEvent{Payload: []byte("3")}) }()
+	go func() { pubDone <- d.Publish(ctx, "bt", messaging.RawEvent{Payload: []byte("3")}) }()
 	select {
 	case <-pubDone:
 		t.Fatal("队列已满时 Publish 应立即阻塞形成背压，而不是直接返回")

@@ -1,4 +1,4 @@
-package eventbus
+package messaging
 
 import (
 	"context"
@@ -10,10 +10,16 @@ import (
 // Bus 作为显式参数传入，绝不从 context 或全局变量中隐式查找。
 func Publish[T any](ctx context.Context, b *Bus, topic Topic[T], payload T, opts ...PublishOption) (string, error) {
 	if b == nil {
-		return "", errors.New("eventbus: nil Bus")
+		return "", errors.New("messaging: nil Bus")
 	}
 	if topic.name == "" {
 		return "", ErrInvalidTopic
+	}
+	if ctx == nil {
+		return "", errors.New("messaging: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	po := publishOptions{}
 	for _, fn := range opts {
@@ -23,7 +29,7 @@ func Publish[T any](ctx context.Context, b *Bus, topic Topic[T], payload T, opts
 	}
 	data, err := b.opts.marshaler.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("eventbus: marshal topic %q payload: %w", topic.name, err)
+		return "", fmt.Errorf("messaging: marshal topic %q payload: %w", topic.name, err)
 	}
 	return b.Publish(ctx, topic.name, &RawEvent{Payload: data, Key: po.key, Headers: po.headers})
 }
@@ -33,7 +39,7 @@ func Publish[T any](ctx context.Context, b *Bus, topic Topic[T], payload T, opts
 // 解码失败视为普通失败进入重投与超限止损（若配置了 DLQ 会进入死信，不静默丢弃也不永久卡死）。
 func Subscribe[T any](ctx context.Context, b *Bus, topic Topic[T], handler func(ctx context.Context, e *Event[T]) error, opts ...SubscribeOption) (Subscription, error) {
 	if b == nil {
-		return nil, errors.New("eventbus: nil Bus")
+		return nil, errors.New("messaging: nil Bus")
 	}
 	if topic.name == "" {
 		return nil, ErrInvalidTopic
@@ -45,7 +51,7 @@ func Subscribe[T any](ctx context.Context, b *Bus, topic Topic[T], handler func(
 	rawHandler := func(ctx context.Context, raw *RawEvent) error {
 		var v T
 		if err := m.Unmarshal(raw.Payload, &v); err != nil {
-			return fmt.Errorf("eventbus: unmarshal payload for topic %q: %w", topic.name, err)
+			return fmt.Errorf("messaging: unmarshal payload for topic %q: %w", topic.name, err)
 		}
 		return handler(ctx, &Event[T]{
 			ID:        raw.ID,
@@ -74,7 +80,7 @@ func NewPublisher[T any](b *Bus, topic Topic[T], baseOpts ...PublishOption) *Pub
 // Publish 发布一条消息（调用级 opts 追加在构造 baseOpts 之后生效）。
 func (p *Publisher[T]) Publish(ctx context.Context, payload T, opts ...PublishOption) (string, error) {
 	if p == nil || p.bus == nil {
-		return "", errors.New("eventbus: nil Publisher or Bus")
+		return "", errors.New("messaging: nil Publisher or Bus")
 	}
 	all := make([]PublishOption, 0, len(p.opts)+len(opts))
 	all = append(all, p.opts...)

@@ -3,7 +3,7 @@ module github.com/deeplooplabs/ignite/contrib/kafka
 go 1.25
 
 require (
-	github.com/deeplooplabs/ignite/contrib/eventbus v0.1.0
+	github.com/deeplooplabs/ignite/contrib/messaging v0.1.0
 	github.com/segmentio/kafka-go v0.4.51
 )
 

@@ -59,7 +59,7 @@ import (
 
 	"github.com/deeplooplabs/ignite"
 	"github.com/deeplooplabs/ignite/contrib/config"
-	"github.com/deeplooplabs/ignite/contrib/eventbus"
+	"github.com/deeplooplabs/ignite/contrib/messaging"
 	"github.com/deeplooplabs/ignite/contrib/health"
 	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
 	"github.com/deeplooplabs/ignite/contrib/registry"
@@ -100,8 +100,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// 生产环境换成 Kafka：kd, err := kafka.New(kafka.Config{Brokers: cfg.Brokers}) → bus := eventbus.New(kd)
-	bus := eventbus.NewMemory()
+	// 生产环境换成 Kafka：kd, err := kafka.New(kafka.Config{Brokers: cfg.Brokers}) → bus := messaging.New(kd)
+	bus := messaging.NewMemory()
 	defer bus.Close(context.WithoutCancel(ctx))
 
 	// 3) 先接线：端口冲突当场同步报错，ln.Addr() 立即可知
@@ -146,19 +146,19 @@ func run(ctx context.Context) error {
 }
 
 // 消息消费者：订阅在装配期同步建立，生命周期交给 SubscriptionUnit
-func orderModule(ctx context.Context, db *sql.DB, bus *eventbus.Bus, logger *slog.Logger) ([]ignite.Unit, error) {
-	sub, err := eventbus.Subscribe(ctx, bus, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[Order]) error {
+func orderModule(ctx context.Context, db *sql.DB, bus *messaging.Bus, logger *slog.Logger) ([]ignite.Unit, error) {
+	sub, err := messaging.Subscribe(ctx, bus, OrderCreated,
+		func(ctx context.Context, e *messaging.Event[Order]) error {
 			return saveOrder(ctx, db, e.Payload)
 		},
-		eventbus.WithGroup("order-service"),                          // 显式消费组（默认 "default"）
-		eventbus.WithMaxRedeliveries(5),                              // 最大重投轮数（失败只重跑未成功 handler）
-		eventbus.WithRedeliveryBackoff(100*time.Millisecond, 5*time.Second), // 重投退避
+		messaging.WithGroup("order-service"),                          // 显式消费组（默认 "default"）
+		messaging.WithMaxRedeliveries(5),                              // 额外重投次数（失败只重跑未成功 handler）
+		messaging.WithRedeliveryBackoff(100*time.Millisecond, 5*time.Second), // 重投退避
 	)
 	if err != nil {
 		return nil, fmt.Errorf("subscribe order.created: %w", err)
 	}
-	return []ignite.Unit{ignite.Named("order-consumer", eventbus.SubscriptionUnit(sub))}, nil
+	return []ignite.Unit{ignite.Named("order-consumer", messaging.SubscriptionUnit(sub))}, nil
 }
 ```
 
@@ -187,8 +187,8 @@ func orderModule(ctx context.Context, db *sql.DB, bus *eventbus.Bus, logger *slo
 | `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
 | `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
-| `eventbus.Default()` / `Topic.Publish(ctx, v)` | 显式 `bus` + `eventbus.Publish(ctx, bus, topic, v)` |
-| `EventHandler[T]` + `NewEventHandlerService` | 闭包 + `eventbus.SubscriptionUnit(sub)` |
+| `eventbus.Default()` / `Topic.Publish(ctx, v)` | 显式 `bus` + `messaging.Publish(ctx, bus, topic, v)` |
+| `EventHandler[T]` + `NewEventHandlerService` | 闭包 + `messaging.SubscriptionUnit(sub)` |
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
 | `app.Run()` + `app.Close()` | `ignite.Run(ctx, units, opts...)` + `cancel()` |
 | 15 个 `lynx.*` 生命周期 topic | `ignite.WithEvents(sink)` + 结构化 `slog` |
@@ -214,12 +214,12 @@ func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), erro
 // providers.go —— newUnits 就是普通函数，没有任何 Wire 魔法
 func newUnits(
 	ln net.Listener, srv *http.Server,
-	reg *registry.Registrar, sub eventbus.Subscription,
+	reg *registry.Registrar, sub messaging.Subscription,
 ) []ignite.Unit {
 	return []ignite.Unit{
 		ignite.Named("http", ignitehttp.New(srv, ln)),
 		ignite.Named("registrar", reg),
-		ignite.Named("order-consumer", eventbus.SubscriptionUnit(sub)),
+		ignite.Named("order-consumer", messaging.SubscriptionUnit(sub)),
 	}
 }
 ```
@@ -303,7 +303,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 4. `OnDrain` / `Drainer` → `ignite.WithDrain(...)`。
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
-7. `EventHandler[T]` → 闭包 + `eventbus.Subscribe` + `SubscriptionUnit`。
+7. `EventHandler[T]` → 闭包 + `messaging.Subscribe` + `SubscriptionUnit`。
 8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
 9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
 10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/ordered`。
