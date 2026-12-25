@@ -88,7 +88,7 @@ func WithShutdownTimeout(d time.Duration) Option               // 停止阶段�
 func WithCloseTimeout(d time.Duration) Option                  // 关资源阶段预算，默认 5s（显式 0 生效，负数忽略）
 func WithClosers(cs ...Closer) Option
 func WithEvents(sinks ...func(Event)) Option // 同步串行回调，非阻塞约定，见 §13.2
-func WithSignals(sigs ...os.Signal) Option   // 不传 = 关闭内建信号处理
+func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式传空参 WithSignals() 关闭内建信号处理
 ```
 
 符号统计：类型 7、构造函数 6、`Health` 方法 4（`Add` / `State` / `Check` / `Report`）、选项 10、错误 1，外加 12 个常量（3 个 `State` + 9 个 `EventKind`）。所有 timeout Option 统一约定：**默认值只在未传 Option 时生效；`d >= 0` 均生效（显式 `0` 就是零预算/零等待，不折叠成默认值）；负数忽略**。核心 import 只剩 `context` `errors` `fmt` `log/slog` `os` `os/signal` `runtime/debug` `sync` `sync/atomic` `syscall` `time` —— **不 import `net` / `net/http` / `encoding/json`**。
@@ -437,7 +437,10 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 ├─ *.go                核心：Unit / Closer / Health / Event / Run / options
 ├─ ignitetest/         核心的测试配套（同属核心 module）
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
-├─ hack/test.sh        逐 module 跑测试的脚本（./... 不跨 module，单跑根目录会漏测）
+├─ hack/test.sh        逐 module 跑测试的脚本（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）
+├─ _examples/          常见场景示例：http/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/ testing/
+│                      每个子目录各自独立 go.mod（module path == 目录路径，只 require 自己用到的模块）；
+│                      _ 前缀使根 module ./... 天然忽略它们，hack/test.sh 自动发现并逐模块测试
 └─ contrib/
    ├─ go.mod           module github.com/deeplooplabs/ignite/contrib（核心扩展 module）
    │                   require：仅核心 ignite（零第三方）
