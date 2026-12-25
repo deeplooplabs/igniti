@@ -18,7 +18,7 @@ import (
 // Client 是显式的 Kafka 连接与句柄工厂。
 //
 //   - 持有共享的 kafka.Transport 与 Dialer（配置相同的 Sender 由此共享底层连接，无包级全局池）；
-//   - 通过 NewSender / NewReceiver 创建绑定单个物理 topic 的句柄，供上层 Manager 组装接管；
+//   - 通过 NewSender / NewReceiver 创建绑定单个物理 topic 的句柄，供上层 Publishers / Subscriptions 组装接管；
 //   - Close(ctx) 关闭所有仍存活的派生句柄并释放 Transport 空闲连接，可注册到 ignite.WithClosers 或 defer。
 type Client struct {
 	cfg       Config

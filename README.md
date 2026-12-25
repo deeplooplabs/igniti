@@ -10,7 +10,7 @@
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | 核心模型：`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项；关停五阶段状态机；生命周期事件；内核准入标准 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置契约：静态 `Load` + 动态 `Store[T]` 快照 |
-| [docs/MESSAGING.md](docs/MESSAGING.md) | 消息与投递模型（自建，不依赖私有 `messaging-go`）：`Publisher`/`SubscriberManager` 分层、单物理 topic 泵 SPI、核心顺序并发、连续前缀位点提交、Ack/Retry/DLQ、Kafka 与内存驱动契约 |
+| [docs/MESSAGING.md](docs/MESSAGING.md) | 消息与投递模型（自建，不依赖私有 `messaging-go`）：`Publisher`/`Subscriptions` 分层、单物理 topic 泵 SPI、核心顺序并发、连续前缀位点提交、Ack/Retry/DLQ、Kafka 与内存驱动契约 |
 | [docs/MESSAGING-REDESIGN.md](docs/MESSAGING-REDESIGN.md) | 消息模型重设计定稿与拍板记录（为什么废弃 v0.2 `Router` 方案、蓝本取舍与 ignite 化改造） |
 | [docs/COVERAGE.md](docs/COVERAGE.md) | lynx 功能集覆盖复核与决议记录 |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | 从 lynx 迁移：完整示例、逐项映射、Wire 集成、渐进桥接 |
@@ -32,7 +32,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    │  └─ wire/      Wire cleanup 的幂等 Closer 适配（不接管生命周期）
    ├─ clock/      独立 go.mod：时间接缝 Clock + 公开 Fake（零依赖）
    ├─ config/     独立 go.mod：强类型加载 + Store[T] 动态快照（require yaml.v3）
-   ├─ messaging/   独立 go.mod：Topic / PublisherManager / SubscriberManager(Unit) / Sender-Receiver 泵 SPI（零依赖；子包 memory 为同构内存引擎）
+   ├─ messaging/   独立 go.mod：Topic / Publishers / Subscriptions(Unit) / Sender-Receiver 泵 SPI（零依赖；子包 memory 为同构内存引擎）
    ├─ kafka/      独立 go.mod：显式 Client + 单物理 topic Sender/Receiver（package kafka，segmentio/kafka-go，连续前缀同步提交位点）
    ├─ grpc/       独立 go.mod：*grpc.Server → Unit（package grpc，GracefulStop + 预算兜底 Stop）
    ├─ schedule/   独立 go.mod：Scheduler 即 Unit（cron/间隔调度，任务 ctx 随 Run 取消）

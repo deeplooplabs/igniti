@@ -37,15 +37,15 @@ func HandleTyped[T any](marshaler Marshaler, handler TypedHandler[T]) HandlerFun
 	}
 }
 
-// SubscribeTyped 以强类型方式订阅逻辑 topic：消息体用 Manager 的默认解码器
+// SubscribeTyped 以强类型方式订阅逻辑 topic：消息体用 Subscriptions 的默认解码器
 // （WithSubscriberMarshaler，默认 JSON）解码为 T 后交给 handler。
 //
 // 某个 topic 需要用不同的解码器时，直接用 Subscribe 配合 HandleTyped：
 //
-//	sm.Subscribe("order.created", messaging.HandleTyped(protobufMarshaler, handler), opts...)
-func SubscribeTyped[T any](m *SubscriberManager, logical string, handler TypedHandler[T], opts ...SubscribeOption) error {
-	if m == nil {
-		return errors.New("messaging: subscriber manager must not be nil")
+//	subs.Subscribe("order.created", messaging.HandleTyped(protobufMarshaler, handler), opts...)
+func SubscribeTyped[T any](subs *Subscriptions, logical string, handler TypedHandler[T], opts ...SubscribeOption) error {
+	if subs == nil {
+		return errors.New("messaging: subscriptions must not be nil")
 	}
-	return m.Subscribe(logical, HandleTyped(m.marshaler, handler), opts...)
+	return subs.Subscribe(logical, HandleTyped(subs.marshaler, handler), opts...)
 }

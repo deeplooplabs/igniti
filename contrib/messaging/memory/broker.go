@@ -14,7 +14,7 @@
 //   - 无分区概念：投递的消息 Partition 一律为 messaging.NoPartition，不实现 PartitionedReceiver
 //     （因此在内存订阅上配置 OrderByPartition 会在 Subscribe 装配期直接报错）；
 //     同 Key 顺序在单个 Receiver 内由核心顺序模式保证，跨同组多个竞争 Receiver 不承诺全局顺序；
-//   - 引擎不修改 Message.Destination（逻辑 topic 由核心 SubscriberManager 统一设置）。
+//   - 引擎不修改 Message.Destination（逻辑 topic 由核心 Subscriptions 统一设置）。
 package memory
 
 import (

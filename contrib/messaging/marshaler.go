@@ -6,7 +6,7 @@ import (
 )
 
 // Marshaler 负责业务对象与消息字节流之间的编解码。
-// 默认实现为 JSONMarshaler（Manager 级），单个发布 topic 可用 WithTopicMarshaler 指定，
+// 默认实现为 JSONMarshaler（Publishers 级），单个发布 topic 可用 WithTopicMarshaler 指定，
 // 订阅侧可用 HandleTyped 或 WithSubscriberMarshaler 指定别的实现。
 type Marshaler interface {
 	// Marshal 把业务对象编码为消息体。

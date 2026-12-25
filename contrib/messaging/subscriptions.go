@@ -22,11 +22,11 @@ const (
 	subscriberClosed
 )
 
-// SubscriberManager 管理一组按逻辑 topic 注册的订阅，本身实现 ignite.Unit（Run / Shutdown 结构化满足，
+// Subscriptions 管理一组按逻辑 topic 注册的订阅，本身实现 ignite.Unit（Run / Shutdown 结构化满足，
 // 本包不需要 import 根包 ignite）。
 //
 // 职责与边界：
-//   - 持有 map[Topic]Receiver（构造即转移 Receiver 句柄所有权；Manager 负责在关停时恰好关闭每个句柄一次）；
+//   - 持有 map[Topic]Receiver（构造即转移 Receiver 句柄所有权；Subscriptions 负责在关停时恰好关闭每个句柄一次）；
 //   - 每个逻辑 topic 只允许一条 Subscribe（重复报 ErrDuplicateSubscription）；Group 在 Receiver 构造配置中固定，
 //     需要多份独立消费/广播时用不同 Group 的 Receiver 注册；
 //   - Subscribe 只能在 Run 前调用（注册表运行期不可变）；
@@ -38,7 +38,7 @@ const (
 //     统一通过 Run 的返回值报告；
 //   - Shutdown(ctx) 只发停止信号并在预算内等待：正常等到全部退出时返回 nil；预算先耗尽时立即取消在途
 //     handler 的 ctx 并返回 ctx.Err()（后台继续把句柄关闭完）。
-type SubscriberManager struct {
+type Subscriptions struct {
 	logger       *slog.Logger
 	marshaler    Marshaler
 	middlewares  []SubscribeMiddleware
@@ -70,12 +70,12 @@ type subscriptionResult struct {
 	err error
 }
 
-// NewSubscriberManager 基于 map[Topic]Receiver 创建消费管理器（允许空 map；但 Run 时无订阅会报 ErrNoSubscriptions）。
+// NewSubscriptions 基于 map[Topic]Receiver 创建多 topic 订阅集合与运行时 Subscriptions（允许空 map；但 Run 时无订阅会报 ErrNoSubscriptions）。
 //
-// 所有权：调用即接管 map 中全部非 nil Receiver。成功时由 Manager 在关停流程关闭；校验失败时 Manager 立即在
+// 所有权：调用即接管 map 中全部非 nil Receiver。成功时由 Subscriptions 在关停流程关闭；校验失败时 Subscriptions 立即在
 // 有界预算内关闭全部非 nil Receiver 并把关闭错误 join 到返回错误里，调用方失败后不得再关闭它们。
 // 同一 Receiver 实例不能被登记到多个 Topic（报错并做清理）。
-func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManagerOption) (*SubscriberManager, error) {
+func NewSubscriptions(receivers map[Topic]Receiver, opts ...SubscriptionsOption) (*Subscriptions, error) {
 	options := newSubscriberOptions(opts)
 
 	entries := make([]subscriberEntry, 0, len(receivers))
@@ -128,7 +128,7 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 		return nil, joinErrors(errs)
 	}
 
-	m := &SubscriberManager{
+	m := &Subscriptions{
 		logger:         options.logger,
 		marshaler:      options.marshaler,
 		middlewares:    options.subscribeMws,
@@ -151,8 +151,8 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 //
 // 处理链自外向内为：
 //
-//	stamp Destination → Ack/ErrorHandler 协议 → Manager 中间件 → 订阅中间件 → handler（内建 panic 兜底）
-func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts ...SubscribeOption) error {
+//	stamp Destination → Ack/ErrorHandler 协议 → Subscriptions 级中间件 → 订阅中间件 → handler（内建 panic 兜底）
+func (m *Subscriptions) Subscribe(logical string, handler HandlerFunc, opts ...SubscribeOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -160,7 +160,7 @@ func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts 
 	case subscriberRunning:
 		return fmt.Errorf("messaging: cannot subscribe topic %q while subscribers are running", logical)
 	case subscriberClosed:
-		return fmt.Errorf("%w: subscriber manager (subscribe %q)", ErrClosed, logical)
+		return fmt.Errorf("%w: subscriptions (subscribe %q)", ErrClosed, logical)
 	}
 	if handler == nil {
 		return fmt.Errorf("messaging: handler must not be nil for topic %q", logical)
@@ -212,7 +212,7 @@ func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts 
 //   - 默认 fail-fast：任一订阅出错立即取消其余订阅并等待它们退出，返回聚合非 nil error（触发 ignite 异常关停）；
 //   - WithErrorIsolation 模式：单条订阅失败只取消它自己，调用隔离回调并记日志，其他订阅继续；
 //     全部订阅自行失败退出时返回聚合 error；若由停止信号触发退出则返回 nil（历史失败已通过回调实时上报）。
-func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
+func (m *Subscriptions) Run(ctx context.Context) (retErr error) {
 	if ctx == nil {
 		return errors.New("messaging: nil context")
 	}
@@ -227,7 +227,7 @@ func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
 		return errors.New("messaging: subscribers already started")
 	case subscriberClosed:
 		m.mu.Unlock()
-		return fmt.Errorf("%w: subscriber manager", ErrClosed)
+		return fmt.Errorf("%w: subscriptions", ErrClosed)
 	}
 	if len(m.subs) == 0 {
 		m.state = subscriberClosed
@@ -281,7 +281,7 @@ func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
 }
 
 // supervise 收集订阅结果，处理 fail-fast / 隔离与外部停止信号。
-func (m *SubscriberManager) supervise(ctx context.Context, runCancel context.CancelFunc,
+func (m *Subscriptions) supervise(ctx context.Context, runCancel context.CancelFunc,
 	stopCh <-chan struct{}, results <-chan subscriptionResult) error {
 	n := cap(results)
 	ctxCh := ctx.Done()
@@ -345,7 +345,7 @@ func (m *SubscriberManager) supervise(ctx context.Context, runCancel context.Can
 //   - ctx 预算先耗尽时：立即取消所有在途 handler 的 ctx（触发后端消息留待重投）并返回 ctx.Err()，
 //     后台仍会把 Receiver 关闭与位点冲刷收尾完成；可再次用新预算调用 Shutdown 继续等待；
 //   - Run 之前调用 Shutdown：状态直接置为 closed 并关闭全部 Receiver，之后不能再 Run / Subscribe。
-func (m *SubscriberManager) Shutdown(ctx context.Context) error {
+func (m *Subscriptions) Shutdown(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
@@ -406,7 +406,7 @@ func (m *SubscriberManager) Shutdown(ctx context.Context) error {
 }
 
 // runProtected 防止 runner 内部意外 panic 变成未捕获 panic 崩进程。
-func (m *SubscriberManager) runProtected(s *subscriber, runCtx, forceCtx context.Context) (err error) {
+func (m *Subscriptions) runProtected(s *subscriber, runCtx, forceCtx context.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic(m.logger, context.Background(), "subscription runner", r)
@@ -416,7 +416,7 @@ func (m *SubscriberManager) runProtected(s *subscriber, runCtx, forceCtx context
 	return m.run(s, runCtx, forceCtx)
 }
 
-func (m *SubscriberManager) withAckProtocol(next HandlerFunc, mode AckMode) HandlerFunc {
+func (m *Subscriptions) withAckProtocol(next HandlerFunc, mode AckMode) HandlerFunc {
 	eh := m.errorHandler
 	if eh == nil {
 		eh = m.defaultErrorHandler()
@@ -446,20 +446,20 @@ func (m *SubscriberManager) withAckProtocol(next HandlerFunc, mode AckMode) Hand
 	}
 }
 
-func (m *SubscriberManager) shutdownRequested() bool {
+func (m *Subscriptions) shutdownRequested() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.stopping
 }
 
-func (m *SubscriberManager) defaultErrorHandler() ErrorHandler {
+func (m *Subscriptions) defaultErrorHandler() ErrorHandler {
 	// 日志由 Run 的 reportFailure 统一记录一次（错误链已由 runner 包装逻辑 topic 与消息 Key），避免重复打日志。
 	return func(_ context.Context, _ *Message, err error) error {
 		return err
 	}
 }
 
-func (m *SubscriberManager) reportFailure(topic Topic, err error) {
+func (m *Subscriptions) reportFailure(topic Topic, err error) {
 	if m.logger != nil {
 		m.logger.Error("messaging: subscription failed",
 			slog.String("topic", topic.Logical()),
@@ -469,13 +469,13 @@ func (m *SubscriberManager) reportFailure(topic Topic, err error) {
 }
 
 // closeAllReceivers 用独立有界预算并发关闭全部 Receiver（未关闭过的才实际执行 Close）。
-func (m *SubscriberManager) closeAllReceivers() error {
+func (m *Subscriptions) closeAllReceivers() error {
 	cctx, cancel := context.WithTimeout(context.Background(), m.closeTimeout)
 	defer cancel()
 	return m.closeAllReceiversBounded(cctx)
 }
 
-func (m *SubscriberManager) closeAllReceiversBounded(ctx context.Context) error {
+func (m *Subscriptions) closeAllReceiversBounded(ctx context.Context) error {
 	m.mu.Lock()
 	queue := make([]struct {
 		topic  Topic

@@ -39,7 +39,7 @@ func (m OrderingMode) String() string {
 }
 
 // ---------------------------------------------------------------------------
-// 发送侧选项
+// Publishers 选项
 // ---------------------------------------------------------------------------
 
 type publisherOptions struct {
@@ -50,10 +50,10 @@ type publisherOptions struct {
 	topicPublishMws map[string][]PublishMiddleware
 }
 
-// PublisherManagerOption 配置 PublisherManager。内部参数结构未导出，误传其他类型选项编译期报错。
-type PublisherManagerOption func(*publisherOptions)
+// PublishersOption 配置 Publishers。内部参数结构未导出，误传其他类型选项编译期报错。
+type PublishersOption func(*publisherOptions)
 
-func newPublisherOptions(opts []PublisherManagerOption) publisherOptions {
+func newPublisherOptions(opts []PublishersOption) publisherOptions {
 	s := publisherOptions{
 		marshaler: JSONMarshaler{},
 	}
@@ -69,12 +69,12 @@ func newPublisherOptions(opts []PublisherManagerOption) publisherOptions {
 }
 
 // WithPublisherLogger 设置发送侧日志记录器。不传或传 nil 时框架不写日志（绝不读取或修改 slog.Default）。
-func WithPublisherLogger(l *slog.Logger) PublisherManagerOption {
+func WithPublisherLogger(l *slog.Logger) PublishersOption {
 	return func(s *publisherOptions) { s.logger = l }
 }
 
-// WithPublisherMarshaler 设置 Manager 级默认编码器（默认 JSONMarshaler）。m 为 nil 时忽略。
-func WithPublisherMarshaler(m Marshaler) PublisherManagerOption {
+// WithPublisherMarshaler 设置 Publishers 级默认编码器（默认 JSONMarshaler）。m 为 nil 时忽略。
+func WithPublisherMarshaler(m Marshaler) PublishersOption {
 	return func(s *publisherOptions) {
 		if m != nil {
 			s.marshaler = m
@@ -82,9 +82,9 @@ func WithPublisherMarshaler(m Marshaler) PublisherManagerOption {
 	}
 }
 
-// WithTopicMarshaler 为单个已注册的逻辑 topic 设置编码器（覆盖 Manager 级默认）。
-// logical 未在 Manager 注册时，NewPublisherManager 返回包装 ErrUnknownTopic 的错误。m 为 nil 时忽略。
-func WithTopicMarshaler(logical string, m Marshaler) PublisherManagerOption {
+// WithTopicMarshaler 为单个已注册的逻辑 topic 设置编码器（覆盖 Publishers 级默认）。
+// logical 未在 Publishers 注册时，NewPublishers 返回包装 ErrUnknownTopic 的错误。m 为 nil 时忽略。
+func WithTopicMarshaler(logical string, m Marshaler) PublishersOption {
 	return func(s *publisherOptions) {
 		if m == nil {
 			return
@@ -96,15 +96,15 @@ func WithTopicMarshaler(logical string, m Marshaler) PublisherManagerOption {
 	}
 }
 
-// WithPublishMiddleware 追加 Manager 级发布中间件，按声明顺序执行（最先生效的在最外层）。
-func WithPublishMiddleware(mws ...PublishMiddleware) PublisherManagerOption {
+// WithPublishMiddleware 追加 Publishers 级发布中间件，按声明顺序执行（最先生效的在最外层）。
+func WithPublishMiddleware(mws ...PublishMiddleware) PublishersOption {
 	return func(s *publisherOptions) { s.publishMws = append(s.publishMws, mws...) }
 }
 
 // WithTopicPublishMiddleware 为单个已注册的逻辑 topic 追加发布中间件。
-// 链顺序：Manager 级中间件 → Topic 级中间件 → Sender.Send。
-// logical 未在 Manager 注册时，NewPublisherManager 返回包装 ErrUnknownTopic 的错误。
-func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) PublisherManagerOption {
+// 链顺序：Publishers 级中间件 → Topic 级中间件 → Sender.Send。
+// logical 未在 Publishers 注册时，NewPublishers 返回包装 ErrUnknownTopic 的错误。
+func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) PublishersOption {
 	return func(s *publisherOptions) {
 		if s.topicPublishMws == nil {
 			s.topicPublishMws = make(map[string][]PublishMiddleware)
@@ -114,7 +114,7 @@ func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) Publis
 }
 
 // ---------------------------------------------------------------------------
-// 消费管理器选项
+// Subscriptions 选项
 // ---------------------------------------------------------------------------
 
 // SubscriptionErrorHandler 在隔离模式下接收一条订阅的失败。topic 是逻辑 topic 名。
@@ -131,10 +131,10 @@ type subscriberOptions struct {
 	closeTimeout time.Duration
 }
 
-// SubscriberManagerOption 配置 SubscriberManager。
-type SubscriberManagerOption func(*subscriberOptions)
+// SubscriptionsOption 配置 Subscriptions。
+type SubscriptionsOption func(*subscriberOptions)
 
-func newSubscriberOptions(opts []SubscriberManagerOption) subscriberOptions {
+func newSubscriberOptions(opts []SubscriptionsOption) subscriberOptions {
 	s := subscriberOptions{
 		marshaler:    JSONMarshaler{},
 		closeTimeout: DefaultReceiverCloseTimeout,
@@ -152,19 +152,19 @@ func newSubscriberOptions(opts []SubscriberManagerOption) subscriberOptions {
 
 // WithReceiverCloseTimeout 设置单条订阅在排空结束后关闭 Receiver（停止会话、最后一次提交位点、关闭 Reader）
 // 的最长等待预算，未传时默认 DefaultReceiverCloseTimeout（10s）。显式传 0 表示零预算（立即到期）；
-// 负数在 NewSubscriberManager 时返回错误。引擎关闭期间实际使用的 ctx 若带更早的预算，以更早者为准。
-func WithReceiverCloseTimeout(d time.Duration) SubscriberManagerOption {
+// 负数在 NewSubscriptions 时返回错误。引擎关闭期间实际使用的 ctx 若带更早的预算，以更早者为准。
+func WithReceiverCloseTimeout(d time.Duration) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.closeTimeout = d }
 }
 
 // WithSubscriberLogger 设置消费侧日志记录器。不传或传 nil 时框架不写日志（绝不读取或修改 slog.Default）。
-func WithSubscriberLogger(l *slog.Logger) SubscriberManagerOption {
+func WithSubscriberLogger(l *slog.Logger) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.logger = l }
 }
 
 // WithSubscriberMarshaler 设置消费侧默认解码器（供 SubscribeTyped 使用，默认 JSONMarshaler）。
 // 普通 Subscribe 不在框架层解码；某个订阅需要别的解码器时用 Subscribe 配合 HandleTyped 显式指定。
-func WithSubscriberMarshaler(m Marshaler) SubscriberManagerOption {
+func WithSubscriberMarshaler(m Marshaler) SubscriptionsOption {
 	return func(s *subscriberOptions) {
 		if m != nil {
 			s.marshaler = m
@@ -172,22 +172,22 @@ func WithSubscriberMarshaler(m Marshaler) SubscriberManagerOption {
 	}
 }
 
-// WithSubscribeMiddleware 追加 Manager 级消费中间件，对 Manager 的所有订阅生效。
-func WithSubscribeMiddleware(mws ...SubscribeMiddleware) SubscriberManagerOption {
+// WithSubscribeMiddleware 追加 Subscriptions 级消费中间件，对该集合的所有订阅生效。
+func WithSubscribeMiddleware(mws ...SubscribeMiddleware) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.subscribeMws = append(s.subscribeMws, mws...) }
 }
 
 // WithErrorHandler 设置统一的失败处理函数。
 // 默认行为是原样返回错误：不 Ack、停止订阅，由 Run 的监督循环统一记录 Error 日志并触发 fail-fast（保证至少一次、不静默丢消息）。
 // 传入 nil 恢复默认行为。
-func WithErrorHandler(eh ErrorHandler) SubscriberManagerOption {
+func WithErrorHandler(eh ErrorHandler) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.errorHandler = eh }
 }
 
 // WithErrorIsolation 开启订阅错误隔离：某条订阅失败时调用 handler（并写 Error 日志），其他订阅继续运行。
-// 失败的订阅不会自动重启。handler 必须非 nil——传 nil 会在 NewSubscriberManager 返回错误，不允许静默吞掉订阅失败。
+// 失败的订阅不会自动重启。handler 必须非 nil——传 nil 会在 NewSubscriptions 返回错误，不允许静默吞掉订阅失败。
 // 不传该选项时默认 fail-fast。
-func WithErrorIsolation(handler SubscriptionErrorHandler) SubscriberManagerOption {
+func WithErrorIsolation(handler SubscriptionErrorHandler) SubscriptionsOption {
 	return func(s *subscriberOptions) {
 		s.isolation = handler
 		s.isolationSet = true
@@ -216,7 +216,7 @@ func WithAckMode(mode AckMode) SubscribeOption {
 	return func(s *subscribeOptions) { s.ackMode = mode }
 }
 
-// WithMiddleware 为单个订阅追加消费中间件（在 Manager 级中间件内层执行）。
+// WithMiddleware 为单个订阅追加消费中间件（在 Subscriptions 级中间件内层执行）。
 func WithMiddleware(mws ...SubscribeMiddleware) SubscribeOption {
 	return func(s *subscribeOptions) { s.middlewares = append(s.middlewares, mws...) }
 }

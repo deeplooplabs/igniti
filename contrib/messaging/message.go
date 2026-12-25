@@ -40,7 +40,7 @@ const NoPartition int32 = -1
 // Message 是与引擎无关的统一消息信封（所有传递均通过 *Message，不复制本体）。
 //
 // 线上字段：Key、Payload、Headers（由引擎收发）。
-// 进程内字段：Destination（逻辑 topic，Publisher 与 SubscriberManager 填写，不上线）、
+// 进程内字段：Destination（逻辑 topic，Publisher 与 Subscriptions 填写，不上线）、
 // Partition（消费端顺序分片编号）、Metadata（引擎只读元数据，如物理 topic 与 offset）。
 type Message struct {
 	Key         string

@@ -16,7 +16,7 @@ func TestRunnerAbandonsStuckHandlerAfterGrace(t *testing.T) {
 	never := make(chan struct{})
 	recv := &internalStuckReceiver{}
 
-	sm2, err := NewSubscriberManager(map[Topic]Receiver{NewTopic("t", "t"): recv})
+	sm2, err := NewSubscriptions(map[Topic]Receiver{NewTopic("t", "t"): recv})
 	if err != nil {
 		t.Fatal(err)
 	}

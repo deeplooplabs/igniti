@@ -28,7 +28,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var inflight, maxInflight atomic.Int32
 		var mu sync.Mutex
 		var seq []int
@@ -79,7 +79,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		arrived := make(chan struct{}, 16)
 		release := make(chan struct{})
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
@@ -121,7 +121,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		arrived := make(chan struct{}, 4)
 		release := make(chan struct{})
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
@@ -158,7 +158,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var inflight, maxInflight, processed atomic.Int32
 		mustSubscribe(t, sm, "t", func(context.Context, *messaging.Message) error {
 			c := inflight.Add(1)
@@ -199,7 +199,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var seq []string
 		var mu sync.Mutex
 		mustSubscribe(t, sm, "t", func(_ context.Context, m *messaging.Message) error {
@@ -231,7 +231,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): bad})
+		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): bad})
 		mustSubscribe(t, sm2, "b", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
 		err := recvWithTimeout(t, startManager(context.Background(), sm2), 2*time.Second, "bad partition Run")
@@ -261,7 +261,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			select {
@@ -310,7 +310,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			<-ctx.Done()
@@ -345,7 +345,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			<-ctx.Done()
@@ -389,7 +389,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var handled atomic.Int32
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			n := handled.Add(1)
@@ -448,7 +448,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		// 并发 1 + buffer 1 → slot 容量 2：m0 在处理，m1、m2 进 slot 缓冲（满），m3 必须卡在泵上背压
 		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			mu.Lock()
@@ -532,7 +532,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 			<-pctx.Done()
 		}
 		failures := make(chan string, 4)
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("a", "a"): ra,
 			messaging.NewTopic("b", "b"): rb,
 		}, messaging.WithErrorIsolation(func(topic string, err error) {
@@ -576,7 +576,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		r1 := newFakeReceiver(false)
 		r1.startErr = startBoom
 		r2 := newFakeReceiver(false)
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("a", "a"): r1,
 			messaging.NewTopic("b", "b"): r2,
 		})
@@ -595,7 +595,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		r3.pumpFn = func(_ context.Context, _ chan<- *messaging.Message, errCh chan<- error) {
 			errCh <- engineErr
 		}
-		sm3, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", "c"): r3})
+		sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", "c"): r3})
 		mustSubscribe(t, sm3, "c", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm3), 2*time.Second, "errCh failure")
 		if !errors.Is(err, engineErr) || r3.closeCount() != 1 {
@@ -604,7 +604,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		r4 := newFakeReceiver(false)
 		r4.pumpFn = func(context.Context, chan<- *messaging.Message, chan<- error) {}
-		sm4, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d", "d"): r4})
+		sm4, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d", "d"): r4})
 		mustSubscribe(t, sm4, "d", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm4), 2*time.Second, "unexpected close")
 		if err == nil || !strings.Contains(err.Error(), "subscription stopped unexpectedly") {
@@ -613,7 +613,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		r5 := newFakeReceiver(false)
 		r5.nilStream = true
-		sm5, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e", "e"): r5})
+		sm5, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e", "e"): r5})
 		mustSubscribe(t, sm5, "e", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm5), 2*time.Second, "nil stream")
 		if err == nil || !strings.Contains(err.Error(), "nil message or error channel") {

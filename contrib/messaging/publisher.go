@@ -10,7 +10,7 @@ import (
 // Publisher 是单个逻辑 topic 的生产端门面。
 //
 // 负责设置进程内 Destination 为逻辑 topic、执行发布中间件链，最后调用绑定到物理 topic 的 Sender。
-// 没有公开构造器也没有 Close：生命周期由 PublisherManager 管理，框架不自动写入任何消息头。
+// 没有公开构造器也没有 Close：生命周期由 Publishers 管理，框架不自动写入任何消息头。
 // 所有方法可并发调用（调用方不要在本条 Publish 尚未返回时并发改写同一个 *Message）。
 type Publisher struct {
 	topic      Topic
@@ -25,7 +25,7 @@ type Publisher struct {
 func (p *Publisher) Topic() Topic { return p.topic }
 
 // Publish 发送已构造好的消息（支持单条或 slice... 展开批量，并发安全）。
-// msgs 为空时直接返回 nil，不调中间件也不调 Sender。Manager 关闭后返回包装 ErrClosed 的错误。
+// msgs 为空时直接返回 nil，不调中间件也不调 Sender。所属 Publishers 关闭后返回包装 ErrClosed 的错误。
 func (p *Publisher) Publish(ctx context.Context, msgs ...*Message) error {
 	if p.closed.Load() {
 		return fmt.Errorf("%w: publisher for %s", ErrClosed, p.topic)

@@ -10,15 +10,15 @@ import (
 	"sync"
 )
 
-// PublisherManager 管理一组按逻辑 topic 注册的 Publisher。
+// Publishers 是一组按逻辑名注册的 Publisher 集合，并统一拥有底层 Sender 的生命周期。
 //
-// 注册表在构造后不可变。Manager 拥有传入 Sender 句柄的生命周期（拥有权随调用转移，包括构造失败时的清理）：
-//   - 成功：由 Close(ctx) 统一关闭全部 Sender（可把 Manager 传给 ignite.WithClosers，Close(ctx) 签名天然满足）；
-//     底层共享连接（如 kafka.Client）不归 Manager 关闭，由用户在组装层自行关闭；
-//   - 失败：Manager 立即在有界预算内关闭全部非 nil Sender 并把关闭错误并入返回错误，调用方失败后再也不要关它们。
+// 注册表在构造后不可变。Publishers 拥有传入 Sender 句柄的生命周期（拥有权随调用转移，包括构造失败时的清理）：
+//   - 成功：由 Close(ctx) 统一关闭全部 Sender（可把 Publishers 传给 ignite.WithClosers，Close(ctx) 签名天然满足）；
+//     底层共享连接（如 kafka.Client）不归 Publishers 关闭，由用户在组装层自行关闭；
+//   - 失败：Publishers 立即在有界预算内关闭全部非 nil Sender 并把关闭错误并入返回错误，调用方失败后再也不要关它们。
 //
-// PublisherManager 没有后台 goroutine、没有 Run/Start，不是 ignite.Unit。
-type PublisherManager struct {
+// Publishers 没有后台 goroutine、没有 Run/Start，不是 ignite.Unit。
+type Publishers struct {
 	publishers map[string]*Publisher
 	topics     []Topic // 已按 logical/physical 排序，关闭与遍历顺序稳定
 	senders    []Sender
@@ -33,8 +33,8 @@ type publisherEntry struct {
 	sender Sender
 }
 
-// NewPublisherManager 基于 map[Topic]Sender 创建生产端管理器（允许空 map）。
-func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOption) (*PublisherManager, error) {
+// NewPublishers 基于 map[Topic]Sender 创建多 topic 发布端集合 Publishers（允许空 map）。
+func NewPublishers(senders map[Topic]Sender, opts ...PublishersOption) (*Publishers, error) {
 	options := newPublisherOptions(opts)
 
 	entries := make([]publisherEntry, 0, len(senders))
@@ -93,7 +93,7 @@ func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOptio
 		return nil, joinErrors(errs)
 	}
 
-	m := &PublisherManager{
+	m := &Publishers{
 		publishers: make(map[string]*Publisher, len(entries)),
 		topics:     make([]Topic, 0, len(entries)),
 		senders:    make([]Sender, 0, len(entries)),
@@ -117,15 +117,15 @@ func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOptio
 	return m, nil
 }
 
-// Publisher 按逻辑 topic 查找 Publisher；未注册返回 (nil, false)。
-func (m *PublisherManager) Publisher(logical string) (*Publisher, bool) {
+// Get 按逻辑 topic 查找 Publisher；未注册返回 (nil, false)。
+func (m *Publishers) Get(logical string) (*Publisher, bool) {
 	p, ok := m.publishers[logical]
 	return p, ok
 }
 
 // Close 关闭全部 Sender 并把 Publisher 置为已关闭；之后 Publish 返回包装 ErrClosed 的错误。
 // 尊重调用方 ctx 预算（到期返回 ctx.Err()，后台关闭仍按原预算继续完成）。幂等且并发安全。
-func (m *PublisherManager) Close(ctx context.Context) error {
+func (m *Publishers) Close(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}

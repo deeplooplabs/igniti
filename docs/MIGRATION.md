@@ -106,7 +106,7 @@ func run(ctx context.Context) error {
 	defer memBroker.Close(context.WithoutCancel(ctx))
 
 	topic := messaging.NewTopic("order.created", "order.created") // 固定双参：逻辑名、物理名（相同就写两遍）
-	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 		topic: memBroker.NewSender(topic.Physical()),
 	})
 	if err != nil {
@@ -151,14 +151,14 @@ func run(ctx context.Context) error {
 		ignite.WithShutdownTimeout(10*time.Second),
 		ignite.WithCloseTimeout(5*time.Second),
 		ignite.WithDrain(reg.Deregister), // 摘流动作：注销注册中心（lynx 的 Drainer 自动挂载 → 显式一行）
-		ignite.WithClosers(orderClosers...), // 资源：所有 unit 停完之后关（消息句柄、PublisherManager 等）
+		ignite.WithClosers(orderClosers...), // 资源：所有 unit 停完之后关（消息句柄、Publishers 等）
 	)
 }
 
-// 消息消费者：Group 在 Receiver 配置固定；SubscriberManager 本身就是 ignite.Unit
+// 消息消费者：Group 在 Receiver 配置固定；Subscriptions 本身就是 ignite.Unit
 func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messaging.Topic, logger *slog.Logger) ([]ignite.Unit, []ignite.Closer, error) {
 	recv := b.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "order-service"})
-	sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		topic: recv,
 	}, messaging.WithSubscriberLogger(logger))
 	if err != nil {
@@ -183,7 +183,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 关键差异（每条都对应 lynx 的一个具体病灶）：
 
 - `app.Config().GetString(...)` 全部消失 → 强类型字段。
-- `eventbus.Default()` 消失 → `*Publisher` / `SubscriberManager` / Broker 全部是显式参数或局部变量。
+- `eventbus.Default()` 消失 → `*Publisher` / `Subscriptions` / Broker 全部是显式参数或局部变量。
 - `srv.Ready()` / `AdvertiseAddr()` / `waitForEndpoints` 50ms 轮询消失 → `ln.Addr()` 在 `Run` 前就是已知字符串。
 - `OnPostStop(cleanup)` 消失 → `defer`（顺序由编译器保证）。
 - `Drainer` 自动挂 `OnDrain` 消失 → `WithDrain(reg.Deregister)` 显式一行。
@@ -205,8 +205,8 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
 | `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
-| `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `PublisherManager` |
-| `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `SubscriberManager`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
+| `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `Publishers` |
+| `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `Subscriptions`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
 | `app.Run()` + `app.Close()` | `ignite.Run(ctx, units, opts...)` + `cancel()` |
 | 15 个 `lynx.*` 生命周期 topic | `ignite.WithEvents(sink)` + 结构化 `slog` |
@@ -232,12 +232,12 @@ func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), erro
 // providers.go —— newUnits 就是普通函数，没有任何 Wire 魔法
 func newUnits(
 	ln net.Listener, srv *http.Server,
-	reg *registry.Registrar, sm *messaging.SubscriberManager,
+	reg *registry.Registrar, sm *messaging.Subscriptions,
 ) []ignite.Unit {
 	return []ignite.Unit{
 		ignite.Named("http", ignitehttp.New(srv, ln)),
 		ignite.Named("registrar", reg),
-		ignite.Named("order-consumer", sm), // SubscriberManager 本身实现 Run/Shutdown
+		ignite.Named("order-consumer", sm), // Subscriptions 本身实现 Run/Shutdown
 	}
 }
 ```
@@ -263,7 +263,7 @@ func run(ctx context.Context) error {
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h),
 		ignite.WithDrain(reg.Deregister),
-		ignite.WithClosers(pm), // 若使用 kafka.Client 与 PublisherManager：写 WithClosers(kc, pm)（LIFO 先关 pm 后关 kc）
+		ignite.WithClosers(pm), // 若使用 kafka.Client 与 Publishers：写 WithClosers(kc, pm)（LIFO 先关 pm 后关 kc）
 	)
 }
 ```
@@ -321,7 +321,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 4. `OnDrain` / `Drainer` → `ignite.WithDrain(...)`。
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
-7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`SubscriberManager` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到引擎 `ConsumerConfig.Group`。
+7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到引擎 `ConsumerConfig.Group`。
 8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
 9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
 10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/ordered`。
@@ -334,13 +334,13 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 |---|---|---|
 | `messaging.New(driver)` → `*messaging.Bus`；`ignitekafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `kc, _ := kafka.NewClient(kafka.Config{Brokers, ...})`；`s, _ := kc.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := kc.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Client` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
 | `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))` → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
-| `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Publisher(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `SubscriberManager` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
+| `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
 | `WithGroup("g")`（订阅选项） | `kafka.ConsumerConfig{Group: "g"}` 或 `memory.ConsumerConfig{Group: "g"}` | Group 在构造 `Receiver` 时固定；同一逻辑 topic 只能 `Subscribe` 一次（不再跨调用合并 fanout）；广播用不同 Group 的不同 `Receiver` |
 | `WithMembers(n)` / 空 Group 合并 fanout | `messaging.WithConcurrency(n)`（订阅选项） | 并发是纯核心 worker 数，不再创建 n 个后端消费成员 |
 | `WithMaxRedeliveries(n)` / `WithRedeliveryBackoff` / `WithOnExhausted` | `messaging.WithMiddleware(messaging.Retry(attempts, delay))` + `messaging.WithErrorHandler(...)` | 核心不再做内建循环重投：瞬时重试用 `Retry` 中间件（Ack 协议内层）；最终失败默认不 Ack 停订阅靠位点重投，或 `ErrorHandler`/`DLQErrorHandler` 处理返回 nil 后 Ack |
 | `WithDLQ(...)` / DLQ 钩子 | `messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, ""))`（死信 topic 需预先注册在 `pm`） | 死信投递失败原消息不 Ack、订阅失败退出；内置 `kafka.Sender` 默认同步确认保证死信落盘 |
-| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`SubscriberManager`）直接放进 `units`；`pm` / `kc` 放进 `WithClosers` | `SubscriberManager` 原生 `Run`/`Shutdown`；`WithClosers(kc, pm)` LIFO 先关 `pm` 后关 `kc` |
-| `WithMarshaler(...)` 每次必填；`TypedMessage` 含 `Payload T` + `PayloadBytes []byte` | 默认 `JSONMarshaler`（Manager 级 `WithPublisherMarshaler`/`WithSubscriberMarshaler` 或 Topic 级 `WithTopicMarshaler` 配置）；`TypedMessage[T]` 内嵌 `*Message` 加 `Payload T` | 原始字节直接读 `tm.Message.Payload`（不再有 `PayloadBytes`）；需要非 JSON 解码用 `HandleTyped(m, h)` 或 `WithSubscriberMarshaler` |
+| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`Subscriptions`）直接放进 `units`；`pm` / `kc` 放进 `WithClosers` | `Subscriptions` 原生 `Run`/`Shutdown`；`WithClosers(kc, pm)` LIFO 先关 `pm` 后关 `kc` |
+| `WithMarshaler(...)` 每次必填；`TypedMessage` 含 `Payload T` + `PayloadBytes []byte` | 默认 `JSONMarshaler`（`Publishers` / `Subscriptions` 级 `WithPublisherMarshaler`/`WithSubscriberMarshaler` 或 Topic 级 `WithTopicMarshaler` 配置）；`TypedMessage[T]` 内嵌 `*Message` 加 `Payload T` | 原始字节直接读 `tm.Message.Payload`（不再有 `PayloadBytes`）；需要非 JSON 解码用 `HandleTyped(m, h)` 或 `WithSubscriberMarshaler` |
 | 默认或手动注入 UUID `id` header / 自动建 topic | **都不自动做**（框架不提供自动写 header 开关，需要时自己 `WithHeader`；`ProducerConfig.AllowAutoTopicCreation` 为普通 `bool` 默认 `false`，消费者绝不主动建 topic） | 需要自定义 header 时显式 `WithHeader`；topic 由运维/迁移流程预建 |
 
 ### 7.3 从 v0.3 初版（`58ba3c4`）升级到精简收敛版（`refine/messaging-slim`）
@@ -360,3 +360,19 @@ v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、Error
 | 29 个公开哨兵（`ErrInvalidTopic`、`ErrNil*`、`ErrPublisherClosed`、`ErrSubscriberRunning`、`ErrSubscriberClosed`、`ErrAlreadyStarted`、`ErrDuplicateTopic`、`ErrDuplicateHandle`、`ErrIsolationHandlerRequired`、`ErrNacked`、`ErrSubscriptionStopped`、`ErrInvalidReceiverStream`、`ErrPartitionOrderingUnsupported`、`ErrInvalid*`、`ErrOverflow*` 等） | 收敛为 **6 个**：`ErrClosed`、`ErrUnknownTopic`、`ErrDuplicateSubscription`、`ErrNoSubscriptions`、`ErrNotAcknowledged`、`ErrDrainTimeout`；其余返回带上下文的普通 error | 关闭类统一判断 `errors.Is(err, messaging.ErrClosed)`；参数校验错误看具体消息中的 topic 与实收参数值，不做 `errors.Is` |
 | `WithReceiverCloseTimeout(0)` 静默取默认 10s | `WithReceiverCloseTimeout(0)` 表示零预算（立即到期）；负数报错并清理句柄 | 与 ignite「显式 0 生效、不静默折叠」规则一致 |
 | `ConsumerConfig.AllowAutoTopicCreation`（消费端主动 `CreateTopics`） | 删除字段（消费者只探测等待，绝不主动建 topic） | 防止 topic 拼错时消费者用默认分区/副本参数建出空 topic；`ProducerConfig.AllowAutoTopicCreation` 改为普通 `bool`（去掉 `*bool` 解引用） |
+
+### 7.4 从 `4c41c25` 类型改名升级（`Publishers` / `Subscriptions`）
+
+纯符号重命名，**零生命周期、SPI 或行为变化**，所有 `With...` 选项函数名保持不变。源码和文档中的现行 API 已全部使用右列新名。
+
+| 旧名（`4c41c25` 及以前） | 现行名 | 说明 |
+|---|---|---|
+| `messaging.PublisherManager` | `messaging.Publishers` | 一组按逻辑名注册的 `*Publisher` 集合 + 统一 `Close`（`Closer`） |
+| `messaging.NewPublisherManager` | `messaging.NewPublishers` | 签名不变（仍接收 `map[Topic]Sender` 与 `PublishersOption`） |
+| `messaging.PublisherManagerOption` | `messaging.PublishersOption` | 各 `WithPublisher...` / `WithTopic...` / `WithPublishMiddleware` 函数名不变 |
+| `PublisherManager.Publisher(logical)` | `Publishers.Get(logical)` | 仍返回 `(*Publisher, bool)`，未注册返回 `(nil, false)` |
+| `messaging.SubscriberManager` | `messaging.Subscriptions` | 一组订阅关系的注册表 + 核心 runner（`Unit`：`Run`/`Shutdown`） |
+| `messaging.NewSubscriberManager` | `messaging.NewSubscriptions` | 签名不变（仍接收 `map[Topic]Receiver` 与 `SubscriptionsOption`） |
+| `messaging.SubscriberManagerOption` | `messaging.SubscriptionsOption` | 各 `WithSubscriber...` / `WithSubscribeMiddleware` / `WithError...` 函数名不变；刻意不叫 `SubscriberOption`，避免与单条订阅的 `SubscribeOption` 视觉混淆 |
+
+源文件同步更名：`publisher_manager.go` → `publishers.go`，`subscriber_manager.go` → `subscriptions.go`（均不改变包路径）。

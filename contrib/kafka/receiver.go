@@ -20,7 +20,7 @@ var errNoPartitions = errors.New("kafka: topic has no partitions yet")
 // Receiver 是基于 kafka-go Reader 的单物理 topic 消费泵，实现 messaging.Receiver 与 messaging.PartitionedReceiver。
 //
 // 职责：只负责拉取、会话/重平衡、绑定确认句柄、登记连续前缀位点与退避恢复；不感知业务 handler、
-// 并发 worker 数、顺序模式、AckMode 或排空窗口（全部由核心 SubscriberManager 决定）。
+// 并发 worker 数、顺序模式、AckMode 或排空窗口（全部由核心 Subscriptions 决定）。
 type Receiver struct {
 	client *Client
 	cfg    ConsumerConfig
@@ -150,7 +150,7 @@ func (r *Receiver) readerConfig() segafkaConfig {
 	}
 }
 
-// Close 停止会话、冲刷剩余连续位点并关闭 Reader。必须由核心在排空完成后调用（SubscriberManager 保证）。
+// Close 停止会话、冲刷剩余连续位点并关闭 Reader。必须由核心在排空完成后调用（Subscriptions 保证）。
 //
 // 顺序固定且不可颠倒：置 closing（后续 Ack 失效）→ 停泵并等泵退出 → 停周期提交循环 →
 // 做最后一次 Flush 提交连续前缀 → 关闭 Reader 退组（Reader 必须活到最后一次 Flush 之后）。

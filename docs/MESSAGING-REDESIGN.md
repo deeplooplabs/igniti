@@ -3,7 +3,7 @@
 > 日期：2026-12-25
 > 状态：**已实现并验证**（分支 `refine/messaging-v3`，从最新 `origin/main` 拉出；替代未合并即废弃的 `refine/messaging-v2`）。
 > 面向使用者的契约说明见 [`MESSAGING.md`](./MESSAGING.md)。本文记录为什么推翻旧方案、参考了什么、用户拍板了什么，以及哪些地方刻意没有照搬参考库。
-> **注意（后续精简）**：§3–§6 记录了 v0.3 初版（`34abde8`/`58ba3c4`）落地时的状态；随后用户拍板了 **A 组精简收敛**（见文末 §7，分支 `refine/messaging-slim`），初版中的自动标准头开关、`OverflowDrop`、`Nack`、29 个公开哨兵、`Subscriber` 返回值、消费端自动建 topic 等已被移除——**现行契约一律以 `MESSAGING.md` 和 §7 为准**。
+> **注意（后续精简与改名）**：§3–§6 记录了 v0.3 初版（`34abde8`/`58ba3c4`）落地时的状态，正文中的 `PublisherManager`/`SubscriberManager` 均指当时命名。随后用户拍板了 **A 组精简收敛**（见文末 §7，分支 `refine/messaging-slim`）与**类型改名收敛**（见文末 §8，分支 `refine/messaging-naming`）：`PublisherManager`/`SubscriberManager` 已改名为 **`Publishers`/`Subscriptions`**，`OverflowDrop`、`Nack`、自动标准头等已移除——**现行契约一律以 `MESSAGING.md` 以及 §7、§8 为准**。
 
 ---
 
@@ -131,3 +131,33 @@ v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ac
 - `bash hack/test.sh -race` 11 个 module 全部通过（`messaging` + `memory` 额外 `-race -count=3` 通过），6 个独立模块 `GOWORK=off go build ./...` 通过；`go.mod`/`go.work` 零改动。
 - `bash hack/kafka-it.sh -race -count=1`（Docker `apache/kafka:3.8.1`）4 组真实集成测试全部通过；其中新增硬断言：消费端在缺失 topic 上 `Receive` 预算超时失败后，用 `Client.Metadata` 复查 broker 确认该 topic **未被创建任何分区**。
 - 测试补强点：纯背压精确上界（`concurrency × (1+buffer) + 1` 之外的第 N+1 条卡在引擎侧，停机时不处理不 Ack）、`WithReceiverCloseTimeout(0)` 立即到期不折叠与负值构造失败清理、`Message.Ack` 底层失败可重试且幂等、`Retry` 的 `maxAttempts<=1` 与 `delay<=0` 边界语义。
+
+---
+
+## 8. 命名收敛记录（用户拍板：按 `Publishers` + `Subscriptions` 推荐方案改名；分支 `refine/messaging-naming`）
+
+### 8.1 为什么要去掉 `Manager` 后缀
+
+1. **在 ignite 全框架是孤例**：`schedule` 管一组任务叫 `Scheduler`，`registry` 管注册心跳叫 `Registrar`，`health` 管检查项叫 `Health`，`config` 叫 `Store`——全仓库除 `messaging` 外没有任何一个 `*Manager` 类型。`Manager` 后缀是 `messaging-go` 对齐 Kratos 风格带进来的习惯。
+2. **A 组精简后 `SubscriberManager` 字面悬空**：§7 删除了公开的 `Subscriber` 类型与 `Subscribers()`，`Subscribe` 只返回 `error`。包内对外已不存在名为 `Subscriber` 的东西，`SubscriberManager` 却声称在管理它。
+3. **它装的不是"订阅者"而是"订阅关系"**：内部字段本来就是 `publishers map[string]*Publisher` 与 `subs []*subscriber`。按 ignite「按它是什么命名」的原则，直接命名为 `Publishers`（一组命名 `Publisher` 的集合 + 统一 `Close`）与 `Subscriptions`（一组订阅关系的注册表 + `Run`/`Shutdown` 运行时）。
+
+### 8.2 候选排除理由
+
+- **不用单数 `Subscriber`**：① 刚在 §7 删掉"单条订阅"含义的公开 `Subscriber` 类型，立刻复活为"全部订阅运行时"属于词义翻转；② 它同时跑多条不同 topic/Group 的订阅，还可按隔离策略拆成 `subsCore`/`subsLog` 多个实例，单数"一个订阅者"名不副实。
+- **不用 `Subscribers`**：字面是多个订阅者（消费实体），而这里装的是一条条订阅关系（消费组身份在 `Receiver` 的 `Group` 配置里）。
+- **不用 `Broker` / `Bus` / `Router` / `Client`**：撞 `memory.Broker`、旧 `Bus` 模型、`kafka.Client`，且误导它们持有 MQ 连接（连接在 `kafka.Client` 的共享 `Transport` 里）。
+- **不用 `Producer` / `Consumer`**：`Producer` 暗示自身可直接发送（实际只是查 `*Publisher` 的表）；`Consumer` 打断包内整套 `Subscrib-` 词根（`Subscribe`/`SubscribeOption`/`SubscribeMiddleware`/`ErrDuplicateSubscription`）。
+
+### 8.3 最终映射与防混淆细节
+
+| 项 | 旧名 | 新名 |
+|---|---|---|
+| 发布端集合类型 / 构造函数 | `PublisherManager` / `NewPublisherManager` | `Publishers` / `NewPublishers` |
+| 订阅集合类型 / 构造函数 | `SubscriberManager` / `NewSubscriberManager` | `Subscriptions` / `NewSubscriptions` |
+| Option 类型 | `PublisherManagerOption` / `SubscriberManagerOption` | `PublishersOption` / `SubscriptionsOption` |
+| 逻辑名查找方法 | `PublisherManager.Publisher(logical)` | `Publishers.Get(logical)`（避免 `pubs.Publisher(...)` 叠字，对齐 `config.Store.Get`） |
+| 源文件 | `publisher_manager.go` / `subscriber_manager.go` | `publishers.go` / `subscriptions.go` |
+
+- **Option 命名避坑**：刻意不叫 `SubscriberOption`——它与单条订阅选项 `SubscribeOption` 仅差两个字母，传错层级时肉眼极易漏看。新名 `SubscriptionsOption`（复数集合名 + `Option`，传给 `NewSubscriptions`）与 `SubscribeOption`（动词原形 + `Option`，传给 `subs.Subscribe`）形成工整的语义区分。
+- **零行为变化**：`Sender`/`Receiver` SPI、`Run`/`Shutdown`/`Close` 生命周期、全部 `With...` 函数名均未改动。蓝本 `messaging-go` 自身的类名仍叫 `PublisherManager`/`SubscriberManager`，文档引用蓝本时保留原名并注明本包映射。

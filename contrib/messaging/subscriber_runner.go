@@ -23,7 +23,7 @@ var workerExitGrace = 5 * time.Second
 //     （或外部 Shutdown 预算耗尽触发的 forceCtx）——超时则取消 handlerCtx；
 //  4. 之后才关闭 Receiver（内部：置 closing 使后续 Ack 失效 → 停泵 → 停周期提交 → 最终 Flush 连续前缀 → 关会话）；
 //  5. 有界等待 worker 与错误读取循环退出（防御忽略 ctx 的 handler 无限期拖住关停）。
-func (m *SubscriberManager) run(s *subscriber, runCtx, forceCtx context.Context) error {
+func (m *Subscriptions) run(s *subscriber, runCtx, forceCtx context.Context) error {
 	subCtx, subCancel := context.WithCancel(runCtx)
 	defer subCancel()
 
@@ -194,7 +194,7 @@ dispatch:
 	return errors.Join(err, drainErr, closeErr)
 }
 
-func (m *SubscriberManager) closeHandleBounded(h *receiverHandle) error {
+func (m *Subscriptions) closeHandleBounded(h *receiverHandle) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.closeTimeout)
 	defer cancel()
 	return h.close(ctx)
