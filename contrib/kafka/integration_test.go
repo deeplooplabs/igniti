@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/eventbus"
 	ignitekafka "github.com/deeplooplabs/ignite/contrib/kafka"
+	"github.com/deeplooplabs/ignite/contrib/messaging"
 )
 
 func itBrokers(t *testing.T) []string {
@@ -77,11 +77,11 @@ func TestIntegration_PingAndSubscribeThenImmediatePublish(t *testing.T) {
 	logical := "it.ping." + suffix
 	phys := "it_ping_" + suffix
 
-	b := eventbus.New(d, eventbus.WithLogger(itLogger()), eventbus.WithTopicMapping(map[string]string{logical: phys}))
+	b := messaging.New(d, messaging.WithLogger(itLogger()), messaging.WithTopicMapping(map[string]string{logical: phys}))
 	defer b.Close(context.Background())
 
-	got := make(chan eventbus.Event[orderMsg], 1)
-	sub, err := eventbus.Subscribe(context.Background(), b, eventbus.NewTopic[orderMsg](logical), func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	got := make(chan messaging.Event[orderMsg], 1)
+	sub, err := messaging.Subscribe(context.Background(), b, messaging.NewTopic[orderMsg](logical), func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		got <- *e
 		return nil
 	})
@@ -91,7 +91,7 @@ func TestIntegration_PingAndSubscribeThenImmediatePublish(t *testing.T) {
 	defer sub.Close(context.Background())
 
 	// Subscribe 返回后立即发布：默认 earliest 保证新消费组不丢启动窗口消息
-	id, err := eventbus.Publish(context.Background(), b, eventbus.NewTopic[orderMsg](logical), orderMsg{ID: "O-1"}, eventbus.WithKey("O-1"), eventbus.WithHeader("custom", "yes"))
+	id, err := messaging.Publish(context.Background(), b, messaging.NewTopic[orderMsg](logical), orderMsg{ID: "O-1"}, messaging.WithKey("O-1"), messaging.WithHeader("custom", "yes"))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -112,9 +112,9 @@ func TestIntegration_FanOutNoCollateralsAndGroupIsolation(t *testing.T) {
 
 	suffix := uniqSuffix()
 	logical := "it.fanout." + suffix
-	topic := eventbus.NewTopic[orderMsg](logical)
+	topic := messaging.NewTopic[orderMsg](logical)
 
-	b := eventbus.New(d, eventbus.WithLogger(itLogger()))
+	b := messaging.New(d, messaging.WithLogger(itLogger()))
 	defer b.Close(context.Background())
 
 	var okA atomic.Int32
@@ -123,19 +123,19 @@ func TestIntegration_FanOutNoCollateralsAndGroupIsolation(t *testing.T) {
 	var groupB atomic.Int32
 
 	// Group A（默认组名 "default"）下的两个 handler：流级参数保持一致
-	streamOpts := []eventbus.SubscribeOption{
-		eventbus.WithGroup("it-group-A-" + suffix),
-		eventbus.WithMaxRedeliveries(5),
-		eventbus.WithRedeliveryBackoff(50*time.Millisecond, 200*time.Millisecond),
+	streamOpts := []messaging.SubscribeOption{
+		messaging.WithGroup("it-group-A-" + suffix),
+		messaging.WithMaxRedeliveries(5),
+		messaging.WithRedeliveryBackoff(50*time.Millisecond, 200*time.Millisecond),
 	}
-	_, err := eventbus.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	_, err := messaging.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		okA.Add(1)
 		return nil
 	}, streamOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = eventbus.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	_, err = messaging.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		n := flakyA.Add(1)
 		// 只对 O-first 前两次失败，之后都成功
 		if e.Payload.ID == "first" && n <= 2 {
@@ -149,15 +149,15 @@ func TestIntegration_FanOutNoCollateralsAndGroupIsolation(t *testing.T) {
 	}
 
 	// 独立消费组 Group B：应独立收到全量消息
-	_, err = eventbus.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	_, err = messaging.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		groupB.Add(1)
 		return nil
-	}, eventbus.WithGroup("it-group-B-"+suffix), eventbus.WithMaxRedeliveries(5), eventbus.WithRedeliveryBackoff(50*time.Millisecond, 200*time.Millisecond))
+	}, messaging.WithGroup("it-group-B-"+suffix), messaging.WithMaxRedeliveries(5), messaging.WithRedeliveryBackoff(50*time.Millisecond, 200*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := eventbus.Publish(context.Background(), b, topic, orderMsg{ID: "first"}); err != nil {
+	if _, err := messaging.Publish(context.Background(), b, topic, orderMsg{ID: "first"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -167,7 +167,7 @@ func TestIntegration_FanOutNoCollateralsAndGroupIsolation(t *testing.T) {
 	}
 
 	// 再发一条全部成功的消息，确认消费位点正常推进
-	if _, err := eventbus.Publish(context.Background(), b, topic, orderMsg{ID: "second"}); err != nil {
+	if _, err := messaging.Publish(context.Background(), b, topic, orderMsg{ID: "second"}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -196,50 +196,50 @@ func TestIntegration_PoisonMessageToDLQAndProgress(t *testing.T) {
 	suffix := uniqSuffix()
 	logical := "it.poison." + suffix
 	dlqLogical := "it.poison.dlq." + suffix
-	topic := eventbus.NewTopic[orderMsg](logical)
-	dlqTopic := eventbus.NewTopic[orderMsg](dlqLogical)
+	topic := messaging.NewTopic[orderMsg](logical)
+	dlqTopic := messaging.NewTopic[orderMsg](dlqLogical)
 
 	// 死信通过钩子显式 b.Publish 到约定的死信 topic（真实生产写法示范）
-	var b *eventbus.Bus
-	b = eventbus.New(d, eventbus.WithLogger(itLogger()), eventbus.WithDLQ(func(ctx context.Context, msg *eventbus.RawEvent, cause error) error {
+	var b *messaging.Bus
+	b = messaging.New(d, messaging.WithLogger(itLogger()), messaging.WithDLQ(func(ctx context.Context, msg *messaging.RawEvent, cause error) error {
 		var orig orderMsg
 		// 原样把失败消息转发到死信 topic（保留 Key/Headers/Payload）
-		_, err := b.Publish(ctx, dlqLogical, msg, eventbus.WithHeader("x-dlq-cause", cause.Error()))
+		_, err := b.Publish(ctx, dlqLogical, msg, messaging.WithHeader("x-dlq-cause", cause.Error()))
 		_ = orig
 		return err
 	}))
 	defer b.Close(context.Background())
 
 	// 订阅 DLQ topic 验证死信确实落到了 Kafka 物理 topic
-	dlqGot := make(chan *eventbus.Event[orderMsg], 2)
-	_, err := eventbus.Subscribe(context.Background(), b, dlqTopic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	dlqGot := make(chan *messaging.Event[orderMsg], 2)
+	_, err := messaging.Subscribe(context.Background(), b, dlqTopic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		c := *e
 		dlqGot <- &c
 		return nil
-	}, eventbus.WithGroup("dlq-check-"+suffix))
+	}, messaging.WithGroup("dlq-check-"+suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var poisonAttempts, goodCount atomic.Int32
-	_, err = eventbus.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	_, err = messaging.Subscribe(context.Background(), b, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		if e.Payload.ID == "poison" {
 			poisonAttempts.Add(1)
 			return errors.New("poison payload cannot be processed")
 		}
 		goodCount.Add(1)
 		return nil
-	}, eventbus.WithGroup("poison-worker-"+suffix), eventbus.WithMaxRedeliveries(2), eventbus.WithRedeliveryBackoff(30*time.Millisecond, 100*time.Millisecond))
+	}, messaging.WithGroup("poison-worker-"+suffix), messaging.WithMaxRedeliveries(2), messaging.WithRedeliveryBackoff(30*time.Millisecond, 100*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var poisonID string
-	poisonID, err = eventbus.Publish(context.Background(), b, topic, orderMsg{ID: "poison"})
+	poisonID, err = messaging.Publish(context.Background(), b, topic, orderMsg{ID: "poison"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eventbus.Publish(context.Background(), b, topic, orderMsg{ID: "good-after"}); err != nil {
+	if _, err := messaging.Publish(context.Background(), b, topic, orderMsg{ID: "good-after"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -271,17 +271,17 @@ func TestIntegration_PoisonMessageToDLQAndProgress(t *testing.T) {
 func TestIntegration_CommittedOffsetsSurviveRestartAndUnackedAreRedelivered(t *testing.T) {
 	suffix := uniqSuffix()
 	logical := "it.commit." + suffix
-	topic := eventbus.NewTopic[orderMsg](logical)
+	topic := messaging.NewTopic[orderMsg](logical)
 	group := "it-commit-group-" + suffix
 
 	// —— 第一轮：消费 msg-1 成功并提交，msg-2 在途未完成被关停取消（不提交）——
 	d1 := newKafkaDriver(t, nil)
-	b1 := eventbus.New(d1, eventbus.WithLogger(itLogger()))
+	b1 := messaging.New(d1, messaging.WithLogger(itLogger()))
 
 	var mu sync.Mutex
 	var round1IDs []string
 	inFlight := make(chan struct{}, 1)
-	sub1, err := eventbus.Subscribe(context.Background(), b1, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	sub1, err := messaging.Subscribe(context.Background(), b1, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		mu.Lock()
 		round1IDs = append(round1IDs, e.Payload.ID)
 		mu.Unlock()
@@ -295,17 +295,17 @@ func TestIntegration_CommittedOffsetsSurviveRestartAndUnackedAreRedelivered(t *t
 		}
 		<-ctx.Done()
 		return ctx.Err()
-	}, eventbus.WithGroup(group), eventbus.WithMembers(1), eventbus.WithMaxRedeliveries(20), eventbus.WithRedeliveryBackoff(20*time.Millisecond, 50*time.Millisecond))
+	}, messaging.WithGroup(group), messaging.WithMembers(1), messaging.WithMaxRedeliveries(20), messaging.WithRedeliveryBackoff(20*time.Millisecond, 50*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := eventbus.Publish(context.Background(), b1, topic, orderMsg{ID: "msg-1"}, eventbus.WithKey("k-fixed")); err != nil {
+	if _, err := messaging.Publish(context.Background(), b1, topic, orderMsg{ID: "msg-1"}, messaging.WithKey("k-fixed")); err != nil {
 		t.Fatal(err)
 	}
 	// 等 msg-1 处理完后再发 msg-2（间隔确保 msg-1 先提交位移；同 Key 确保落在同一分区）
 	time.Sleep(800 * time.Millisecond)
-	if _, err := eventbus.Publish(context.Background(), b1, topic, orderMsg{ID: "msg-2"}, eventbus.WithKey("k-fixed")); err != nil {
+	if _, err := messaging.Publish(context.Background(), b1, topic, orderMsg{ID: "msg-2"}, messaging.WithKey("k-fixed")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -325,14 +325,14 @@ func TestIntegration_CommittedOffsetsSurviveRestartAndUnackedAreRedelivered(t *t
 
 	// —— 第二轮：用相同 Group 新建 Driver/Bus 重新订阅 ——
 	d2 := newKafkaDriver(t, nil)
-	b2 := eventbus.New(d2, eventbus.WithLogger(itLogger()))
+	b2 := messaging.New(d2, messaging.WithLogger(itLogger()))
 	defer b2.Close(context.Background())
 
 	redelivered := make(chan string, 8)
-	sub2, err := eventbus.Subscribe(context.Background(), b2, topic, func(ctx context.Context, e *eventbus.Event[orderMsg]) error {
+	sub2, err := messaging.Subscribe(context.Background(), b2, topic, func(ctx context.Context, e *messaging.Event[orderMsg]) error {
 		redelivered <- e.Payload.ID
 		return nil
-	}, eventbus.WithGroup(group), eventbus.WithMembers(1), eventbus.WithMaxRedeliveries(3))
+	}, messaging.WithGroup(group), messaging.WithMembers(1), messaging.WithMaxRedeliveries(3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestIntegration_CommittedOffsetsSurviveRestartAndUnackedAreRedelivered(t *t
 	}
 
 	// 发 msg-3 验证新消费者组位点继续正常工作
-	if _, err := eventbus.Publish(context.Background(), b2, topic, orderMsg{ID: "msg-3"}, eventbus.WithKey("k-fixed")); err != nil {
+	if _, err := messaging.Publish(context.Background(), b2, topic, orderMsg{ID: "msg-3"}, messaging.WithKey("k-fixed")); err != nil {
 		t.Fatal(err)
 	}
 	deadline2 := time.After(15 * time.Second)

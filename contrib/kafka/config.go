@@ -66,8 +66,17 @@ type ConsumerConfig struct {
 	MaxBytes            int           `yaml:"max_bytes" json:"max_bytes"`                         // 默认 10MB
 	MaxWait             time.Duration `yaml:"max_wait" json:"max_wait"`                           // 默认 200ms
 	CommitTimeout       time.Duration `yaml:"commit_timeout" json:"commit_timeout"`               // 单次同步提交位移超时，默认 3s
-	ReconnectMinBackoff time.Duration `yaml:"reconnect_min_backoff" json:"reconnect_min_backoff"` // 底层拉取断线重建 Reader 初始退避，默认 100ms
-	ReconnectMaxBackoff time.Duration `yaml:"reconnect_max_backoff" json:"reconnect_max_backoff"` // 重建最大退避，默认 5s
+	ReconnectMinBackoff time.Duration `yaml:"reconnect_min_backoff" json:"reconnect_min_backoff"` // 底层拉取断线重试初始退避，默认 100ms
+	ReconnectMaxBackoff time.Duration `yaml:"reconnect_max_backoff" json:"reconnect_max_backoff"` // 重试最大退避，默认 5s
+	// TopicReadyTimeout 消费前等待物理 topic 就绪的独立预算（默认 30s；负数 = 不等待，探测一次不满足即报错）。
+	// 绝不无限等待：预算耗尽时 Consume 返回错误，Subscribe 同步失败。
+	TopicReadyTimeout time.Duration `yaml:"topic_ready_timeout" json:"topic_ready_timeout"`
+	// MaxConsecutiveFailures 连续拉取失败 / 连续提交失败的上限（两者独立计数，默认 10；负数 = 不限）。
+	// 超过上限返回错误让应用关停，绝不无限静默重试。
+	MaxConsecutiveFailures int `yaml:"max_consecutive_failures" json:"max_consecutive_failures"`
+	// AllowAutoTopicCreation 消费侧是否允许主动 CreateTopics（默认跟随 producer.allow_auto_topic_creation）。
+	// 生产环境建议显式设为 false 并由运维预先建好 topic（消费者建 topic 需要额外权限，属于隐式副作用）。
+	AllowAutoTopicCreation *bool `yaml:"allow_auto_topic_creation" json:"allow_auto_topic_creation"`
 }
 
 // defaults 返回补齐默认值与校验后的配置副本（不修改调用方传入的原值）。
@@ -165,6 +174,25 @@ func (c Config) normalized() (Config, error) {
 	}
 	if cu.ReconnectMaxBackoff < cu.ReconnectMinBackoff {
 		cu.ReconnectMaxBackoff = cu.ReconnectMinBackoff
+	}
+	if cu.TopicReadyTimeout == 0 {
+		cu.TopicReadyTimeout = 30 * time.Second
+	}
+	if cu.MaxConsecutiveFailures == 0 {
+		cu.MaxConsecutiveFailures = 10
+	}
+	if cu.AllowAutoTopicCreation == nil {
+		cu.AllowAutoTopicCreation = out.Producer.AllowAutoTopicCreation
+	}
+	// kafka-go 的 NewReader 对非法配置直接 panic：必须在构造期拦下，绝不留到运行期崩进程。
+	if cu.MinBytes > cu.MaxBytes {
+		return Config{}, fmt.Errorf("kafka: consumer.min_bytes (%d) must not exceed consumer.max_bytes (%d)", cu.MinBytes, cu.MaxBytes)
+	}
+	if cu.HeartbeatInterval >= cu.SessionTimeout {
+		return Config{}, fmt.Errorf("kafka: consumer.heartbeat_interval (%s) must be less than consumer.session_timeout (%s)", cu.HeartbeatInterval, cu.SessionTimeout)
+	}
+	if cu.RebalanceTimeout < cu.SessionTimeout {
+		return Config{}, fmt.Errorf("kafka: consumer.rebalance_timeout (%s) must not be less than consumer.session_timeout (%s)", cu.RebalanceTimeout, cu.SessionTimeout)
 	}
 	out.Consumer = cu
 

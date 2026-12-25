@@ -394,11 +394,11 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 | — | `HTTP` 适配器 | 移出核心 → `contrib/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
 | — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
 | — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
-| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）合并进核心扩展 module `contrib`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`eventbus`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
+| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）合并进核心扩展 module `contrib`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
-| D1 | `config` / `eventbus` 归属 | 都进 `contrib/`（`contrib/config`、`contrib/eventbus`） |
+| D1 | `config` / `messaging` 归属 | 都进 `contrib/`（`contrib/config`、`contrib/messaging`） |
 | D2 | 顺序启动 | 做 `contrib/ordered` |
 | D3 | 时间接缝 | 做 `contrib/clock`（接口 + **公开** Fake） |
 | D4 | 测试辅助 | 做 `ignitetest`（放仓库根目录：它是核心的测试配套，不是外部集成） |
@@ -447,8 +447,8 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
    ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
    ├─ config/          独立 module（go.mod）：require yaml.v3
-   ├─ eventbus/        独立 module（go.mod）：require 空（不 import 核心），Driver 接口 + 统一重投内核 + 内存驱动
-   ├─ kafka/           独立 module（go.mod）：require 本地 eventbus + segmentio/kafka-go（package kafka），不依赖 messaging-go
+   ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Driver 接口 + 统一重投内核 + 内存驱动
+   ├─ kafka/           独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka），不依赖 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 clock 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 clock 模块（零第三方）
@@ -462,7 +462,7 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
    - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）→ 合并进 `contrib` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
    - **被多个独立 module 共用的纯标准库基础件（如 `clock`）单独拆成零依赖 module**：否则 `schedule` / `cluster` 为了引一个 `Clock` 接口就得 `require` 整个扩展 module（连带核心版本），徒增耦合。
-   - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`eventbus`）→ 各自独立 `go.mod`，按需 `go get`。
+   - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
 2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/http` 属于 module `.../ignite/contrib`，import path 就是 `.../ignite/contrib/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
    - 实测教训：只写 `use` 不够 —— `use` 声明主模块，但 MVS 在模块图里仍会按 `require` 的版本号去远端拉 `go.mod`（未发布版本直接失败）；而不带版本号的 `replace` 在 `go.work` 里也不合法（Go 会拒绝"对 workspace 模块的所有版本替换"）。
@@ -470,13 +470,13 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 
 **tag 与发布规则**：
 
-- **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib` 扩展打 `contrib/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/eventbus` 打 `contrib/eventbus/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
-- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `eventbus`（零依赖）不依赖核心 tag，可随时独立发版。
+- **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib` 扩展打 `contrib/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
+- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
 - **`require` 是最低版本，不是锁定**：子模块 `require ignite v0.1.0` 不会阻止用户用 `ignite v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 ignite 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
 
-`./...` **不会跨 module 边界**。在仓库根跑 `go test ./...` 只会测核心 module，`contrib/config`、`contrib/eventbus` 会被**静默跳过**。所以：
+`./...` **不会跨 module 边界**。在仓库根跑 `go test ./...` 只会测核心 module，`contrib/config`、`contrib/messaging` 会被**静默跳过**。所以：
 - 本地与 CI 统一用 **`bash hack/test.sh`**（用 bash 内建 `globstar` **自动发现**所有 `go.mod` 逐 module 跑测试，校验每个模块目录都在 `go.work` 的 `use` 中，并对不依赖本地未发布模块的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。脚本默认追加 **`-timeout=120s`** 防止测试死锁无限挂起（显式传入 `-timeout` 时以传入值为准）。
 - 新增独立 `go.mod` 时**只需把它加进 `go.work` 的 `use`**；若它 `require` 了本地尚未打 tag 的兄弟模块，在 `go.work` 里加对应的按版本 `replace`（`hack/test.sh` 会自动检查遗漏并跳过对它的 `GOWORK=off` 校验）。
 
@@ -504,7 +504,7 @@ func WithEvents(sinks ...func(Event)) Option
 1. **同步且串行调用**：框架 emitter 内部持同一把互斥锁依次执行日志输出与各个 sink，**绝不会并发调用用户 sink**（用户 sink 里直接 append 自己的 slice 不加锁也没有 data race）。事件发出顺序即进入 emitter 锁的顺序，确定性部分见下方列表。
 2. **sink 不得阻塞**；需要慢操作（发网络请求）自己起 goroutine。因为框架在锁内同步调用 sink，一个慢 sink 会直接拖慢后续事件发出与关停推进；框架不重试、不设超时。
 3. 框架 `recover` sink 的 panic 并记日志（直接写 logger，不重入锁），不影响关停和其他 sink。
-4. **不保证投递到任何总线**。需要跨进程或业务联动就在 sink 里显式 `eventbus.Publish`（3 行），总线存活与否由你负责 —— 不存在"事件发到已停的总线"这种静默丢失。
+4. **不保证投递到任何总线**。需要跨进程或业务联动就在 sink 里显式 `messaging.Publish`（3 行），总线存活与否由你负责 —— 不存在"事件发到已停的总线"这种静默丢失。
 5. **`AppExited` 后封口**：`EventAppExited` 是 sink 能收到的最后一个事件；发出后 emitter 关闭，超时放弃的 unit 之后即使返回，其迟到的 `UnitExit` / `UnitShutdownDone` 也一律丢弃，不会在 `Run` 返回后触碰用户的 sink 或 logger。
 
 **事件顺序保证（确定性部分）**：
@@ -532,7 +532,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
 | `contrib/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
-| `contrib/eventbus`（独立 module） | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`New(driver, opts...) *Bus`、`NewMemory()`、`Publisher[T]`、`Driver`、`SubscriptionUnit` | **机制自建（彻底脱离 `messaging-go`）**：见 [EVENTBUS.md](./EVENTBUS.md)。`Driver` 只做纯 I/O（Publish/Consume/Close，串行 deliver + bool ack），不含任何重投循环；`Bus` 按 `(逻辑topic, Group)` 共享流扇出（Group 默认 `"default"` 绝不自动拼 handler 名，流级参数不一致返回 `ErrStreamConfigConflict`），运行**唯一一层重投循环**（只重跑未成功 handler、不连坐、统一 panic/超时处理、`WithMaxRedeliveries` + 指数退避、`WithDLQ` 死信钩子失败不确认），内存与 Kafka 行为完全一致。砍掉 `Transport`/`<-chan Delivery`/`Invoke` 内层 `Retry` 与 `AutoAck`/`ContinueOnError` 开关、`lynx.*` 总线事件、全局三级查找 |
+| `contrib/messaging`（独立 module） | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`New(driver, opts...) *Bus`、`NewMemory()`、`Publisher[T]`、`Driver`、`SubscriptionUnit` | **机制自建（彻底脱离 `messaging-go`）**：见 [MESSAGING.md](./MESSAGING.md)。`Driver` 只做纯 I/O（Publish/Consume/Close，串行 deliver + bool ack），不含任何重投循环；`Bus` 按 `(逻辑topic, Group)` 共享流扇出（Group 默认 `"default"` 绝不自动拼 handler 名，流级参数不一致返回 `ErrStreamConfigConflict`），运行**唯一一层重投循环**（只重跑未成功 handler、不连坐、统一 panic/超时处理、`WithMaxRedeliveries` + 指数退避、`WithDLQ` 死信钩子失败不确认），内存与 Kafka 行为完全一致。砍掉 `Transport`/`<-chan Delivery`/`Invoke` 内层 `Retry` 与 `AutoAck`/`ContinueOnError` 开关、`lynx.*` 总线事件、全局三级查找 |
 | `contrib/kafka`（独立 module） | `ignitekafka.New(cfg, opts...) (*kafka.Driver, error)`（`package kafka`）、`Ping(ctx)`、`kafka.Config`（SASL/TLS/Producer/Consumer） | 基于公开 `segmentio/kafka-go v0.4.51` 自建，不经 `messaging-go`。每个消费成员 = 一个 Reader 严格串行 Fetch → deliver → 同步 `CommitMessages`（`CommitInterval=0`），单在途位移天然连续无 offset tracker；`Consume` 前先 `waitTopicReady` 避免空分区黑洞，SASL/TLS/CA 在 `New` 同步校验，底层拉取错误指数退避重建 Reader；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
 | `contrib/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |

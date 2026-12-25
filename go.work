@@ -11,7 +11,7 @@ use (
 	./contrib/clock
 	./contrib/cluster
 	./contrib/config
-	./contrib/eventbus
+	./contrib/messaging
 	./contrib/grpc
 	./contrib/kafka
 	./contrib/registry
@@ -21,5 +21,5 @@ use (
 replace (
 	github.com/deeplooplabs/ignite v0.1.0 => .
 	github.com/deeplooplabs/ignite/contrib/clock v0.1.0 => ./contrib/clock
-	github.com/deeplooplabs/ignite/contrib/eventbus v0.1.0 => ./contrib/eventbus
+	github.com/deeplooplabs/ignite/contrib/messaging v0.1.0 => ./contrib/messaging
 )

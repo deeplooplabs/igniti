@@ -10,7 +10,7 @@
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | 核心模型：`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项；关停五阶段状态机；生命周期事件；内核准入标准 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置契约：静态 `Load` + 动态 `Store[T]` 快照 |
-| [docs/EVENTBUS.md](docs/EVENTBUS.md) | 消息与投递模型（自建机制，脱离 `messaging-go`）：单层统一重投、不连坐扇出、DLQ、Kafka 驱动契约 |
+| [docs/MESSAGING.md](docs/MESSAGING.md) | 消息与投递模型（自建机制，脱离 `messaging-go`）：单层统一重投、不连坐扇出、DLQ、Kafka 驱动契约 |
 | [docs/COVERAGE.md](docs/COVERAGE.md) | lynx 功能集覆盖复核与决议记录 |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | 从 lynx 迁移：完整示例、逐项映射、Wire 集成、渐进桥接 |
 
@@ -31,7 +31,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    │  └─ wire/      Wire cleanup 的幂等 Closer 适配（不接管生命周期）
    ├─ clock/      独立 go.mod：时间接缝 Clock + 公开 Fake（零依赖）
    ├─ config/     独立 go.mod：强类型加载 + Store[T] 动态快照（require yaml.v3）
-   ├─ eventbus/   独立 go.mod：Topic[T] / Bus / Driver / 统一重投循环（零依赖，自带内存驱动）
+   ├─ messaging/   独立 go.mod：Topic[T] / Bus / Driver / 统一重投循环（零依赖，自带内存驱动）
    ├─ kafka/      独立 go.mod：Kafka Driver（package kafka，基于 segmentio/kafka-go，不经 messaging-go）
    ├─ grpc/       独立 go.mod：*grpc.Server → Unit（package grpc，GracefulStop + 预算兜底 Stop）
    ├─ schedule/   独立 go.mod：Scheduler 即 Unit（cron/间隔调度，任务 ctx 随 Run 取消）
@@ -39,7 +39,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    └─ cluster/    独立 go.mod：Singleton 即 Unit（每任期全新调用 termFunc，丢租约先取消并 join）
 ```
 
-按依赖边界分 module：薄适配/小工具合并进 `contrib` 核心扩展 module（只依赖核心、零第三方）；有第三方依赖的（`config`/`grpc`/`schedule`）、被多模块复用的小基础件（`clock`）以及独立领域子系统（`eventbus`/`registry`/`cluster`）各自独立 `go.mod`，按需 `go get`。module path 与目录路径一致，所以合并/拆分都不改变 import 路径。`contrib/grpc` 会引入 `google.golang.org/grpc` 及其少量传递依赖（protobuf、x/net、genproto），`contrib/kafka` 引 `segmentio/kafka-go`（其运行时依赖 compress/lz4/scram/x-net），`config` 引 `yaml.v3`，`schedule` 引 `robfig/cron/v3`（其本身零传递依赖）；其余模块零第三方依赖。
+按依赖边界分 module：薄适配/小工具合并进 `contrib` 核心扩展 module（只依赖核心、零第三方）；有第三方依赖的（`config`/`grpc`/`schedule`）、被多模块复用的小基础件（`clock`）以及独立领域子系统（`messaging`/`registry`/`cluster`）各自独立 `go.mod`，按需 `go get`。module path 与目录路径一致，所以合并/拆分都不改变 import 路径。`contrib/grpc` 会引入 `google.golang.org/grpc` 及其少量传递依赖（protobuf、x/net、genproto），`contrib/kafka` 引 `segmentio/kafka-go`（其运行时依赖 compress/lz4/scram/x-net），`config` 引 `yaml.v3`，`schedule` 引 `robfig/cron/v3`（其本身零传递依赖）；其余模块零第三方依赖。
 
 核心的依赖图是平的：子包不需要 import 核心（结构化类型），核心也不 import 任何子包。
 

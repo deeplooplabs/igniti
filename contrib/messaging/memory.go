@@ -1,7 +1,8 @@
-package eventbus
+package messaging
 
 import (
 	"context"
+	"fmt"
 	"sync"
 )
 
@@ -21,33 +22,47 @@ func WithMemoryBuffer(n int) MemoryOption {
 	}
 }
 
+// groupQueue 是一个 (topic, group) 的有界队列 + 活跃 Consume 引用计数。
+type groupQueue struct {
+	ch   chan RawEvent
+	refs int
+}
+
 // MemoryDriver 是内置的进程内驱动，实现 Driver 接口。
 //
-// 队列语义与 Kafka 消费组模型完全同构：
+// 队列语义与 Kafka 消费组模型同构：
 //   - 每个 (topic, group) 对应一条有界队列：不同 group 各自收到全部消息（消费组间广播）；
 //   - 同一 group 内多个成员/Consume 从同一队列取消息（竞争消费，一条消息只被一个成员拿到）；
-//   - 只为已建立消费组的 topic 投递消息（未订阅的 topic 不积压历史消息，对应 Kafka newest 默认）。
+//   - 队列随活跃 Consume 引用计数创建与回收：最后一个 Consume 退出即删除，
+//     避免"孤儿队列"让后续 Publish 永久阻塞、内存永不释放。
+//
+// 与持久化后端的两处固有差异（内存驱动没有持久化，无法消除）：
+//   - 没有活跃消费者时 Publish 的消息不会积压（直接返回 nil，消息不进队列）；
+//   - 未确认（ack=false）且流仍存活时，Consume 按契约返回 ErrUnacknowledged 并停止推进，
+//     该消息随进程退出丢失（Kafka 下会在下次启动时由 broker 重投）。
 //
 // 安全性：内部队列 channel 从不 close，避免并发 Publish 触发 send-on-closed panic；
-// 退出统一通过 closeCh 广播信号与各 worker 的 ctx 控制。
+// 退出统一通过 close 广播信号与各 worker 的 ctx 控制。
 type MemoryDriver struct {
 	capacity int
 
 	mu     sync.Mutex
-	queues map[string]map[string]chan RawEvent
+	queues map[string]map[string]*groupQueue
 	closed bool
 	close  chan struct{}
 
 	closeOnce sync.Once
+	closeDone chan struct{}
 	wg        sync.WaitGroup // 跟踪所有活动的 Consume 调用
 }
 
 // NewMemoryDriver 创建内置内存驱动。
 func NewMemoryDriver(opts ...MemoryOption) *MemoryDriver {
 	d := &MemoryDriver{
-		capacity: DefaultMemoryCapacity,
-		queues:   make(map[string]map[string]chan RawEvent),
-		close:    make(chan struct{}),
+		capacity:  DefaultMemoryCapacity,
+		queues:    make(map[string]map[string]*groupQueue),
+		close:     make(chan struct{}),
+		closeDone: make(chan struct{}),
 	}
 	for _, fn := range opts {
 		if fn != nil {
@@ -57,20 +72,39 @@ func NewMemoryDriver(opts ...MemoryOption) *MemoryDriver {
 	return d
 }
 
-func (d *MemoryDriver) groupQueue(topic, group string) chan RawEvent {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+// acquireLocked 取得（或创建）group 队列并把引用计数 +1。必须在持有 d.mu 时调用。
+func (d *MemoryDriver) acquireLocked(topic, group string) *groupQueue {
 	byGroup, ok := d.queues[topic]
 	if !ok {
-		byGroup = make(map[string]chan RawEvent)
+		byGroup = make(map[string]*groupQueue)
 		d.queues[topic] = byGroup
 	}
 	q, ok := byGroup[group]
 	if !ok {
-		q = make(chan RawEvent, d.capacity)
+		q = &groupQueue{ch: make(chan RawEvent, d.capacity)}
 		byGroup[group] = q
 	}
+	q.refs++
 	return q
+}
+
+// releaseLocked 把引用计数 -1，归零即回收队列。必须在持有 d.mu 时调用。
+func (d *MemoryDriver) releaseLocked(topic, group string, q *groupQueue) {
+	byGroup, ok := d.queues[topic]
+	if !ok {
+		return
+	}
+	cur, ok := byGroup[group]
+	if !ok || cur != q {
+		return
+	}
+	cur.refs--
+	if cur.refs <= 0 {
+		delete(byGroup, group)
+		if len(byGroup) == 0 {
+			delete(d.queues, topic)
+		}
+	}
 }
 
 func (d *MemoryDriver) Publish(ctx context.Context, topic string, events ...RawEvent) error {
@@ -93,7 +127,7 @@ func (d *MemoryDriver) Publish(ctx context.Context, topic string, events ...RawE
 	byGroup := d.queues[topic]
 	queues := make([]chan RawEvent, 0, len(byGroup))
 	for _, q := range byGroup {
-		queues = append(queues, q)
+		queues = append(queues, q.ch)
 	}
 	d.mu.Unlock()
 
@@ -114,11 +148,9 @@ func (d *MemoryDriver) Publish(ctx context.Context, topic string, events ...RawE
 
 func (d *MemoryDriver) Consume(ctx context.Context, req ConsumeRequest, deliver DeliverFunc) error {
 	if req.Topic == "" {
-		signalReady(req.Ready)
 		return ErrInvalidTopic
 	}
 	if deliver == nil {
-		signalReady(req.Ready)
 		return ErrNilHandler
 	}
 	group := req.Group
@@ -130,48 +162,67 @@ func (d *MemoryDriver) Consume(ctx context.Context, req ConsumeRequest, deliver 
 		members = 1
 	}
 
-	// 同步注册 group 队列后再发出 ready，保证 Subscribe 返回后 Publish 的消息立即可被消费
-	q := d.groupQueue(req.Topic, group)
-
+	// 同步注册 group 队列（引用计数 +1）后再发 ready，保证 ready 之后 Publish 的消息立即可被消费
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
-		signalReady(req.Ready)
 		return ErrClosed
 	}
+	q := d.acquireLocked(req.Topic, group)
 	d.wg.Add(1)
 	d.mu.Unlock()
 
+	defer func() {
+		d.mu.Lock()
+		d.releaseLocked(req.Topic, group, q)
+		d.mu.Unlock()
+		d.wg.Done()
+	}()
+
 	signalReady(req.Ready)
 
-	defer d.wg.Done()
+	// wctx：某成员遇到"不可确认消息"时停掉本次 Consume 的其余成员（不再推进）
+	wctx, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
+
+	var nackMu sync.Mutex
+	var nackErr error
+
 	var workers sync.WaitGroup
 	for i := 0; i < members; i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for {
-				if ctx.Err() != nil {
-					return
-				}
 				var ev RawEvent
 				select {
-				case ev = <-q:
-				case <-ctx.Done():
+				case ev = <-q.ch:
+				case <-wctx.Done():
 					return
 				case <-d.close:
 					return
 				}
 				// 取出后若已处于关停状态，不再投递新消息
-				if ctx.Err() != nil {
+				if wctx.Err() != nil {
 					return
 				}
-				select {
-				case <-d.close:
+				if !deliver(wctx, ev) {
+					if ctx.Err() != nil {
+						return // 正常关停
+					}
+					select {
+					case <-d.close:
+						return
+					default:
+					}
+					nackMu.Lock()
+					if nackErr == nil {
+						nackErr = fmt.Errorf("%w: topic %q group %q message %q", ErrUnacknowledged, req.Topic, group, ev.ID)
+					}
+					nackMu.Unlock()
+					cancelWorkers() // 停止其余成员，绝不在未确认消息后继续推进
 					return
-				default:
 				}
-				deliver(ctx, ev)
 			}
 		}()
 	}
@@ -184,8 +235,11 @@ func (d *MemoryDriver) Consume(ctx context.Context, req ConsumeRequest, deliver 
 	case <-d.close:
 		return ErrClosed
 	default:
-		return nil
 	}
+	nackMu.Lock()
+	err := nackErr
+	nackMu.Unlock()
+	return err
 }
 
 func (d *MemoryDriver) Close(ctx context.Context) error {
@@ -194,14 +248,14 @@ func (d *MemoryDriver) Close(ctx context.Context) error {
 		d.closed = true
 		d.mu.Unlock()
 		close(d.close)
+		// 只起一次等待 goroutine（避免每次 Close 调用都泄漏一个等待者）
+		go func() {
+			d.wg.Wait()
+			close(d.closeDone)
+		}()
 	})
-	done := make(chan struct{})
-	go func() {
-		d.wg.Wait()
-		close(done)
-	}()
 	select {
-	case <-done:
+	case <-d.closeDone:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

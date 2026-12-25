@@ -1,4 +1,4 @@
-package eventbus
+package messaging
 
 import (
 	"context"
@@ -9,9 +9,11 @@ import (
 	"time"
 )
 
-// streamKey 唯一标识一条共享流：逻辑 topic（含物理映射结果）+ 消费组。
+// streamKey 唯一标识一条共享流：物理 topic + 消费组。
+//
+// 逻辑 topic 不参与 key：两个逻辑 topic 映射到同一物理 topic 且同组时会争抢同一个消费组，
+// 因此它们必须共享一条流 —— 而这在语义上无法自洽，Subscribe 会直接返回 ErrTopicMappingConflict。
 type streamKey struct {
-	logical  string
 	physical string
 	group    string
 }
@@ -21,10 +23,10 @@ type handlerEntry struct {
 	fn   HandlerFunc // 已包好 Bus 级与本订阅级中间件
 	opts handlerOpts
 
-	// closed 标记该 handler 是否已注销；只在 stream.mu 保护下读写（atomic 读亦可，统一用锁或 atomic.Bool）。
+	// closed 标记该 handler 是否已注销；只在 stream.mu 保护下读写。
 	closed bool
 
-	// wg 记录正在执行的 callOnce 次数。
+	// wg 记录正在执行的 handler 调用次数（callOnce 同步返回，因此 wg 覆盖 handler 的真实执行期）。
 	// 严格规则：wg.Add(1) 与 closed 检查必须在持有 stream.mu 时完成；
 	// Close 注销 closed=true 也在持有 stream.mu 时完成 —— 此后绝不会再有 Add(1)，Wait 绝对安全。
 	wg sync.WaitGroup
@@ -34,11 +36,15 @@ func (e *handlerEntry) call(ctx context.Context, ev *RawEvent) error {
 	return callOnce(ctx, e.opts.timeout, e.fn, ev)
 }
 
-// sharedStream 是同一 (逻辑topic, group) 下所有订阅共享的一条底层消费流。
+// errStreamClosing 是内部哨兵：流正在退出，无法再注册 handler（Subscribe 据此重建新流）。
+var errStreamClosing = errors.New("messaging: stream is closing")
+
+// sharedStream 是同一 (物理topic, group) 下所有订阅共享的一条底层消费流。
 type sharedStream struct {
-	bus  *Bus
-	key  streamKey
-	spec streamSpec
+	bus     *Bus
+	key     streamKey
+	logical string // 本流唯一服务的逻辑 topic
+	spec    streamSpec
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -55,12 +61,13 @@ type sharedStream struct {
 	exitErr error // done 关闭前写入；close(done) 的 happens-before 保证所有读者安全读取
 }
 
-func newSharedStream(b *Bus, key streamKey, spec streamSpec) *sharedStream {
+func newSharedStream(b *Bus, key streamKey, spec streamSpec, logical string) *sharedStream {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(b.ctx))
 	exitCtx, exitFn := context.WithCancel(context.Background())
 	return &sharedStream{
 		bus:      b,
 		key:      key,
+		logical:  logical,
 		spec:     spec,
 		ctx:      ctx,
 		cancel:   cancel,
@@ -84,7 +91,7 @@ func (sh *sharedStream) run() {
 	err := sh.bus.driver.Consume(sh.ctx, req, sh.deliver)
 	if sh.ctx.Err() == nil {
 		if err == nil {
-			err = errors.New("eventbus: driver consumer exited unexpectedly without error")
+			err = errors.New("messaging: driver consumer exited unexpectedly without error")
 		}
 	} else {
 		// 上层主动关闭流：底层在关停期间报的连接关闭类错误不作为业务失败暴露
@@ -108,6 +115,15 @@ func (sh *sharedStream) run() {
 	sh.bus.removeStream(sh.key, sh)
 }
 
+// logicalTopicOf 还原 handler 视角的逻辑 topic：优先用消息自带的头（外部生产者也会写），
+// 否则回退到本流服务的逻辑 topic。
+func (sh *sharedStream) logicalTopicOf(ev *RawEvent) string {
+	if t := ev.Header(HeaderLogicalTopic); t != "" {
+		return t
+	}
+	return sh.logical
+}
+
 // snapshotHandlers 返回当前活跃 handler 的快照。
 func (sh *sharedStream) snapshotHandlers() []*handlerEntry {
 	sh.mu.Lock()
@@ -124,15 +140,18 @@ func (sh *sharedStream) snapshotHandlers() []*handlerEntry {
 // deliver 是共享流交给 Driver 的统一投递函数：内存与 Kafka 后端运行的是完全相同的代码。
 //
 // 单层重投循环：
-//  1. 并发调用本轮 pending 中的 handler（统一 recover panic / 可选超时），返回 nil 的从 pending 移除；
+//  1. 并发调用本轮 pending 中的 handler（统一 recover panic / 可选超时 ctx），返回 nil 的从 pending 移除；
 //  2. pending 清空 → 返回 true（确认/提交位移）；
-//  3. 流已取消 → 返回 false（不确认，未完成的留给下次启动重投）；
-//  4. 达到 MaxRedeliveries → 记录 Error 并（可选）发送 DLQ；DLQ 成功或未配置 DLQ 返回 true 跳过，DLQ 失败返回 false 不确认；
-//  5. 否则指数退避（带抖动、可被取消打断）后进入下一轮，只重跑仍失败的 pending。
+//  3. 没有任何 handler 可处理（快照为空 / 剩余失败的 handler 全部注销）→ 返回 false（不确认，绝不静默丢消息）；
+//  4. 流已取消 → 返回 false（不确认，未完成的留给下次启动重投）；
+//  5. 达到 MaxRedeliveries → 记录 Error 并（可选）发送 DLQ；DLQ 成功或未配置 DLQ 返回 true 跳过，DLQ 失败返回 false 不确认；
+//  6. 否则指数退避（带抖动、可被取消打断）后进入下一轮，只重跑仍失败的 pending。
+//
+// 返回 false 且流仍存活时，按 Driver 契约驱动必须停止该成员并让 Consume 返回 ErrUnacknowledged 类错误。
 func (sh *sharedStream) deliver(ctx context.Context, ev RawEvent) bool {
 	pending := sh.snapshotHandlers()
 	if len(pending) == 0 {
-		return true
+		return false
 	}
 
 	lastErrs := make(map[*handlerEntry]error, len(pending))
@@ -153,10 +172,15 @@ func (sh *sharedStream) deliver(ctx context.Context, ev RawEvent) bool {
 		sh.mu.Unlock()
 
 		if len(batch) == 0 {
-			return true // 剩余未成功的 handler 均已被注销，视为处理完毕
+			// 剩余未成功的 handler 均已注销：无人能完成这条消息，不确认（下次启动由后端重投）
+			return false
 		}
 
-		errs := make([]error, len(batch)) // 每个 goroutine 只写自己的下标，无数据竞争
+		errs := make([]error, len(batch))
+		for i := range errs {
+			// 预置兜底错误：若某个 goroutine 没能写回结果（handler 调用了 runtime.Goexit），按失败处理
+			errs[i] = errAbnormalHandlerExit
+		}
 		var wg sync.WaitGroup
 		for i, e := range batch {
 			wg.Add(1)
@@ -164,7 +188,7 @@ func (sh *sharedStream) deliver(ctx context.Context, ev RawEvent) bool {
 				defer wg.Done()
 				defer e.wg.Done()
 				evCopy := ev.Clone()
-				evCopy.Topic = sh.key.logical // handler 视角统一为逻辑 topic
+				evCopy.Topic = sh.logicalTopicOf(&ev) // handler 视角统一为逻辑 topic
 				errs[i] = e.call(ctx, evCopy)
 			}(i, e)
 		}
@@ -210,19 +234,19 @@ func (sh *sharedStream) onExhausted(ctx context.Context, ev RawEvent, pending []
 			causes = append(causes, err)
 		}
 	}
-	cause := fmt.Errorf("eventbus: exhausted %d redeliveries for topic %q (message %s): %w",
-		sh.spec.maxRedeliveries, sh.key.logical, ev.ID, errors.Join(causes...))
+	cause := fmt.Errorf("messaging: exhausted %d redeliveries for topic %q (message %s): %w",
+		sh.spec.maxRedeliveries, sh.logical, ev.ID, errors.Join(causes...))
 
-	sh.bus.logger.Error("eventbus: message exhausted max redeliveries",
-		"topic", sh.key.logical, "msg_id", ev.ID, "key", ev.Key, "failed_handlers", len(pending))
+	sh.bus.logger.Error("messaging: message exhausted max redeliveries",
+		"topic", sh.logical, "msg_id", ev.ID, "key", ev.Key, "failed_handlers", len(pending))
 
 	if dlq := sh.bus.dlq; dlq != nil {
 		dlqEv := ev.Clone()
-		dlqEv.Topic = sh.key.logical // 传逻辑 topic 给 DLQ 钩子，方便直接 b.Publish 转发
+		dlqEv.Topic = sh.logical // 传逻辑 topic 给 DLQ 钩子，方便直接 b.Publish 转发
 		if err := sh.bus.publishDLQ(dlq, dlqEv, cause, sh.ctx); err != nil {
-			sh.bus.logger.Error("eventbus: dead letter delivery failed, message left unacknowledged",
-				"topic", sh.key.logical, "msg_id", ev.ID, "err", err)
-			return false // 不确认原消息，防止死信也丢失
+			sh.bus.logger.Error("messaging: dead letter delivery failed, message left unacknowledged",
+				"topic", sh.logical, "msg_id", ev.ID, "err", err)
+			return false // 不确认原消息：驱动必须停止推进并报错，防止死信也丢失
 		}
 	}
 	return true
@@ -245,16 +269,21 @@ func (sh *sharedStream) backoffDelay(redeliverNum int) time.Duration {
 	return time.Duration(float64(d) * jitter)
 }
 
-// addHandler 注册 handler；若流已关闭则返回错误。
-func (sh *sharedStream) addHandler(id uint64, fn HandlerFunc, opts handlerOpts) *handlerEntry {
+// addHandler 注册 handler。流正在退出时返回 errStreamClosing；
+// 逻辑 topic 与本流已服务的逻辑 topic 不一致时返回 ErrTopicMappingConflict。
+func (sh *sharedStream) addHandler(id uint64, logical string, fn HandlerFunc, opts handlerOpts) (*handlerEntry, error) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if sh.closing {
-		return nil
+		return nil, errStreamClosing
+	}
+	if sh.logical != logical {
+		return nil, fmt.Errorf("%w: stream (physical %q, group %q) already serves logical topic %q, cannot also serve %q",
+			ErrTopicMappingConflict, sh.key.physical, sh.key.group, sh.logical, logical)
 	}
 	e := &handlerEntry{id: id, fn: fn, opts: opts}
 	sh.handlers[id] = e
-	return e
+	return e, nil
 }
 
 // removeHandler 从流中注销指定 handler（若注销后 handler 集合为空则返回 true 表示该关停底层流）。

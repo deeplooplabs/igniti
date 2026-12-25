@@ -101,7 +101,7 @@ store.OnChange(func(old, new Config) { logger.Info("config changed", "version", 
 // 指标
 store.OnChange(func(old, new Config) { metrics.ConfigReloads.Inc() })
 // 业务联动（要发到自己的总线就自己发）
-store.OnChange(func(old, new Config) { _ = eventbus.Publish(ctx, bus, ConfigChanged, new) })
+store.OnChange(func(old, new Config) { _ = messaging.Publish(ctx, bus, ConfigChanged, new) })
 ```
 
 为什么不用 lynx 的 `lynx.config.updated` 内置 topic：
