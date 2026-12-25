@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
+	"github.com/deeplooplabs/ignite"
 )
 
 func TestHealth_CheckJoinsErrors(t *testing.T) {

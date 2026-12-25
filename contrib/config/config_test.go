@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite/contrib/config"
+	"github.com/deeplooplabs/ignite/contrib/config"
 )
 
 type appConfig struct {

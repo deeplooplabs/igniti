@@ -16,12 +16,12 @@
 ## 目录
 
 ```
-ignite/          module github.com/lynxland/ignite（核心：零第三方依赖，不 import net/http）
+ignite/          module github.com/deeplooplabs/ignite（核心：零第三方依赖，不 import net/http）
 ├─ ignitetest/   核心的测试配套（Run / Logger / Events 记录器）
 ├─ go.work       本地多模块联调工作区（含本地路径 replace，不影响下游）
 ├─ hack/test.sh  全模块测试脚本
 └─ contrib/
-   ├─ module github.com/lynxland/ignite/contrib（核心扩展 module，纯标准库 + 核心）
+   ├─ module github.com/deeplooplabs/ignite/contrib（核心扩展 module，纯标准库 + 核心）
    │  ├─ http/      *http.Server → Unit 适配器（包名 http，构造函数 New）
    │  ├─ health/    Readiness / Liveness handler
    │  ├─ clock/     时间接缝 + 公开 Fake

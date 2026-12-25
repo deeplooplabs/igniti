@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite/contrib/clock"
+	"github.com/deeplooplabs/ignite/contrib/clock"
 )
 
 func TestFake_NowAndAdvance(t *testing.T) {

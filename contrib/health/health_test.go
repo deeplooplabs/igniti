@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
-	"github.com/lynxland/ignite/contrib/health"
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/health"
 )
 
 func do(h http.Handler) *httptest.ResponseRecorder {

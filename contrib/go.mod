@@ -1,5 +1,5 @@
-module github.com/lynxland/ignite/contrib
+module github.com/deeplooplabs/ignite/contrib
 
 go 1.25
 
-require github.com/lynxland/ignite v0.1.0
+require github.com/deeplooplabs/ignite v0.1.0

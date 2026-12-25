@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lynxland/ignite"
+	"github.com/deeplooplabs/ignite"
 )
 
 // DefaultCheckTimeout 是就绪探针执行检查项的默认预算。

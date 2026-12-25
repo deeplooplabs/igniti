@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite/contrib/eventbus"
+	"github.com/deeplooplabs/ignite/contrib/eventbus"
 )
 
 type order struct {

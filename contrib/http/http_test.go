@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	ignitehttp "github.com/lynxland/ignite/contrib/http"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
 )
 
 // 不 import ignite：用结构化接口断言即可证明满足 Unit 形状。

@@ -371,14 +371,14 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 
 ## 7. 参考适配器：`contrib/http`
 
-**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitehttp "github.com/lynxland/ignite/contrib/http"`；包内实现用 `nethttp` 引用标准库）。
+**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitehttp "github.com/deeplooplabs/ignite/contrib/http"`；包内实现用 `nethttp` 引用标准库）。
 
 类型命名与构造函数约定（`contrib/grpc` 未来同样遵守）：
 - 适配器类型叫 **`Unit`** 而不叫 `Server` —— 避免 `http.Server` / `grpc.Server` 被误认成标准库或官方包的类型；
 - 构造函数统一 **`New(srv, ln) *Unit`**（包名已表达技术栈，不需要 `NewServer`/`NewUnit` 之类重复词）。
 
 ```go
-package http // github.com/lynxland/ignite/contrib/http
+package http // github.com/deeplooplabs/ignite/contrib/http
 
 import (
 	"context"
@@ -486,14 +486,14 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 **目录与依赖边界**（每个 `go.mod` 行标注了模块归属；module path 一律等于目录路径）：
 
 ```
-ignite/                module github.com/lynxland/ignite（核心 + ignitetest；require 为空）
+ignite/                module github.com/deeplooplabs/ignite（核心 + ignitetest；require 为空）
 ├─ *.go                核心：Unit / Closer / Health / Event / Run / options
 ├─ ignitetest/         核心的测试配套（同属核心 module）
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
 ├─ hack/test.sh        逐 module 跑测试的脚本（./... 不跨 module，单跑根目录会漏测）
 └─ contrib/
-   ├─ go.mod           module github.com/lynxland/ignite/contrib（核心扩展 module）
-   │                   require：仅 github.com/lynxland/ignite（零第三方）
+   ├─ go.mod           module github.com/deeplooplabs/ignite/contrib（核心扩展 module）
+   │                   require：仅 github.com/deeplooplabs/ignite（零第三方）
    ├─ http/            *http.Server → Unit 适配器（package http）     ┐
    ├─ health/          Readiness / Liveness handler（import 核心）     ├ 同属核心扩展 module
    ├─ clock/           时间接缝 + 公开 Fake（不 import 核心）           │

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
-	"github.com/lynxland/ignite/ignitetest"
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/ignitetest"
 )
 
 type order struct {

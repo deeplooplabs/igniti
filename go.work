@@ -12,4 +12,4 @@ use (
 	./contrib/eventbus
 )
 
-replace github.com/lynxland/ignite v0.1.0 => .
+replace github.com/deeplooplabs/ignite v0.1.0 => .

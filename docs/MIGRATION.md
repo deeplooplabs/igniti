@@ -57,12 +57,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/lynxland/ignite"
-	"github.com/lynxland/ignite/contrib/config"
-	"github.com/lynxland/ignite/contrib/eventbus"
-	"github.com/lynxland/ignite/contrib/health"
-	ignitehttp "github.com/lynxland/ignite/contrib/http"
-	"github.com/lynxland/ignite/contrib/registry"
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/config"
+	"github.com/deeplooplabs/ignite/contrib/eventbus"
+	"github.com/deeplooplabs/ignite/contrib/health"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
+	"github.com/deeplooplabs/ignite/contrib/registry"
 )
 
 type AppConfig struct {

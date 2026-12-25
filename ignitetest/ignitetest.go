@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
+	"github.com/deeplooplabs/ignite"
 )
 
 // Run 在测试进程内运行 fn。fn 应当在内部调用 ignite.Run，并在 ctx 取消时优雅退出。

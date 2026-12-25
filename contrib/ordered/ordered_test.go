@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite/contrib/ordered"
+	"github.com/deeplooplabs/ignite/contrib/ordered"
 )
 
 type order struct {
