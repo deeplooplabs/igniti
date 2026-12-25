@@ -1,231 +1,699 @@
-# ignite 消息与投递模型（`contrib/messaging` + `contrib/kafka`）
+# ignite 消息模型（messaging v0.3）
 
-> 状态：已实现；本文件为 v0.2 修订版（包名 `eventbus` → `messaging`，并修复了一轮对抗性审查发现的语义缺陷，见 §8）。
-> 硬约束：**完全不依赖私有 `messaging-go` 模块**，传输、确认、重投、消费组、背压与死信机制全部在 ignite 内自建。
-
-## 1. 为什么彻底重写而不是替换 `messaging-go` 的 import
-
-在 lynx 中，`eventbus`（通用内核）、`contrib/messaging`（可路由持久 Bus）与 `contrib/messaging-kafka`（Kafka Transport）叠加 `messaging-go`（Sender/Receiver/Consumer 容器 + offset tracker/committer + middleware）后，长出了**四套各自为政的重试/重投循环与两套后端语义**：
-
-| 层级 | lynx 代码位置 | 机制与参数 | 病灶 |
-|---|---|---|---|
-| ① handler 调用内 | `eventbus/invoke.go:99` | `Retry{MaxRetries, Backoff}` + `AutoAck(Once)` + `ContinueOnError(Swallow)` | `AutoAck` 只调一次吞错、`ContinueOnError` 重试完吞错、`panic` 不重试；4 个开关语义互相纠缠 |
-| ② 订阅扇出裁决 | `contrib/messaging/subscription.go:260` | 全局 `redeliver` 表（`handler名 × 消息ID` 记账），超 `MaxRedeliveries` 单 handler 止损 | 任一 handler 失败触发 Nack，**同组里已成功的 handler 被连坐重跑**；按消息 ID 维护内存 map 有泄漏风险 |
-| ③ Kafka lane 重投 | `messaging-kafka/subscribe.go:130` | `bridge` 把推式 handler 转 channel，Nack 后 sleep 在原 lane 内 for 循环重发 | 推式硬转拉式再传回信号（`ackResult` channel），控制流绕三层协程 |
-| ④ 订阅重建 | `messaging-kafka/subscribe.go:60` | `ReconnectRetrySleep` + 快速失败指数退避 | 又一套退避参数，与上面三层退避叠加后用户无法预测“失败到底重试几次” |
-| 内存 vs Kafka 分裂 | `invoke.go:49` / `memory.go:183` | 注释明确写“panic 内存丢弃、持久化重投”、“memory bus ignores max_in_flight” | 本地测试与线上行为不一致，需专门的 `parity_test.go` 硬凑对齐 |
-
-外加 `messaging-go` 自带 `Consumer`（必须先 Subscribe 再 Start）、`Middleware.Retry`（第五处重试）、`_watermill_message_uuid` 历史 header、`bus:` 与 `kafka:` 双 map 按键名对齐路由。
-
-**ignite 的重写结论**：
-- 不抄 `messaging-go` 的 `Consumer`/`Receiver`/`internal/loop` offset tracker；**只把 kafka-go 的 `Writer` 和 `Reader`（公开、稳定的官方客户端）包在极薄的驱动层里**。
-- 上层只保留**一个**投递重投循环，**内存与 Kafka 跑同一行代码**，从结构上不存在 `parity` 不一致。
+> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory` 与 Kafka 驱动 `contrib/kafka` 的**唯一权威契约说明**。
+> 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager` 分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 ignite 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)）。
+> **ignite 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/ignite` 仓库内。
 
 ---
 
-## 2. 包与依赖边界
+## 1. 模块边界与分层总览
 
-| 包 | Module | 依赖 | 职责 |
+| 包 | Module | 依赖 | 角色 |
 |---|---|---|---|
-| `github.com/deeplooplabs/ignite/contrib/messaging`（`package messaging`） | 独立 `go.mod` | **零第三方依赖、不 import `ignite` 核心** | `Topic[T]`/`Event[T]`/`RawEvent`/`Marshaler` 模型、`Driver` 接口、`Bus` 共享流与统一重投循环、`Middleware`、内置 `MemoryDriver`、泛型 `Publish`/`Subscribe`/`Publisher[T]`、`Subscription` 与 `SubscriptionUnit` |
-| `github.com/deeplooplabs/ignite/contrib/kafka`（`package kafka`） | 独立 `go.mod` | 本地 `messaging` + 公开 `github.com/segmentio/kafka-go v0.4.51` | `New(cfg, opts...) (*Driver, error)` 实现 `messaging.Driver`：Producer、按成员消费的 Reader、同步位移提交、SASL/TLS、致命错误分类与有界重试、topic 就绪保障、`Ping` 健康探针 |
+| `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面、消费管理器与 runner、Ack 协议、中间件、DLQ |
+| `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内引擎，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
+| `contrib/kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 引擎：显式 `Client`、单物理 topic `Sender` / `Receiver` |
 
-接入 `ignite.Run`：`messaging` 提供 `SubscriptionUnit(sub)`（返回带 `Run(ctx)/Shutdown(ctx)` 的具体类型 `SubUnit`，结构化满足 `Unit`），`Bus` 本身实现 `Close(ctx) error`（满足 `Closer`）。因此资源关闭顺序为：订阅 `Shutdown` 等在途 → 全部 unit 退出后 `Closer` 关闭 `Bus`（`Bus.Close` 停掉所有底层流，并关闭它**拥有**的 `Driver`；用 `WithoutDriverOwnership()` 声明外部管理时不关）。
+三者都**不 import 根包 `ignite`**，靠 Go 结构化类型直接对接框架：
+
+- `*messaging.SubscriberManager` 有 `Run(ctx) error` / `Shutdown(ctx) error` → 直接放进 `[]ignite.Unit` 传给 `ignite.Run`。
+- `*messaging.PublisherManager`、`*kafka.Client` 有 `Close(ctx) error` → 可直接传给 `ignite.WithClosers(...)`（也可 `defer`）。
+- `*kafka.Client` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", client.Ping)`（框架不做接口断言自动挂载，守 R1）。
+
+四层单向职责：
+
+```
+业务代码（注入 *Publisher 发消息；把 handler 注册给 SubscriberManager 收消息）
+   │
+   ▼
+核心门面层   Publisher（单逻辑 topic 发送门面，无后台 goroutine）
+            SubscriberManager（订阅注册表 + 核心 runner + Ack/ErrorHandler + 中间件；是 ignite.Unit）
+   │        构造时注入 map[messaging.Topic]Sender / map[messaging.Topic]Receiver，接管句柄关闭
+   ▼
+引擎 SPI     Sender（绑定 1 个物理 topic：Send + Close(ctx)）
+            Receiver（绑定 1 个物理 topic + Group 等引擎配置：Receive 返回消息流与错误流 + Close(ctx)）
+   │        引擎只做"泵"：拉取、重连/会话、确认绑定、位点簿记；不认识业务 handler、并发度、顺序、排空
+   ▼
+驱动实现     kafka.Client.NewSender / NewReceiver（Kafka）   memory.Broker.NewSender / NewReceiver（内存）
+```
+
+**一句话记住边界**：**topic 集合只出现在 Manager 和组装代码里；Group 固定在引擎 `Receiver` 配置里；并发、顺序、排空、`AckMode`、重试、中间件、DLQ 全部在核心。**
 
 ---
 
-## 3. 公开 API 速览
+## 2. Topic（逻辑名 vs 物理名）与 Group 铁律
+
+### 2.1 `Topic`：逻辑名与物理名的配对
 
 ```go
-var OrderCreated = messaging.NewTopic[Order]("order.created") // 纯描述符，不绑定 Bus
+t1 := messaging.NewTopic("order.created")                    // 物理名默认等于逻辑名
+t2 := messaging.NewTopic("order.created", "order-created-v1") // 逻辑名 → 物理名
+```
 
-// 创建 Bus（创建即用，无 Init/Start/pending 订阅阶段）
-d, err := kafka.New(kafka.Config{Brokers: []string{"127.0.0.1:9092"}}, kafka.WithLogger(logger))
+- `Topic` 字段私有、可比较、可作 map key：`Logical()`、`Physical()`、`String()`（同名只显示逻辑名，否则 `logical(physical)`）。
+- `logical` 与 `physical` 都必须非空（显式传 `NewTopic("a", "")` 报 `ErrInvalidTopic`，不静默回退）。
+- **引擎只认物理名**（`Sender` / `Receiver` 构造时绑定一个物理 topic）；**逻辑名只活在 `Topic`、Manager、日志与 `Message.Destination`（进程内字段，不上线）里**。
+- 真实物理 topic、分区、offset 等引擎信息从 `Metadata` 读取（Kafka 辅助函数：`kafka.Topic(m)`、`kafka.Partition(m)`、`kafka.Offset(m)`、`kafka.Timestamp(m)`；memory：`memory.Offset(m)`）。
+
+### 2.2 Group 是引擎消费配置，不做"同 Group 跨调用合并 fanout"
+
+- **没有 `WithGroup`**：`Group` 在 `ConsumerConfig` 里构造 `Receiver` 时固定。
+- **每个逻辑 topic 在一个 `SubscriberManager` 里只允许一条订阅**：重复 `Subscribe` 同一逻辑名报 `ErrDuplicateSubscription`；想换 handler 组合逻辑（例如一个入口分发多种处理）写在 handler 或中间件里，或由框架层外的普通函数组合。
+- **不同 Group 各自全量；同 Group 跨进程/跨实例竞争分担分区**（消费组原生语义，不在进程内发明一套"伪广播"）。
+- 广播/多份独立进度：用**不同 `Group`** 构造不同 `Receiver`，注册为不同逻辑 `Topic`（如 `NewTopic("order.billing", "order-created")` 与 `NewTopic("order.audit", "order-created")`）。
+- **Kafka 的 `Group` 必须非空**：`client.NewReceiver` 在构造时直接报 `ErrGroupRequired`（`kafka-go` 空 `GroupID` 会走非消费组模式只读分区 0 静默漏其余分区，绝不拖到运行期才暴露）。memory 允许 `""` 作为普通组名，但跨引擎代码应始终显式使用非空 Group。
+- **不支持运行中动态 `Subscribe` / 退订**：`Run` 后调用 `Subscribe` 返回 `ErrSubscriberRunning`，`Shutdown` 后返回 `ErrSubscriberClosed`。配置在启动装配期一次固定（局部可推理）。
+
+---
+
+## 3. 生产端：`Publisher` / `PublisherManager`
+
+### 3.1 最小示例
+
+```go
+// 1) 显式 Kafka Client（持有共享 Transport / Dialer，无包级全局连接池）
+kc, err := kafka.NewClient(kafka.Config{Brokers: []string{"127.0.0.1:9092"}},
+    kafka.WithLogger(logger))
 if err != nil { return err }
-bus := messaging.New(d, messaging.WithLogger(logger)) // Bus 拥有 d，Close(bus) 会关闭 d
-// Driver 由外部管理（多 Bus 共享 / 上层统一关闭）：messaging.New(d, messaging.WithoutDriverOwnership())
-// 进程内开发与测试：bus := messaging.NewMemory(messaging.WithLogger(logger))
 
-// 泛型发布（显式传 bus，绝不走 ctx 或全局查找）
-id, err := messaging.Publish(ctx, bus, OrderCreated, order,
-    messaging.WithKey(order.ID), messaging.WithHeader("source", "checkout"))
+// 2) 每个 Sender 绑定一个物理 topic
+sender, err := kc.NewSender(kafka.ProducerConfig{Topic: "order-created-v1"})
+if err != nil { return err }
 
-// 绑定式发布器（适合作为业务 struct 字段注入）
-pub := messaging.NewPublisher(bus, OrderCreated)
-id, err = pub.Publish(ctx, order, messaging.WithKey(order.ID))
+// 3) PublisherManager 按逻辑 topic 注册并接管 Sender 句柄关闭
+pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+    messaging.NewTopic("order.created", "order-created-v1"): sender,
+}, messaging.WithPublisherLogger(logger)) // 不传 logger 则框架不写日志（绝不碰 slog.Default）
+if err != nil { return err }
 
-// 泛型订阅：同步建立，失败当场返回 error
-sub, err := messaging.Subscribe(ctx, bus, OrderCreated,
-    func(ctx context.Context, e *messaging.Event[Order]) error {
-        return svc.OnOrderCreated(ctx, e.Payload)
-    },
-    messaging.WithGroup("billing"),                 // 默认 DefaultGroup = "default"
-    messaging.WithMembers(2),                       // 消费成员数，默认 1（严格顺序）
-    messaging.WithMaxRedeliveries(5),               // 额外重投次数，默认 5（负数 = 不限），超限后止损
-    messaging.WithRedeliveryBackoff(100*time.Millisecond, 5*time.Second), // 默认 100ms~5s
-    messaging.WithHandlerTimeout(3*time.Second),    // 单次 handler 的 ctx deadline，默认 0 不限
+// 业务代码注入 *Publisher，不关心底层是 Kafka 还是内存
+p, ok := pm.Publisher("order.created")
+if !ok { return messaging.ErrUnknownTopic }
+
+err = p.MarshalAndPublish(ctx, OrderCreated{ID: "o-1"}, // 默认 JSONMarshaler，无需每次传 WithMarshaler
+    messaging.WithKey("o-1"),
+    messaging.WithHeader("trace-source", "order-svc"))
+
+// 原始字节直接发（可批量）：
+err = p.Publish(ctx, messaging.NewMessage([]byte("raw")), messaging.NewMessage([]byte("raw2")))
+err = p.PublishBatch(ctx, []*messaging.Message{msg1, msg2})
+```
+
+### 3.2 `Publisher` 方法
+
+| 方法 | 说明 |
+|---|---|
+| `Topic() Topic` | 返回配对的逻辑/物理 topic |
+| `Publish(ctx, msgs ...*Message) error` | 发原始消息。`msgs` 为空直接返回 `nil`（不调中间件也不调 Sender）；含 nil 消息整批拒绝返回 `ErrNilMessage` 且不修改任何消息；Manager 关闭后返回 `ErrPublisherClosed` |
+| `PublishBatch(ctx, []*Message) error` | 等价于 `Publish(ctx, msgs...)`，引擎利用批量能力提升吞吐 |
+| `MarshalAndPublish(ctx, payload any, opts ...MessageOption) error` | 用 Publisher 的编码器编码后发送（默认 `JSONMarshaler`） |
+| `Message(payload any, opts ...MessageOption) (*Message, error)` | **只编码组装不发送**（供调用方先编码后自行攒批的场景），已补好 `Destination` |
+
+发送选项 `MessageOption`（只用于 `NewMessage` / `MarshalAndPublish`，与订阅选项天然分属不同函数参数类型，不会误传）：
+
+- `WithKey(key string)`：路由键（Kafka 相同 Key 哈希到同一分区）。
+- `WithHeader(k, v string)` / `WithHeaders(Headers)`：后者覆盖同名键。
+
+### 3.3 消息头策略：默认零自动注入
+
+- **默认 `standardHeaders = false`**：框架**不自动写任何 header**（不写 UUID `id`、不写 `timestamp`、不写 `content-type`），线上格式完全由你决定。这遵守 ignite「不偷偷改用户数据」原则。
+- 显式开启 `WithStandardHeaders(true)` 后：发送前补全缺失的 `id`（UUID v4，`WithIDGenerator` 可换）与 `timestamp`（RFC3339Nano UTC），`MarshalAndPublish` 补全缺失的 `content-type`（取编码器的 `ContentType()`）。**已显式设置的同名 header 永不覆盖**。
+- 编码器由 `Marshaler` 接口定义（`ContentType()` / `Marshal` / `Unmarshal`）：内置 `JSONMarshaler`（Manager 默认）与 `RawMarshaler`（`[]byte`/`string`）。
+- 单 topic 换编码器：`WithTopicMarshaler("order.created", rawMarshaler)`。Topic 级配置（`WithTopicMarshaler` / `WithTopicPublishMiddleware`）引用未注册的逻辑 topic 时，`NewPublisherManager` 直接报 `ErrUnknownTopic`。
+
+### 3.4 发布中间件与部分失败 `SendError`
+
+发布链顺序（自外向内）：`Manager 级 WithPublishMiddleware` → `Topic 级 WithTopicPublishMiddleware` → `Sender.Send`。中间件可从 `msgs[0].Destination` 读到逻辑名。`Publisher` 每次 Publish 每次组链，中间件内不做隐式重试。
+
+部分批量失败由 `*messaging.SendError` 表达（`Errs []error` 与发送顺序一一对应，成功位为 `nil`）：
+
+```go
+err := p.Publish(ctx, m1, m2)
+var se *messaging.SendError
+if errors.As(err, &se) {
+    failedCount := se.Failed() // 失败条数；Errs 保留引擎原始错误，errors.Is / errors.As 照常穿透
+}
+```
+
+> **核心不提供"发布队列"（PublishQueue）**：`Publish` 返回 `nil` 的含义永远保持"已交给引擎并获确认"，不随配置悄悄变成"已进内存队列"。若需要非阻塞入队或有界丢弃，在调用方自己的组件里用 `p.Message`（先编码）+ 自己的队列 + `p.Publish`（攒批发送）实现——少一个必须记得包装的全局句柄，漏包一处也不会悄悄绕过队列。
+
+---
+
+## 4. 消费端：`SubscriberManager` 与订阅选项
+
+### 4.1 组装与运行
+
+```go
+recv, err := kc.NewReceiver(kafka.ConsumerConfig{
+    Topic:       "order-created-v1", // 物理 topic
+    Group:       "billing-service",  // 消费组，构造时固定且必填
+    StartOffset: "earliest",
+})
+if err != nil { return err }
+
+sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+    messaging.NewTopic("order.created", "order-created-v1"): recv,
+},
+    messaging.WithSubscriberLogger(logger),
+    messaging.WithSubscribeMiddleware(messaging.Retry(3, 100*time.Millisecond)), // 可选：瞬时错误有限重试
+    // messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "")),           // 可选：失败入死信
 )
 if err != nil { return err }
 
-// 接入核心 ignite.Run
-err = ignite.Run(ctx, []ignite.Unit{
-    ignite.Named("order-consumer", messaging.SubscriptionUnit(sub)),
-}, ignite.WithClosers(bus), /* 其他 options */ nil)
+_, err = sm.Subscribe("order.created", myHandler,
+    messaging.WithConcurrency(8),
+    messaging.WithOrdering(messaging.OrderAuto),
+    messaging.WithDrainTimeout(10*time.Second),
+)
+if err != nil { return err }
+
+// 直接交给 ignite.Run：Run/Shutdown 结构化满足 Unit
+return ignite.Run(ctx, []ignite.Unit{sm}, ignite.WithClosers(kc, pm))
 ```
 
-底层非泛型入口也保留：`b.Publish(ctx, logicalTopic, *RawEvent, opts...) (string, error)` 与 `b.Subscribe(ctx, logicalTopic, HandlerFunc, opts...) (Subscription, error)`（`HandlerFunc = func(ctx, *RawEvent) error`）。
+`Subscribe` 返回的 `*Subscriber` 只有只读方法（无 `Start`/`Stop`/`Close`）：`Topic()`、`AckMode()`、`Stats()`（`Received` / `Dropped` 计数）。
+
+### 4.2 `Subscribe` 选项与默认值（参数校验规则）
+
+规则：**默认值在应用选项前填好，显式传值按实值校验**（所以"没传"和"显式传 0"绝不混淆；负数与非法枚举一律在 `Subscribe` 返回明确哨兵错误，不静默钳制）。
+
+| 选项 | 默认值 | 说明与非法值报错 |
+|---|---|---|
+| `WithAckMode(mode)` | `AckAuto` | `AckAuto`：handler 成功自动 Ack；`AckManual`：handler 返回前必须显式 `msg.Ack` 或 `msg.Nack`。非法值报 `ErrInvalidAckMode` |
+| `WithOrdering(mode)` | `OrderAuto` | `OrderAuto` / `OrderByKey` / `OrderByPartition`，见 §4.3。非法值报 `ErrInvalidOrderingMode` |
+| `WithConcurrency(n)` | `1` | 核心 worker 数。显式 `n <= 0` 报 `ErrInvalidConcurrency` |
+| `WithDrainTimeout(d)` | `30s`（`DefaultDrainTimeout`） | 停止时等在途 handler 的窗口；**显式传 `0` = 零等待立即取消在途 handler 的 ctx**；`d < 0` 报 `ErrInvalidDrainTimeout` |
+| `WithBuffer(n)` | `0` | 每个 worker slot 的额外排队缓冲，slot 容量 = `1 + n`。默认 0 表示 worker 忙直接背压到引擎。`n < 0` 报 `ErrInvalidBuffer` |
+| `WithOverflow(p)` | `OverflowBlock` | `OverflowBlock`：满则停止读取由引擎背压（不丢）；`OverflowDrop`：丢弃新到那条并 Ack。非法枚举报 `ErrInvalidOverflow`；`OverflowDrop` 未配 `WithBuffer(n>0)` 报 `ErrOverflowDropRequiresBuffer` |
+| `WithOverflowHandler(fn)` | `nil` | `OverflowDrop` 丢弃时的同步回调（在派发 goroutine 执行，须短暂不阻塞；panic 被捕获不影响派发） |
+| `WithMiddleware(mws...)` | `nil` | 订阅级消费中间件（在 Manager 级中间件内层执行） |
+
+`SubscriberManager` 构造选项（`SubscriberManagerOption`）：
+
+- `WithSubscriberLogger(*slog.Logger)`：消费侧日志器，**nil / 未传时框架不写日志**（绝不读 `slog.Default`）。
+- `WithSubscriberMarshaler(Marshaler)`：给 `SubscribeTyped` 用的默认解码器（默认 `JSONMarshaler`）。普通 `Subscribe` 框架层不解码。
+- `WithSubscribeMiddleware(...)`：Manager 级消费中间件。
+- `WithErrorHandler(ErrorHandler)`：统一失败处理（默认原样返回错误 → 不 Ack 停订阅，保证至少一次）。
+- `WithErrorIsolation(handler)`：开启订阅失败隔离。`handler` 必须非 nil，否则 `NewSubscriberManager` 返回 `ErrIsolationHandlerRequired`（**不允许静默隔离**）。
+- `WithReceiverCloseTimeout(d)`：排空后单条订阅关闭 Receiver（Flush + 关会话）的默认等待预算，默认 `10s`（`DefaultReceiverCloseTimeout`）。
+
+### 4.3 顺序与并发模型（核心 runner）
+
+引擎产出**一条**按分区内原始拉取顺序排列的无缓冲 `msgCh`；核心一个 dispatcher goroutine 按 `Ordering` 把消息落进 `N` 个 worker 各自的 slot channel（容量 `1 + buffer`）：
+
+- **同一 slot 内严格串行，不同 slot 并行。**
+
+| 模式 | 有 Key | 无 Key + 有分区（引擎声明了 `PartitionedReceiver`） | 无 Key + 无分区 | 有效并行度 |
+|---|---|---|---|---|
+| `OrderAuto`（默认） | 同 Key 哈希串行 | 同分区取模串行 | 轮询无顺序 | Key 流量 N；无 Key ≤ 分区数；无分区引擎 N |
+| `OrderByKey` | 同 Key 哈希串行 | 轮询无顺序（忽略分区） | 轮询无顺序 | N |
+| `OrderByPartition` | 按分区串行（忽略 Key） | 同分区严格串行 | **不可用**：`Subscribe` 报 `ErrPartitionOrderingUnsupported` | ≤ 分区数 |
+
+**范围声明（务必理解）：**
+
+1. **顺序保证范围是单个 Receiver 内**。跨实例顺序取决于引擎：Kafka 由消费组把分区固定给一个消费者 + 生产端同 Key 同分区，分配稳定期间跨实例同 Key 有序；重平衡瞬间/跨消费者全局顺序不承诺。
+2. **`OrderAuto` 下同一分区若混有有 Key 和无 Key 消息**，两类之间不保证相对顺序（有 Key 走 Key 哈希、无 Key 走分区）。要分区全序请显式 `OrderByPartition`。
+3. **无 Key 分区流量在 `OrderAuto` 下的并行度 ≤ 分区数**（有意取舍：要满 N 吞吐用 `OrderByKey`）。观察到的不同分区数长期少于 `N` 时，核心打 WARN 提醒有空闲 worker（仅配置了 logger 时；首次评估满 1 分钟，10 分钟内不重复告警）。
+4. **UUID / 随机 Key 也是非空 Key**：会被 `OrderAuto` 当有效 Key 打散（满吞吐、无分区顺序）。需要分区顺序请显式 `OrderByPartition`（框架不做"长得像 UUID 就忽略"的启发式）。
+5. **零值陷阱防护**：分区号 `0` 是合法 Kafka 分区。核心只信任实现了 `PartitionedReceiver` 且 `Partitioned() == true` 的引擎给出的 `msg.Partition`；未声明该能力的 Receiver 消息一律按 `NoPartition` 处理。`OrderByPartition` 的引擎若产出 `Partition < 0` 的消息，订阅立即失败并报 `ErrPartitionOrderingUnsupported`。
+6. **溢出丢弃为什么必须 Ack**：`OverflowDrop` 丢弃的是业务尚未处理的新消息，若不确认（Ack），Kafka 的连续前缀会永远卡在这一条上，重启后无限重投毒消息。丢弃会计入 `Stats.Dropped` 并触发 `WithOverflowHandler`，显式配置才生效（默认 `OverflowBlock` 绝不丢消息）。
 
 ---
 
-## 4. 核心契约（精确规则，没有隐藏分支）
+## 5. Ack 协议、重试、错误处理与 DLQ
 
-### 4.1 消费分组与扇出
+### 5.1 处理链顺序（最关键的一张图）
 
-- **Group 就是 broker 里的消费组名**：未指定时为常量 `messaging.DefaultGroup = "default"`；**框架绝不自动拼接 handler 名或应用名**。两个微服务要各自收到全量事件，显式配不同 `Group`（如 `"billing"` 与 `"notify"`）。
-- **同 `(物理topic, Group)` 共享一条底层流**：同一 Bus 内对相同 `(topic, group)` 多次 `Subscribe` 共享一个 `driver.Consume` 并在**进程内扇出**（减少 broker 订阅连接）。
-  - ⚠️ 语义随部署拓扑变化：**同一进程内**同 group 的多个 Subscribe = 每个 handler 都收到全量；**跨进程**同 group = 竞争消费（一条消息只给一个进程）。需要"每个 handler 都收到全量"时请显式用不同 `Group`，不要依赖进程内扇出。
-- **流级参数必须一致，冲突即报错**：共享流内的 `Members` / `MaxRedeliveries` / `RedeliveryBackoff` 只要不同，后到的 `Subscribe` **立即返回 `ErrStreamConfigConflict`**（绝不做“先建者生效、后配者静默忽略”的 lynx 式隐式覆盖）。不同策略请用不同 `Group` 隔离。`HandlerTimeout` 与 `WithSubscribeMiddleware` 是 handler 级参数，各 handler 独立不冲突。
-- **逻辑 topic 映射冲突即报错**：两个不同逻辑 topic 被 `WithTopicMapping` 映射到同一物理 topic 且使用同一 `Group` 时，第二个 `Subscribe` 返回 `ErrTopicMappingConflict` —— 它们会争抢同一个消费组，消息被随机分流且 topic 归属错乱。
-- **不同 `Group` 各自独立底层流**：消费组间广播（各自收全量）；内存驱动原生支持同组多 `Consume` 竞争消费、异组各自独立队列广播。
+```
+stamp Destination（设为逻辑 topic）
+  → Ack / ErrorHandler 协议（withAckProtocol）
+      → Manager 中间件（WithSubscribeMiddleware）
+          → 订阅中间件（WithMiddleware，例如 Retry）
+              → 业务 handler（最内层内建 panic 捕获）
+```
 
-### 4.2 单层统一重投循环（唯一重投点）
+因为 **`Retry` 位于 Ack 协议内层**，重试重跑的是业务 handler，**重试期间不会 Ack，最终只触发一次 Ack 或一次 ErrorHandler**。
 
-每个共享流从驱动收到一条消息后，在 `sh.deliver`（`stream.go`）里执行：
+### 5.2 三种确认结局
 
-1. 取当前活跃 handler 快照作为初始 `pending`；并发调用 `pending` 中每个 handler：
-   - 统一 recover panic 为带堆栈的错误（`IsPanic(err)` 可判）；handler 调用 `runtime.Goexit` 按**失败**处理（不是 panic，recover 抓不到，绝不能当成成功）。
-   - `WithHandlerTimeout(d)` 为**本次调用**派生带 deadline 的 ctx；框架**一直等到 handler 真正返回**——绝不为了"超时"遗弃 goroutine（那会造成泄漏、同一条消息并发重入、`Subscription.Close` 提前返回）。因此忽略 ctx 的 handler 会阻塞该流（关闭预算由调用方 ctx 决定）。
-   - 每个 handler 收到独立的 `RawEvent` 深拷贝，`Topic` 为**逻辑 topic**（优先取消息头 `x-ignite-topic`，否则取本流的逻辑 topic）。
-2. 本轮结束：返回 `nil` 的 handler 从 `pending` 移除（**运行期内绝不重跑已成功的 handler**）。`pending` 为空 → 返回 `true` 确认消息。
-3. **没有任何 handler 能处理这条消息**（快照为空，或剩余失败的 handler 全部已注销）→ 返回 `false` **不确认**（绝不静默丢消息）。
-4. 若流已取消（`ctx.Err() != nil || sh.ctx.Err() != nil`）→ 返回 `false` **不确认**，未完成的由下次启动重投。
-5. 已重投次数达到 `MaxRedeliveries`（默认 5 = 额外重投 5 次共 6 次调用；0 表示只跑原始一次不重投；负数表示无限重投直到成功或关停）→ **毒消息止损**：
-   - 记录 `Error` 日志（含逻辑 topic、msg_id、key、剩余失败 handler 数）。
-   - 若配置了 `WithDLQ(fn)`：把原始消息（`Topic` 为逻辑 topic，方便直接 `b.Publish` 转发到死信 topic）和聚合 `cause` 交给 `fn`，最多尝试 3 次、每次独立 3s 预算。**DLQ 成功返回 `true` 确认跳过；DLQ 3 次均失败返回 `false` 不确认原消息**（Bus 已关闭时同样不确认）。
-   - 未配置 `WithDLQ`：直接返回 `true` 确认跳过（不永久卡死分区后续消息）—— 这是**默认丢弃毒消息**的行为，需要"绝不丢"请显式配置 `WithDLQ`。
-6. 未达上限则按指数退避（`backoffMin << (n-1)` 封顶 `backoffMax`，±20% 抖动防同步重投）等待后进入下一轮，**只对剩余失败的 `pending` 重跑**；退避可被 `ctx.Done()` 立即打断。
+`Message` 提供 `Ack(ctx)` / `Nack(ctx)`（内部状态机保证重复调用幂等；`Ack` 失败保持待确认可重试；引擎 `Close` 置 `closing` 后 `Ack`/`Nack` 为 no-op 返回 `nil`）：
 
-**未确认消息的驱动侧后果（关键，v0.2 修正）**：`deliver` 返回 `false` 且 ctx 仍存活时，驱动**必须停止该成员继续推进**（不再拉取下一条、不提交任何后续位移），并让本次 `Consume` 返回包裹 `messaging.ErrUnacknowledged` 的错误 → Bus 关闭 `Subscription.Done()`、经 `Subscription.Err()` 暴露 → `SubscriptionUnit.Run` 返回该错误触发 `ignite.Run` 异常关停。该消息在下次启动时由后端重投（内存驱动无持久化，进程退出即丢失）。
-> 原因：消费组每个分区只记录**最高位移**。若在未确认某条消息后继续拉取并提交后续消息，后一次提交会连带把未确认的那条一起提交 → 静默丢消息。
+1. **`AckAuto`（默认）**：handler 返回 `nil` 且未调用 `Nack` → 自动 `Ack`。
+2. **`AckManual`**：handler 必须在返回前显式 `Ack` 或 `Nack`：
+   - 既没 Ack 也没 Nack → 视为 `ErrNotAcknowledged`；
+   - 调用了 `Nack` → 视为 `ErrNacked`（无论 `AckAuto` 还是 `AckManual`，`Nack` 都表示处理失败，避免既没确认又卡死分区）。
+3. **出错后进入 `ErrorHandler(ctx, msg, err) error`**：
+   - **返回 `nil`**：表示失败已被妥善处置（例如已投递到 DLQ，或业务明确决定跳过）→ 框架对原消息 `Ack`（若此前 `Nack` 过会先复位为待确认再 `Ack`，确保位点推进），订阅继续运行后续消息。
+   - **返回非 `nil`**：不 `Ack`，本条订阅以该错误结束（随后按 fail-fast 或隔离策略处理）。对至少一次引擎，未提交位点的消息会在下次消费（重启/重平衡）时重新投递。
+4. **例外：排空超时/强制关停导致 `handlerCtx` 被取消时**，框架不再调用 `ErrorHandler`（也不拿已取消的 ctx 去发 DLQ）也不 `Ack`——消息直接留给后端重投，避免把"仅仅因为停机超时"的取消当成业务毒消息误投死信。
 
-**重试语义总结**：**只有这一层循环**；没有内层 `Retry` 循环，没有 `AutoAck`/`ContinueOnError` 开关。handler 里想忽略某类业务错误就显式 `if errors.Is(err, ErrAlreadyProcessed) { return nil }`。
-**at-least-once 边界**：进程崩溃或关停导致未确认消息重启重投时，内存中的 `pending` 集合随进程消失，新进程从 broker 重新拉到该消息后**所有 handler 都会重新执行**（标准 at-least-once 语义，业务 handler 需保证幂等）。
+### 5.3 为什么默认不在核心做"无限循环重投"，而是 `Retry` 中间件 + `ErrorHandler`？
 
-### 4.3 `Driver` 接口契约（驱动只做纯 I/O）
+拉式引擎（Kafka）的物理约束决定了：**局部 Nack 并不存在，重投的本质是"不提交这条位点并结束当前消费会话（或重平衡）"**。
+
+- 如果核心对失败消息做死循环重投，该消息会堵死其所在分区的连续前缀（后面的位点都无法提交），并掩盖下游真实故障。
+- 因此 ignite 把关注点正交拆开：
+  - **瞬时抖动**：显式挂 `Retry(maxAttempts, delay)` 中间件做有限次数重试（`maxAttempts` 含首次；`delay` 退避期间响应 ctx 取消）。要求 handler 幂等。
+  - **持久失败/毒消息兜底**：交给 `ErrorHandler`——默认是保至少一次停订阅；业务可选择配 `DLQErrorHandler` 或自己的降级/跳过函数（返回 `nil` 则 Ack 推进）。
+- 核心内建中间件只提供 `Retry` 和 `Logging(logger)`（logger 为 nil 时 `Logging` 是零开销透传）。
+
+### 5.4 `DLQErrorHandler`
 
 ```go
-type DeliverFunc func(ctx context.Context, ev RawEvent) (ack bool)
+messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "")) // 空 dest 默认 "<原逻辑目的地>.DLT"
+```
 
-type Driver interface {
-    Publish(ctx context.Context, topic string, events ...RawEvent) error
-    Consume(ctx context.Context, req ConsumeRequest, deliver DeliverFunc) error
+- 死信 topic 是**注册在 `pm`（`PublisherManager`）中的逻辑 topic**，因此死信可以投递到与源完全不同的引擎/集群。
+- 死信保留原 `Key`、`Payload`（独立拷贝）与全部 `Headers` 副本，追加两个头：
+  - `dlq.original-destination`：原逻辑目的地；
+  - `dlq.error`：错误字符串（panic 错误也不含堆栈，避免每条死信携带几 KB 栈信息）。
+- **安全保证**：死信 topic 未注册（返回 `ErrUnknownTopic`）或投递失败时，`DLQErrorHandler` 返回非 nil error → 原消息**不会被 Ack**，订阅失败退出，绝不在死信没落盘前悄悄确认原消息。
+- 死信 `Publisher` 必须用**同步确认**的发送端（内置 `kafka.Sender` 默认就是同步确认）。
+
+### 5.5 Panic 安全（无需手动挂 Recover）
+
+核心有三层 panic 防线，任何 handler 忘记做任何防护都**不会导致整个进程崩溃**：
+
+1. 最内层包住业务 handler：panic 转为普通 `error`（同时通过显式 `logger` 写堆栈，未配 logger 则不写日志）→ **外层 `Retry` 能像对待普通错误一样重试它**；重试仍失败则带着精简 panic 错误进入 `ErrorHandler` / DLQ。
+2. Ack 协议外层包住整条中间件链：用户中间件 panic 同样被捕获转错误进入 `ErrorHandler`。
+3. worker 最外层兜底：`ErrorHandler` 或 `Ack` 自身 panic 也会变成订阅失败错误停止本订阅，而不让进程崩掉。
+
+### 5.6 强类型消息：`TypedMessage[T]` / `SubscribeTyped` / `HandleTyped`
+
+```go
+type TypedMessage[T any] struct {
+    *Message          // 内嵌原始信封：Key / Headers / Destination / Partition / Metadata / Message.Payload / Ack / Nack
+    Payload T         // 解码后的业务对象（原始线上字节直接读 tm.Message.Payload）
+}
+```
+
+```go
+// 用 Manager 默认解码器（默认 JSON，可用 WithSubscriberMarshaler 改）：
+_, err := messaging.SubscribeTyped(sm, "order.created",
+    func(ctx context.Context, tm *messaging.TypedMessage[OrderCreated]) error {
+        return handle(ctx, tm.Payload, tm.Header("trace"))
+    }, messaging.WithConcurrency(4))
+
+// 单个 topic 使用不同解码器（例如 Protobuf）：
+_, err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handler), opts...)
+```
+
+- 解码失败**作为普通错误返回给 `ErrorHandler`**（默认停订阅；配 DLQ 则进死信后 Ack），绝不会在框架里对格式错误的毒消息盲目重试到死。
+- `RawMarshaler` 解码到 `[]byte` 时也会复制新切片，不共享底层数组。
+
+---
+
+## 6. 生命周期、关停时序与预算（与 `ignite.Run` 的配合）
+
+### 6.1 状态机与错误报告归属（为什么 `Run` 和 `Shutdown` 返回值不会重复）
+
+状态机：`idle` --`Run`--> `running` --退出/停止--> `closed`（一次性对象，不可重启）。
+- `idle` 下无订阅直接 `Run`：状态置 `closed`，关闭全部持有的 Receiver（不泄漏），返回 `ErrNoSubscriptions`。
+- `Shutdown` 在 `Run` 前调用：直接置 `closed` 并在 `ctx` 预算内关闭全部 Receiver；之后再 `Run` / `Subscribe` 返回 `ErrSubscriberClosed`。
+- 每个 `Receiver` 的关闭都经内部 `receiverHandle` 包装：**全路径（runner 退出、Manager 兜底清理、未订阅句柄清理、并发多次 Shutdown）恰好调用一次 `Receiver.Close`**；关闭错误由首个发起者拿到并只上报一次。
+
+**错误报告单一归属（专门对齐 ignite `run.go` 的 `runErrs` / `shutdownErrs` 聚合规则）：**
+
+| 返回值来源 | 报告哪些错误 | 正常优雅停止时返回什么 |
+|---|---|---|
+| `Run(ctx)` 的返回值 | 订阅启动失败、handler/ErrorHandler 失败、引擎不可恢复错误、排空超时 `ErrDrainTimeout`、最终位点 `Flush` 失败、`Receiver.Close` 错误、未订阅句柄关闭错误 | `nil` |
+| `Shutdown(ctx)` 的返回值 | 仅报告"自身等待预算先耗尽"（返回 `ctx.Err()`）或（从未 Run 时）句柄关闭失败 | 等到全部清理完成为止时返回 `nil`（订阅错误由 `Run` 报告，不重复计入 `ignite` 的 `shutdownErrs`） |
+
+这带来两个关键结果：
+
+1. **正常优雅停机**：`ignite.Run` 干净返回 `nil`，没有任何误报的 `context.Canceled` 或重复错误。
+2. **排空/冲刷真实失败**：`Shutdown` 等到 `runDone` 返回 `nil`，`Run` 返回非 nil 的 `ErrDrainTimeout` / Flush 错误 —— 即使发生在框架停止阶段，ignite 也只归一化 `context.Canceled`，**这类真实失败依然会被 `ignite.Run` 的返回值看见，绝不会被静默吞掉**。
+
+### 6.2 停止与排空的物理顺序（不可颠倒）
+
+无论是外部取消 `Run(ctx)` 的 ctx、调用 `Shutdown`、还是 fail-fast 触发内部停止，每条订阅的 runner 都执行**同一条序列**：
+
+```
+① 取消 subCtx（停止拉取信号）
+     ↓
+② dispatcher 退出；worker 跳过一切"尚未开始"的排队消息（不处理、不 Ack）
+     ↓
+③ 已在执行的 handler 使用 handlerCtx（context.WithoutCancel(subCtx) 派生，保留 trace values 但不被普通停止打断）
+   继续运行，最长等 DrainTimeout
+   （若 Shutdown(ctx) 的外层预算先耗尽 → 立即触发 forceCancel 取消 handlerCtx）
+     ↓
+④ 排空窗口结束 / 全部在途 handler 返回之后，才调用 Receiver.Close(ctx)：
+   引擎内部固定顺序：置 closing（之后 Ack/Nack 变 no-op）→ 停泵并等泵退出 → 停周期提交循环
+   → 用独立预算做最后一次 Flush（提交连续已确认前缀）→ 关闭 Reader 退组
+     ↓
+⑤ 有界等待 worker 与错误通道收尾（对取消后仍死赖着不退出的 handler 给 5s 宽限，再宽限后放弃等待并记 Error 日志，
+   绝不因单个忽略 ctx 的死循环 handler 把整个进程关停拖死；这些未 Ack 消息之后由后端重投）
+```
+
+**为什么必须先排空、后 `Close`？**
+因为 `Close` 里包含最终位移 `Flush` 和退组。如果 `Close` 与在途 handler 并发跑，排空窗口内处理完并 Ack 的消息会因 Reader 已关或位移已提前冻结而**没被提交**，重启后整批重投。核心把 `Close` 放在排空之后，配合引擎 `Close` 第一步才置 `closing` 的规则，从物理上保证了**排空窗口内完成的 Ack 一定进入最终 Flush**。
+
+### 6.3 预算协调建议
+
+- 订阅自身上限：`DrainTimeout`（默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。
+- 框架总预算：`ignite.WithShutdownTimeout`（核心默认 10s）。
+- 若你配置了 `DrainTimeout = 30s` 而框架 `ShutdownTimeout` 保持默认 `10s`：第 10s 时 `Shutdown` 预算到期 → 立即强制取消所有在途 handler 的 ctx 并返回 `ctx.Err()`（超时会计入 `ignite.Run` 返回值），后台继续收尾关闭 Receiver。这是**诚实且有界**的行为。
+- 想让窗口内 Ack 尽量全部提交：把 `ShutdownTimeout` 配得 ≥ `DrainTimeout + ReceiverCloseTimeout`（例如 `DrainTimeout=5s`、`ShutdownTimeout=20s`）。
+- 想停机时立即丢弃未处理在途、靠后端重投：显式 `WithDrainTimeout(0)`。
+
+### 6.4 `fail-fast` 与 `WithErrorIsolation`
+
+| 场景 | 默认（fail-fast，不传 `WithErrorIsolation`） | 隔离模式（`WithErrorIsolation(fn)`，`fn` 非 nil 强制） |
+|---|---|---|
+| 一条订阅失败（启动错 / handler 错 / errCh 错 / 流意外关闭） | 记一条 Error 日志（带 topic / physical / error），取消全部订阅并等它们退出，`Run` 返回聚合非 nil 错误（**触发 `ignite` 全应用异常关停**） | 立即调用 `fn(topic, err)`（并发安全、须不 panic；框架也会 recover 防崩）并记 Error 日志，关闭该订阅自己的 Receiver，**其他订阅继续** |
+| 订阅意外返回 nil 关闭消息流（非停止状态） | 视为 `ErrSubscriptionStopped` 失败 | 同上按失败处理并回调 |
+| 失败的订阅会自动重启吗？ | **不会**（库不自动重建订阅。启动失败多是配置/权限问题，重试会掩盖；运行期断连由驱动泵内部重连解决） | **不会** |
+| 正常 `Shutdown` 或外部取消 `Run` 的 ctx | 走 §6.2 排空流程，全部干净则 `Run` 返回 `nil` | 同样走排空流程，`Run` 返回 `nil`（历史失败已实时回调，不在停机时重报） |
+| 隔离模式下全部订阅在没有任何停止信号时都失败了 | — | 所有失败均已回调后，`Run` 返回聚合非 nil 错误（不会空转假装健康） |
+
+### 6.5 所有权与 `WithClosers` 顺序（唯一责任，不重复关闭）
+
+| 对象 | 谁拥有 / 谁负责关闭 | 怎么关闭 |
+|---|---|---|
+| `*kafka.Client`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `ignite.WithClosers(kc)`（或 `defer kc.Close(...)`）。`Client.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
+| `Sender` 句柄（由 `client.NewSender` 创建） | 交给 `PublisherManager` 后归 **`PublisherManager`** 所有 | `pm.Close(ctx)` 关闭全部 Sender（幂等并发安全；`WithClosers` 直接传 `pm` 即可）；**构造 `pm` 失败时 `NewPublisherManager` 已代关全部非 nil Sender，调用方不要再关** |
+| `Receiver` 句柄（由 `client.NewReceiver` 或 `broker.NewReceiver` 创建） | 交给 `SubscriberManager` 后归 **`SubscriberManager`** 所有 | 由 runner 在排空后逐条关闭（未 `Subscribe` 的也归 Manager 关）。**不要再把这些 Receiver 单独注册进 `WithClosers`**（虽然句柄内部也做了幂等保护，但排空后关闭必须由 runner 控制时机） |
+| `memory.Broker` | **用户**在组装代码里创建 | `defer broker.Close(ctx)` 或 `ignite.WithClosers(broker)` |
+
+**`WithClosers` 顺序提醒（LIFO）**：把 `kc` 写在前面、`pm` 写在后面 → `ignite.WithClosers(kc, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `kc.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）
+
+---
+
+## 7. 引擎 SPI 契约（给新驱动实现者）
+
+新增一种引擎只需实现 `Sender` 和 `Receiver` 两个接口，**不需要也不允许**自己实现 worker 池、按 Key 排序、中间件或业务重试循环。
+
+### 7.1 `Sender`
+
+```go
+type Sender interface {
+    Send(ctx context.Context, msgs ...*Message) error
     Close(ctx context.Context) error
 }
 ```
 
-- 驱动**禁止**实现业务重试、重投退避或确认聚合；驱动可负责底层网络断线重连。
-- **同一消费成员内必须串行调用 `deliver`**（上一条 `deliver` 返回后才拉取下一条）。因此任意时刻单成员最多 1 条在途消息。
-- **`ack` 三种情形**：
-  - `ack == true`：驱动可以提交该消息位移 / 从队列移除。
-  - `ack == false` 且 ctx 已取消：正常关停，成员停止拉取，`Consume` 返回 `nil`。
-  - `ack == false` 且 ctx 仍存活：消息不可确认 —— 驱动必须**停止该成员推进**并让 `Consume` 返回包裹 `ErrUnacknowledged` 的错误（见 §4.2）。
-- `Consume` 阻塞直到 `ctx` 取消（返回 `nil`）或发生**不可恢复致命错误**（必须返回非 nil，**不得**无限重试让进程"装健康"）。意外返回（含 nil）会被 Bus 视为流异常终止：关闭 `Subscription.Done()`、通过 `Subscription.Err()` 暴露，`SubscriptionUnit.Run` 随之返回该错误触发 `ignite.Run` 异常关停。
-- `ConsumeRequest.Ready`：驱动在**真正具备消费条件**后非阻塞发送一次，Bus 在 `Subscribe` 新建共享流时同步等待该信号，确保 `Subscribe` 同步返回后 `Publish` 立即可达。**初始化失败时不发 Ready**（`Consume` 返回错误本身就是"未就绪"的信号；直接使用 Driver 的调用方应同时 `select ctx.Done()`）。
-- `Consume` 返回前必须确保其内部所有 `deliver` 调用均已退出（Bus 据此安全释放 handler）。
+- `msgs` 为空直接返回 `nil`；发送前最好复制/不持有用户传入的字节切片（`kafka.Sender` 在返回前已复制，调用方可立即复用 buffer）。
+- `Send` 并发安全；返回 `nil` 表示已按引擎自身确认级别被接受。
+- `Close(ctx)` 只释放发送句柄独占资源（不关闭外部共享的 `Transport`），幂等并发安全，尊重 ctx 预算。
 
-### 4.4 `Subscription` 与优雅关停
+### 7.2 `Receiver`（十条硬契约）
 
-- `Close(ctx) error`：幂等发起关闭（从共享流注销本 handler，若它是最后一个则取消整条底层流）并等待本 handler **在途调用真正返回**（受 `ctx` 预算约束）。第一次因 `ctx` 超时返回后，可再用新 `ctx` 调用继续等待；并发安全。
-  - 并发正确性实现：`wg.Add(1)` 与 `closed` 检查在同一把 `stream.mu` 下原子完成，`Close` 标记 `closed=true` 也在同一把锁内 —— 杜绝 `wg.Wait()` 提前返回后又有新的 handler 调用启动的经典 Go 竞态；`callOnce` 同步返回，因此 `wg` 覆盖 handler 的真实执行期。
-  - 内部事件监听用 `context.AfterFunc`（零常驻 goroutine）：调用方 `Subscribe` 传入的 `parentCtx` 取消会自动触发本订阅关闭（收尾预算 5s）；底层流退出会自动关闭各订阅的 `Done()`。
-- `Err()`：底层流异常退出**先于**本句柄关闭完成时为非 nil；本句柄先正常 `Close` 完成则为 `nil`，此后流再异常退出也不改写（`markDone` 由 `sync.Once` 保护，Close 不会抹掉已记录的流错误）。
-- `Bus.Close(ctx)`：幂等（`sync.Once`），停止所有共享流、按预算等待流退出后关闭它**拥有**的底层 `Driver`（预算已耗尽则用 3s 兜底预算尽力释放网络连接），之后所有 `Publish`/`Subscribe` 返回 `ErrClosed`。构造时传 `WithoutDriverOwnership()` 则不关 Driver。
-- `Bus` 从不修改全局 `slog` 默认 logger，不往总线发任何 `lynx.*` 框架生命周期事件，不含 OTel 依赖（tracing/日志通过 `Middleware` 由外部包提供）。
+接口：
 
-### 4.5 内存驱动的两处固有差异（无持久化，无法消除）
-
-- **没有活跃消费者时 `Publish` 不积压**：消息不进队列、直接返回 `nil`；队列随活跃 `Consume` 引用计数创建与回收（最后一个 `Consume` 退出即删除，避免"孤儿队列"让后续 `Publish` 永久阻塞）。
-- **未确认消息随进程退出丢失**（Kafka 下会在下次启动时由 broker 重投）。
-
----
-
-## 5. Kafka 驱动实现要点（`contrib/kafka`）
-
-1. **消费模型**：`Members` 个成员 = `Members` 个独立 `kafka.Reader`（同 `GroupID`，Kafka 原生负责分区分配与 rebalance）。每个成员跑单线程串行循环：`FetchMessage` → `deliver` → 若 `ack=true` 则 `CommitMessages`；**`ack=false` 且 ctx 存活 → 立刻停止该成员并返回 `ErrUnacknowledged`**（绝不继续提交后续位移）。
-2. **同步位移提交**：`ReaderConfig.CommitInterval` 固定为 `0`（kafka-go 语义：`CommitMessages` 同步提交到 broker 并等应答）。绝不因异步提交窗口丢确认。
-   - 若 `deliver` 完成后 `ctx` 恰好被取消：用 `context.WithoutCancel(ctx)` 派生 `CommitTimeout`（默认 3s）做最后一次提交尝试，减少优雅关停时的重复消费。
-3. **错误处理（v0.2 修正）**：
-   - **致命错误立刻返回**：认证/授权/协议/配置类（`TopicAuthorizationFailed` / `GroupAuthorizationFailed` / `ClusterAuthorizationFailed` / `SASLAuthenticationFailed` / `UnsupportedSASLMechanism` / `IllegalSASLState` / `UnsupportedVersion` / `InvalidTopic` / `InvalidSessionTimeout` / `InvalidReplicationFactor` / `UnknownTopicOrPartition`）不再重试，直接让 `Consume` 返回错误。
-   - **可恢复错误在原 Reader 上退避重试**（默认 100ms → 5s，带抖动）：kafka-go `Reader` 自带重连与重平衡；贸然 `Close`+重建会触发 `leaveGroup`/`joinGroup`，引发组内 rebalance 风暴、重复投递与乱序。**只有 Reader 已关闭（`io.EOF`）才重建**。
-   - **连续失败有上限**：`Consumer.MaxConsecutiveFailures`（默认 10；负数 = 不限）对连续拉取失败与连续提交失败**分别**计数，超限返回错误，绝不无限静默重试。
-4. **topic 就绪保障（有界）**：创建任何 Reader 之前先 `waitTopicReady`（短连接轮询 `conn.ReadPartitions` 直到 `len > 0`；2s 未出现且 `Consumer.AllowAutoTopicCreation` 允许时主动 `CreateTopics`，分区/副本用 broker 默认 `-1`）。预算由 `Consumer.TopicReadyTimeout` 给出（默认 30s；负数 = 不等待，探测一次不满足即报错）—— **绝不无限阻塞 `Subscribe`**。就绪后才发 `Ready` 并启动 Reader。
-5. **Producer 模型**：单个 `kafka.Writer`（`Topic` 留空按每条消息物理 topic 发送，官方推荐的跨 goroutine 共享用法），默认 `RequiredAcks = -1`（全部 ISR）、`BatchSize = 100`、`BatchTimeout = 10ms`、`MaxAttempts = 5`、`WriteBackoffMin = 100ms` / `WriteBackoffMax = 1s`。0 值 `RequiredAcks` 视为未设置取 `-1`（防误配 fire-and-forget）。
-   - **分区策略（v0.2 修正）**：`Murmur2Balancer{}`（`Consistent` 保持 false）+ **空 Key 传 `nil`**。kafka-go 文档明确警告"空非 nil key 永远哈希到同一分区"，开启 `Consistent` 会让无 key 消息全部堆到一个分区（热分区 + 单成员串行 = 吞吐塌陷）；有 key 的消息仍按 murmur2 路由（同 key 同分区、保序）。
-6. **配置与启动期校验**：`Config` 强类型带 `yaml`/`json` tag（可直接被 `contrib/config.Load` 加载）。`New` 同步校验 brokers 非空、SASL 算法（PLAIN / SCRAM-SHA-256 / SCRAM-SHA-512）与凭据、压缩格式、TLS CA 文件存在且为合法 PEM，以及**消费者参数自洽**（`min_bytes <= max_bytes`、`heartbeat_interval < session_timeout`、`rebalance_timeout >= session_timeout`）—— kafka-go 的 `NewReader` 对非法配置直接 `panic`，这里在构造期拦下；`newReader` 另有 panic 兜底转 error，绝不让进程崩掉。
-7. **`Ping(ctx)` 健康检查**：依次尝试**所有** broker（任一成功即通过），执行一次 `conn.Brokers()` 元数据请求（强制完整 TCP/TLS/SASL 握手与协议交互），可直接 `h.Add("kafka", driver.Ping)` 注册到核心健康检查。
-8. **消息头与 ID**：框架 header 只用 `x-ignite-id` 与 `x-ignite-topic`（无 `_watermill_message_uuid`）。`Publish` 自动生成 UUID v4 消息 ID 并写进 header；外部系统写入的无 ID 消息使用 `topic:partition:offset` 生成稳定确定性 ID 供日志追踪。
-9. **关闭**：`Driver.Close(ctx)` 幂等；注意 kafka-go 的 `Reader.Close()` 会阻塞等待 `leaveGroup` 完成，因此可能超出 ctx 预算（ctx 到期返回 `ctx.Err()`，后台继续完成）。
-
-### 联调真实 Kafka 时发现并修掉的 3 个 kafka-go v0.4.51 原生边界坑（记录在案）
-
-这些坑全部通过 Docker 真实 broker 集成测试暴露，单看文档注释发现不了：
-
-1. **`&kafka.Writer{...}` 字面量的 `AllowAutoTopicCreation` 默认是 `false`（注释/常识易误认成 true），且 `Transport.MetadataTTL` 零值默认是 `6s`**：Producer 发的 metadata 请求明确禁止 broker 自动建 topic，且“topic 不存在”的响应会被缓存 6 秒。导致若重试预算小于 6s，整段重试都在读 negative 缓存。→ 我们显式设置 `AllowAutoTopicCreation`（默认 `true`，`*bool` 区分显式 false）与 `MetadataTTL: 3s`。
-2. **`WriteMessages` 在批次重试循环之前先同步调用 `w.partitions()` 查元数据**：若 topic 正在异步自动创建，该前置查询直接返回 `UnknownTopicOrPartition` 并退出，**完全不进入 `Writer.MaxAttempts` 重试**。→ 我们在 `Driver.Publish` 中对 `UnknownTopicOrPartition` 增加有界退避等待（默认 `TopicReadyTimeout = 8s`、负数为不重试，可被 ctx 立即打断）。
-3. **订阅时物理 topic 尚不存在会让 kafka-go `Reader` 进入“空分区 generation”黑洞**：`partitionWatcher` 首次读分区失败会导致短时间连续 rebalance（实测 70ms 内 generation 1→6），一旦某代拿到空分区列表进入 ticker 循环，即使随后 topic 被创建出来也不再可靠恢复拉取（20s 超时实测仍 0 消费）。→ 我们在 `Consume` 创建任何 Reader **之前**先执行 `waitTopicReady`（有独立预算，见 §5.4），**topic 就绪后才发 `Ready` 信号并启动 Reader**。
-
----
-
-## 6. 测试与验证
-
-```bash
-# 常规全模块测试（不依赖外部 broker；kafka 单测已 hermetic：writer 与 topic 探测均被替换）
-bash hack/test.sh -race
-
-# 真实 Kafka broker 集成测试（自动通过 Docker 起 KRaft Kafka，测完自动清理容器）
-bash hack/kafka-it.sh -race
-
-# 或已有 Kafka 集群时手动指定：
-(cd contrib/kafka && IGNITE_KAFKA_BROKERS=127.0.0.1:9092 go test -race -run Integration ./...)
+```go
+type Receiver interface {
+    Receive(ctx context.Context) (<-chan *Message, <-chan error, error)
+    Close(ctx context.Context) error
+}
 ```
 
-单测覆盖（`contrib/messaging` 与 `contrib/kafka`，`-race` 全绿）：
-- 确认语义：未确认消息停止推进并以 `ErrUnacknowledged` 退出（内存）、Kafka 侧不再 fetch/commit；全部确认时按序提交。
-- 无人可处理时不确认；流取消时不确认；毒消息超限 + DLQ 成功/失败两条路径。
-- handler 超时：ctx 真被取消、绝不并发重入、`Close` 等 handler 真正结束；`runtime.Goexit` 视为失败。
-- 内存队列随最后一个消费者退出回收（Publish 不再阻塞）；topic 映射冲突报错；`WithoutDriverOwnership`；`Err()` 不被后续 `Close` 抹掉。
-- Kafka：致命错误立即返回、连续失败上限、瞬时错误不重建 Reader、`io.EOF` 才重建、topic 未就绪不发 `Ready`、topic 就绪预算有界、无 key 消息 `Key == nil`、配置自洽性校验。
+可选能力接口（不实现的引擎不影响使用）：
 
-真实 broker 集成覆盖（`hack/kafka-it.sh`，Apache Kafka 3.8.1 KRaft 单节点）：
-- `Ping` 连通性与 `Subscribe` 后立即 `Publish` 收消息（字段/Header/Key/逻辑 topic 映射校验）。
-- 同组两 handler 扇出重投（只重跑失败 handler 不连坐）+ 异组独立消费组隔离。
-- 毒消息重投超限 → 钩子写入 Kafka 真实死信 topic（带 `x-dlq-cause` header）→ 后续正常消息不被卡死。
-- 同一消费组跨进程重启：**已成功提交的位移不重投、在途未完成被取消的消息重新投递消费**（证明同步提交与 at-least-once 确认时机真实生效）。
+```go
+type PartitionedReceiver interface { Partitioned() bool } // 有分区/分片概念且总是填 Message.Partition 时实现并返回 true
+```
 
-## 7. 本版刻意不做（留待后续按需扩展）
+契约：
 
-- 逻辑 topic → 多个物理 topic 的一对多扇出映射（当前 `WithTopicMapping` 为一对一字符串映射；需要多 topic 订阅可用底层 `Driver` 扩展）。
-- consumer lag metrics 自动导出与内建 OTel tracing（后续在独立 `contrib/telemetry` 包通过 `Middleware` 与 `slog` 提供）。
-- 其他消息中间件驱动（Redis Streams / NATS / SLS）：接口已收敛为 3 方法的 `messaging.Driver`，有明确需求时各自以独立 module 实现即可。
-- 未确认消息的"原地重投"：驱动无法在不破坏后续消息的前提下安全地回退位移，因此选择**停止成员 + 应用关停 + 下次启动由后端重投**。
+1. **单次 `Receive` 与有界启动**：同一实例只允许调一次 `Receive`（Manager 保证）。`Receive` 只做有界启动动作（校验、创建本地 Reader、有界等待 topic 物理可见），不做无界重试，也不等待"加入消费组"（放泵 goroutine）。
+2. **启动失败立即报错（出口 1）**：启动期即可确定的失败（非法配置、topic 在预算内未就绪等）通过返回值 `err` 返回，此时 `msgCh == nil && errCh == nil`，且已释放本次获取的资源。启动被 `ctx` 取消或 `Close` 打断时返回**两个已关闭的空通道和 `nil` error**（核心据此走正常停止，不误报启动失败）。
+3. **通道归属**：启动成功后两个通道非 nil，`msgCh` **无缓冲**、`errCh` **缓冲 1**；两个通道**只能由泵 goroutine 在退出路径关闭**，顺序固定为**先关 `msgCh`、再关 `errCh`**。`Close` 只发停止信号绝不直接 close 通道；核心从不写也从不 close 它们。
+4. **运行期错误上报（出口 2）**：遇到不可恢复错误，先**非阻塞**写 `errCh`（最多一个值，后续丢弃并记日志），再关 `msgCh`、关 `errCh`。`ctx` 取消或 `Close` 引起的正常停止**不得**向 `errCh` 写错误；与停止无关的真实错误发生在停止中也照写（核心会收集）。可恢复错误在泵内退避重试并打 WARN，订阅不退出。
+5. **可取消发送**：向 `msgCh` 发送必须同时 `select ctx.Done()`，绝不无限阻塞。
+6. **确认随消息与失效边界**：每条消息发进 `msgCh` 前必须 `SetAcknowledger(...)`（无确认语义的引擎绑 `NopAcknowledger()`）。确认有效到 `Close` 第一步置 `closing` 为止，之后 `Ack`/`Nack` 是 no-op 返回 `nil`；`Close` 与 `Ack` 必须并发安全。`Ack(ctx)` 底层若失败应返回 error（核心让消息保持待确认）。
+7. **分区与原始顺序**：实现 `PartitionedReceiver` 的引擎填实际分区号到 `msg.Partition`，其余填 `NoPartition`；同一分区/分片内记录必须严格按引擎原始顺序（Kafka offset 递增）写入 `msgCh`。
+8. **`Close` 语义与顺序**：停止会话/拉取、冲刷位移、释放独占资源；按"停泵并等泵退出 → 停周期提交 → 冲刷位移 → 关闭会话"顺序；返回时泵已退出且两个通道已关闭，或在 `ctx` 预算到期时返回 `ctx.Err()`。幂等且并发安全（后到者等先到者完成返回 `nil`）；可在 `Receive` 前/中/后调用，从未 `Receive` 也要释放构造资源。**`Close` 不等待业务 handler**（核心保证排空后才调）。
+9. **物理 topic 就绪保障（Kafka 类引擎特有）**：若客户端库在物理 topic 尚不存在时会创建"空分区消费代际"并永久卡住（kafka-go 已知行为），必须在 `Receive` 启动段内于 `TopicReadyTimeout` 预算内探测确认 topic 至少有一个分区可见后再创建 Reader，超预算按启动失败立即报错。
+10. **不越界**：不决定 worker 数，不感知 `AckMode`、中间件、逻辑 topic、重试次数或 `DrainTimeout`。
 
-## 8. 修订记录
+### 7.3 驱动间语义一致性底线
 
-**v0.2（包改名 + 对抗性审查后的语义修复）**
-- 包/模块 `contrib/eventbus` → `contrib/messaging`（`package messaging`），import 路径与文档同步。
-- **确认契约补齐**：`ack=false` 且 ctx 存活时驱动必须停止推进并返回 `ErrUnacknowledged`（此前 Kafka 会继续提交后续消息把未确认那条连带提交掉，内存驱动直接丢弃返回值）。
-- **handler 超时不再遗弃 goroutine**：改为派生带 deadline 的 ctx 并等待 handler 真正返回（此前会泄漏、并发重入、`Close` 提前返回，且文档声称的"取消 handler ctx"并未实现）。
-- **没有任何 handler 可处理时不确认**（此前空快照/全部注销会静默确认 → Kafka 提交位移丢消息）。
-- **Kafka 致命错误立即返回**（此前所有拉取错误都当可恢复 → 认证失败变成无限重建循环、进程装健康）；新增连续失败上限；瞬时错误不再重建 Reader（避免 rebalance 风暴），仅 `io.EOF` 重建。
-- **topic 就绪等待有界**（`Consumer.TopicReadyTimeout`，此前不可达 broker 会让 `Subscribe` 永久挂起）；初始化失败不再发 `Ready`。
-- **Reader 构造 panic 防护 + 消费者配置自洽校验**（此前 `min_bytes > max_bytes` 之类会让进程崩溃）。
-- **无 key 消息不再全部落同一分区**（`Consistent` 改 false + 空 key 传 `nil`）。
-- 内存驱动队列按引用计数回收（此前孤儿队列让 `Publish` 永久阻塞）；`Close` 不再每次泄漏等待 goroutine。
-- 新增 `WithoutDriverOwnership()`（此前 `Bus.Close` 无条件关闭用户传入的 Driver）。
-- 逻辑 topic 映射冲突显式报错（`ErrTopicMappingConflict`）；`Subscription.Err()` 不再被后续 `Close` 抹掉；`WithRedeliveryBackoff` 不再静默保留旧默认；`publishDLQ` 检查 Bus 已关闭；`runtime.Goexit` 不再被当成成功。
-- kafka 单测改为 hermetic（此前会真的去拨 `127.0.0.1:9092`）。
+| 语义 | 一致行为 |
+|---|---|
+| 无消费者时 `Publish` | 正常写入并返回 `nil`（Kafka 落盘、memory 写入 topic 日志；**内存绝不报"无消费者"错**） |
+| 组内多条消息部分失败（默认 `ErrorHandler`） | 未确认消息不推进连续提交位点；该会话结束后未确认消息可被后续同组消费重投（至少一次） |
+| 会话停机排空 | 已开始在途 handler 继续执行并可 Ack；未开始排队消息不处理也不确认，留给后端重投 |
+| `AckManual` 未确认 / `Nack` | 核心统一判定失败进 `ErrorHandler`，行为与引擎无关（无确认语义的引擎靠 `NopAcknowledger` 也满足状态机判定） |
+| 空 Group | 引擎自身配置能力：Kafka 构造期报 `ErrGroupRequired`，memory 作为普通组名支持；跨引擎应用应统一显式写非空 Group |
 
-**已知取舍（待后续 API 收敛版本处理）**
-- 同 group 进程内扇出 vs 跨进程竞争（§4.1）。
-- 默认 `MaxRedeliveries=5` 且未配 DLQ → 超限静默确认跳过（默认丢毒消息）；是否改为必须显式选择策略待定。
-- 订阅即起 goroutine（与 `Unit` 生命周期解耦）、`Subscribe(ctx)` 把 ctx 当生命周期句柄、handler ctx 派生自 `context.Background()`（带不到 trace/request id）。
+---
+
+## 8. Kafka 驱动（`contrib/kafka`）详解
+
+### 8.1 显式 `Client`（无全局连接池）
+
+```go
+kc, err := kafka.NewClient(kafka.Config{
+    Brokers:  []string{"127.0.0.1:9092"},
+    ClientID: "order-svc",
+    // SASL / TLS / DialTimeout 见 Config
+}, kafka.WithLogger(logger))
+```
+
+- `Config`、`ProducerConfig`、`ConsumerConfig` 全部带 `yaml`/`json` tag（`snake_case`），可直接用 `contrib/config.Load` 加载（严格未知字段报错同样生效）。
+- `NewClient` 同步校验：Brokers 非空非空白、`DialTimeout >= 0`（默认 10s）、SASL mechanism 支持（`PLAIN` 默认 / `SCRAM-SHA-256` / `SCRAM-SHA-512`，用户名必填）与 SCRAM 算法、TLS CA 文件存在且 PEM 有效。**不连接 broker**（惰性连接），也不读环境变量。需要确认集群连通显式调 `kc.Ping(ctx)`（依次尝试所有 broker，任一元数据握手成功即通过）。
+- 同一个 `kc` 可派生任意多个 `Sender`：每个 `Sender` 有自己的 `Writer`，共享 `kc.transport`（`MetadataTTL` 已显式设为 `3s`）；派生多个 `Receiver`：各自独立的 Reader 会话。
+- 日志：驱动内部统一走 `kc.logger`（默认 `io.Discard`，从不读 `slog.Default`）；kafka-go 自身的 `Logger`/`ErrorLogger` 也桥接到它上面（Debug / Warn 级别）。
+
+### 8.2 `ProducerConfig` 字段与默认值
+
+| 字段（yaml/json tag） | 默认值 | 说明 |
+|---|---|---|
+| `topic` | 必填（`ErrTopicRequired`） | 物理 topic 名 |
+| `required_acks` | `-1`（全部 ISR） | 只允许 `-1` 或 `1`（leader）；`0` 视为未设置取默认 `-1`，防止误配 acks=0 丢消息 |
+| `batch_size` | `100` | 单批最大条数，`<0` 报错 |
+| `batch_bytes` | `0`（客户端默认 1MB） | 单批最大字节数，`<0` 报错 |
+| `batch_timeout` | `10ms` | 攒批最长等待（`<0` 报错；低延迟调小） |
+| `compression` | `none` | `none` / `gzip` / `snappy` / `lz4` / `zstd`（大小写不敏感） |
+| `max_attempts` | `5` | 单批投递尝试次数含首次 |
+| `write_backoff_min` / `write_backoff_max` | `100ms` / `1s` | 写重试退避范围（max 小于 min 时自动取 `max(1s, min)`） |
+| `write_timeout` | `10s` | 单次写入超时 |
+| `topic_ready_timeout` | `8s` | 遇 `UnknownTopicOrPartition` 的有界退避重试预算；负数表示不重试立即报错 |
+| `allow_auto_topic_creation` | `false`（指针区分显式 true） | 默认关闭隐式建 topic；需 broker 端同时开启 `auto.create.topics.enable` |
+
+发送端固定行为：
+- Balancer 用 `Murmur2Balancer`（与 Java 客户端一致，同 Key 同分区）；`Key == ""` 时传 `nil` Key（由 balancer 打散到不同分区），非空 Key 哈希路由。
+- 不修改 `Message.Headers` 内容、不注入任何额外 header；Headers 按 key 排序后写出保证顺序确定；`Payload` 与 `Key` 写出前复制。
+- 部分失败 `kafka.WriteErrors` 映射为 `messaging.SendError`（同时把原始错误留在 `%w` 链中，两种 `errors.As` 都能取到）。
+- `Send` 始终同步（无 fire-and-forget `Async` 选项，确保"返回 nil = broker 已按 acks 确认"，DLQ 因此安全）。
+
+### 8.3 `ConsumerConfig` 字段与默认值
+
+| 字段（yaml/json tag） | 默认值 | 说明 |
+|---|---|---|
+| `topic` / `group` | 均必填 | 物理 topic 与非空消费组（空 group 报 `ErrGroupRequired`） |
+| `start_offset` | `earliest` | `earliest`（无提交位点从头读）或 `latest` |
+| `session_timeout` / `heartbeat_interval` / `rebalance_timeout` | `15s` / `3s` / `30s` | 构造期强校验 `heartbeat < session` 且 `rebalance >= session`（防 `NewReader` panic） |
+| `min_bytes` / `max_bytes` / `max_wait` | `1` / `10MB` / `200ms` | 拉取字节窗口与长轮询等待（`min <= max` 强校验；`max_wait` 不宜过大以免影响停止响应） |
+| `commit_interval` | `0` | `0` = 连续已确认前缀一推进即提交（合并并发唤醒）；`>0` = 按周期攒批提交。底层 `CommitMessages` **始终同步** |
+| `commit_timeout` | `5s` | 单次提交 RPC 超时及关闭时 `Flush` 预算上限 |
+| `topic_ready_timeout` | `30s` | 消费启动前等物理 topic 可见的预算；负数 = 只探测一次不等待；耗尽即返回启动错误 |
+| `allow_auto_topic_creation` | `false` | 若显式为 `true`，topic 等待超过 2s 仍未出现时主动发一次 `CreateTopics`（`NumPartitions=-1` / `ReplicationFactor=-1` 取 broker 默认）；默认 `false` 只探测不创建 |
+| `reconnect_min_backoff` / `reconnect_max_backoff` | `100ms` / `5s` | 可恢复拉取失败的退避上下限 |
+
+### 8.4 位点追踪（`Tracker`）与同步提交循环（`Committer`）
+
+核心有 N 个并发 worker，完成顺序可能与拉取顺序不同。`contrib/kafka` 内部实现连续前缀簿记：
+
+- 泵每 `FetchMessage` 到一条记录，先把 `(partition, offset)` 追加进该分区的 FIFO 队列，再给消息绑定 `recordAck` 并写入 `msgCh`。
+- 消息 `Ack` 时只做**非阻塞内存操作**：把该 entry 标 `done`，从分区队首弹出连续已完成的 entry，把该分区 `pending` 的 `Next`（最后一条连续完成消息的 `offset + 1`）推进，然后唤醒 committer。**如果 `Ack` 在 `closing` 之后才到，直接 no-op 返回 `nil`。**
+- `offsetCommitter` 在独立 goroutine 里**串行**执行 `reader.CommitMessages`：
+  - 串行保证同一分区提交位点单调不减（并发提交可能让旧位点覆盖新位点）；
+  - `ReaderConfig.CommitInterval` 强制为 `0`，因此每次 `CommitMessages` 都**同步等 broker 应答**，没有"以为已提交其实还在内存队列"的模糊窗口；
+  - 提交失败：这批 offset 不丢弃，合并保留在 committer 的 pending 集合里，随下次唤醒/周期或 200ms 退避自动重试（同时打 WARN）。即使提交全部卡住，位点也只会停在未提交位置（重启重投），绝不会跳过未确认消息；
+  - `Close` 时：先停泵并等泵退出 → 停周期 committer（中断在途提交）→ 用独立超时预算 `Flush`（把剩余连续前缀带 100ms 退避重试提交出去，直到成功或预算耗尽，预算耗尽返回错误让 `Run` 报告）→ **最后才** `reader.Close()` 退组。
+
+### 8.5 拉取错误分类
+
+| 类别 | 例子 | 行为 |
+|---|---|---|
+| 启动期立即失败（`Receive` 返回 error） | topic 在 `TopicReadyTimeout` 内不可见且无分区、配置导致 `NewReader` 报错/panic | 立即返回错误，不返回半可用通道、不泄漏资源；核心按 fail-fast 或隔离处理 |
+| 可恢复运行期错误（泵内重试） | broker 暂时不可达、连接重置、rebalance 中、coordinator 未就绪、`UnknownTopicOrPartition`（topic 尚未创建/正在创建） | 打 WARN，指数退避（100ms→5s 封顶，响应停止信号）后继续拉取，**订阅不退出**；非 EOF 错误**绝不重建 Reader**（避免 leaveGroup/joinGroup rebalance 风暴） |
+| 不可恢复运行期错误（写 `errCh`） | 认证/授权失败（`SASLAuthenticationFailed`、`TopicAuthorizationFailed`、`GroupAuthorizationFailed` 等）、协议/配置致命错误（`UnsupportedVersion`、`InvalidTopic`、`InvalidSessionTimeout` 等）、Reader 被外部意外关闭（`io.EOF` / `io.ErrClosedPipe` 且非停止） | 写一次 `errCh` 后停止泵并关通道 → 核心订阅失败退出（认证错误不会假健康无限空转） |
+
+### 8.6 kafka-go v0.4.51 实测踩坑备忘（改动驱动前必读）
+
+1. **裸 `&kafka.Writer{}` 的两个默认值陷阱**：`AllowAutoTopicCreation` 字面量零值是 `false`；`Transport.MetadataTTL` 零值默认缓存 negative metadata **6 秒**。驱动已显式设置 `MetadataTTL: 3s` 并按 `ProducerConfig` 显式传 `AllowAutoTopicCreation`。
+2. **`WriteMessages` 的前置元数据查询不走 `MaxAttempts`**：遇 `UnknownTopicOrPartition` 会直接返回失败。因此驱动在 `Send` 外层对 UnknownTopic 加了 `TopicReadyTimeout` 有界退避重试。
+3. **物理 topic 不存在就创建 Reader 会永久卡死**：`kafka.Reader` 会拿到 0 个分区的空 generation 然后不再拉取。驱动在 `Receive` 创建 Reader 前先 `ensureTopic` 等到至少一个分区可见。
+4. **`conn.ReadPartitions` 会偷偷建 topic！** kafka-go v0.4.51 的 `Conn.ReadPartitions` 在 Metadata 协议 v6 中硬编码 `AllowAutoTopicCreation: true`。因此驱动探测分区**禁用 `conn.ReadPartitions`**，改用 `segkafka.Client.Metadata`（协议字段默认 `false`）并显式传共享 `c.transport`（保证 SASL/TLS 生效），确保"只探测、绝不隐式建 topic"。
+
+---
+
+## 9. 内存驱动（`contrib/messaging/memory`）详解
+
+内存驱动不是"玩具 channel"：它刻意做成**与 Kafka 消费组/位点确认模型同构**的进程内引擎，确保你的单测能真实测出"没 Ack 会不会重投、并发会不会跳位点"。
+
+```go
+b := memory.NewBroker(memory.WithCapacity(1024)) // 默认容量 1024
+sender := b.NewSender("orders")                  // 绑定物理 topic
+recv := b.NewReceiver("orders", memory.ConsumerConfig{
+    Group:           "billing",                  // 消费组名（空串也可作为普通组名）
+    StartFromLatest: false,                      // false（默认）从头读保留日志；true 只读建组之后的新消息
+})
+defer b.Close(context.Background())
+```
+
+### 9.1 语义规则
+
+- **日志与组游标**：每个物理 topic 是一条追加日志；组首次在 `Receive` 注册时创建，初始位点按 `StartFromLatest` 选 `base`（当前最早保留位置）或 `tail`（当前尾部），此后组的提交进度一直保留到 `Broker.Close`——**即使某个组最后一个消费者退出，未消费积压和组进度也不会销毁**。
+- **无消费者发送**：`Send` 直接写入 topic 日志并返回 `nil`（绝不报"无消费者"）。后续建的新组若 `StartFromLatest=false` 能读到这些历史消息（容量上限内）。
+- **连续前缀提交与确认失效**：组级 `committed` 只越过连续已 Ack 的位点；乱序完成的靠后位点先记在 `acked` 集合里，前面补齐后一次性推进。会话 `Close` 的第一步就置 `sess.closed`（此后该会话 `Ack` 变 no-op），与核心"先排空后 Close"配合，保证排空窗口内的 Ack 一定生效。
+- **未确认重投**：会话关闭/取消时，该会话尚未 Ack 的 `inflight` 全部释放回组可投递池——同组其他存活会话立即可以接手，或下次同组新会话启动时重投。
+- **组内竞争**：同一 `(topic, group)` 的多个活跃会话各自分到不同在途位点（一条消息同一时刻只给一个会话）；不同 group 各自收到全量消息且互不影响（每次投递深拷贝 `Payload`/`Headers`，改 handler 收到的字节不会污染日志模板或其他组）。
+- **容量背压**：日志只回收所有现存 Group 的 `committed` 都已越过（且 `min committed` 之后）的前缀。若日志因慢消费组积压达到 `WithCapacity` 上限，`Send` 阻塞等待，直到腾出空间、`ctx` 取消或 Broker 关闭（返回对应错误）。这与 Kafka 队列背压一致，但注意**组必须消费并 Ack 才能腾出容量**。
+- **无分区能力**：`Partition` 恒为 `messaging.NoPartition`，不实现 `PartitionedReceiver`。配 `OrderByPartition` 在 `Subscribe` 直接报 `ErrPartitionOrderingUnsupported`；`OrderAuto` 下无 Key 消息轮询到 `N` 个 worker（满 N 并发）。
+- **顺序边界**：同一 Receiver 内同 Key 由核心顺序模式保证串行；同组多个竞争 Receiver 之间不承诺同 Key 全局顺序（与 Kafka 跨分区/重平衡边界一致）。
+- `WaitSubscribed(ctx, physicalTopic, n)`：阻塞直到指定物理 topic 上至少注册了 `n` 个**不同消费组**（同组多会话只算 1 个组），测试中发消息前同步用（尤其配合 `StartFromLatest=true` 时防止漏掉发送窗口）。
+- `Broker.Close(ctx)`：关闭后 `Send`/`Receive` 返回包装 `messaging.ErrClosed` 的错误，并取消所有活跃泵在预算内退出。
+
+---
+
+## 10. 完整示例（内存版可直接单测，换 Kafka 只改构造三行）
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/ignite/contrib/messaging/memory"
+)
+
+type OrderCreated struct {
+	ID string `json:"id"`
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(context.Background(), logger); err != nil {
+		logger.Error("exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, logger *slog.Logger) error {
+	// —— 组装期：后端只在这一段可见 ——
+	broker := memory.NewBroker()
+	defer broker.Close(context.Background())
+
+	// 换 Kafka 时替换为：
+	// kc, err := kafka.NewClient(kafka.Config{Brokers: cfg.Brokers}, kafka.WithLogger(logger))
+	// sender, _ := kc.NewSender(kafka.ProducerConfig{Topic: "orders-v1"})
+	// recv, _ := kc.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
+	// 并改用 ignite.WithClosers(kc, pm) 替代 defer broker.Close
+
+	topic := messaging.NewTopic("orders")
+	sender := broker.NewSender(topic.Physical())
+	recv := broker.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "billing"})
+	defer sender.Close(context.Background()) // 内存 Sender Close 为 no-op；Kafka 下由 pm 管理
+
+	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		topic: sender,
+	}, messaging.WithPublisherLogger(logger))
+	if err != nil {
+		return err
+	}
+
+	p, _ := pm.Publisher("orders")
+	sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		topic: recv,
+	},
+		messaging.WithSubscriberLogger(logger),
+		// 瞬时错误重试 3 次仍失败则走默认 ErrorHandler（不 Ack 停订阅，消息未确认重启重投）；
+		// 若希望失败进死信后继续，改挂 messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "..."))。
+		messaging.WithSubscribeMiddleware(messaging.Retry(3, 100*time.Millisecond)),
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = messaging.SubscribeTyped(sm, "orders", func(c context.Context, tm *messaging.TypedMessage[OrderCreated]) error {
+		logger.Info("got order", "id", tm.Payload.ID, "key", tm.Key)
+		return nil
+	}, messaging.WithConcurrency(4))
+	if err != nil {
+		return err
+	}
+
+	// 示例生产者 Unit：Run 启动后把消息发出去，然后阻塞直到框架停止
+	producerUnit := ignite.UnitFunc(func(uCtx context.Context) error {
+		for i := range 10 {
+			if err := p.MarshalAndPublish(uCtx, OrderCreated{ID: string(rune('a' + i))},
+				messaging.WithKey(string(rune('a'+i)))); err != nil {
+				return err
+			}
+		}
+		<-uCtx.Done()
+		return nil
+	})
+
+	// 外部 2 秒后优雅停机（真实服务中通常是 OS 信号触发，这里用定时器演示取消父 ctx）
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-time.After(2 * time.Second):
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+
+	if err := ignite.Run(runCtx, []ignite.Unit{sm, producerUnit},
+		ignite.WithLogger(logger),
+		ignite.WithShutdownTimeout(10*time.Second),
+		ignite.WithClosers(pm),
+	); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+```
+
+---
+
+## 11. 错误哨兵速查（`errors.Is`）
+
+`contrib/messaging` 导出的错误全部可用 `errors.Is` 判断，不用靠字符串匹配：
+
+| 哨兵 | 触发场景 |
+|---|---|
+| `ErrClosed` | 引擎/Broker/Client/Sender/Receiver 已关闭后的底层操作 |
+| `ErrInvalidTopic` | `Topic` 的 `logical` 或 `physical` 为空 |
+| `ErrDuplicateTopic` | 同一 Manager 的 map 中出现两个相同 `logical`（即使 `physical` 不同） |
+| `ErrDuplicateHandle` | 同一个 `Sender` / `Receiver` 实例被绑定到多个 `Topic`（防止重复关闭/会话冲突） |
+| `ErrUnknownTopic` | 按未注册的 `logical` 查/订阅；Topic 级选项或 DLQ 引用了未注册逻辑 topic |
+| `ErrDuplicateSubscription` | 同一逻辑 topic 重复 `Subscribe` |
+| `ErrNilSender` / `ErrNilReceiver` / `ErrNilMessage` / `ErrNilHandler` | 参数传入 nil（含 typed-nil 接口指针） |
+| `ErrPublisherClosed` | `PublisherManager` 关闭后继续 `Publish` / `Message` |
+| `ErrSubscriberRunning` | `Run` 运行期间调用 `Subscribe` |
+| `ErrSubscriberClosed` | `SubscriberManager` 已关闭后调用 `Subscribe` / `Run` |
+| `ErrAlreadyStarted` | 重复调用 `Run` |
+| `ErrNoSubscriptions` | 没有任何订阅时调用 `Run` |
+| `ErrIsolationHandlerRequired` | `WithErrorIsolation(nil)`（拒绝静默隔离） |
+| `ErrNacked` / `ErrNotAcknowledged` | handler 调用 `Nack` / `AckManual` 下未确认（进入 `ErrorHandler`） |
+| `ErrSubscriptionStopped` | 非停止状态下 Receiver 消息流意外关闭且无其他错误 |
+| `ErrDrainTimeout` | 在途 handler 超过 `DrainTimeout` 未完成，已被取消 ctx |
+| `ErrInvalidReceiverStream` | Receiver 返回 `err == nil` 但给出 nil 消息/错误通道（违反 SPI） |
+| `ErrPartitionOrderingUnsupported` | `OrderByPartition` 配到无分区能力引擎，或分区引擎产出负分区消息 |
+| `ErrInvalidOrderingMode` / `ErrInvalidConcurrency` / `ErrInvalidDrainTimeout` / `ErrInvalidBuffer` / `ErrInvalidOverflow` / `ErrOverflowDropRequiresBuffer` / `ErrInvalidAckMode` | 订阅选项参数非法（`Subscribe` 装配期返回） |
+
+`contrib/kafka` 配置/装配哨兵：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
+
+---
+
+## 12. 明确不做的事（设计红线）
+
+- 不做 `Bus` / `Router` 胖对象、不做 `topic -> Broker` 字符串路由表（逻辑/物理配对由 `Topic` 与 Manager 显式表达）。
+- 不做"同 `(topic, Group)` 跨多次 `Subscribe` 在进程内合并 fanout"（消灭进程内广播与跨进程竞争分裂的假象）。
+- 不做 `Members` 多 Reader 模拟 worker 池（并发由核心 `WithConcurrency` 控制）。
+- 不做核心内建无限/有限 `MaxRedeliveries` 重投循环与 `OnExhausted` 回调（瞬时重试用 `Retry` 中间件，最终兜底用 `ErrorHandler` + DLQ）。
+- 不支持运行中 `Subscribe` / 动态退订句柄；失败的订阅不自动重启（重连用引擎泵内部恢复）。
+- 不做发布队列 `PublishQueue`；不提供 `Async` 假确认发送端；默认不注入 UUID/时间戳 header、默认不自动建 topic。
+- 不用包级全局 `Transport` 连接池、不用 `slog.Default()` 隐式日志、不 import 私有 `messaging-go` 模块。

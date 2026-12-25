@@ -3,10 +3,7 @@ package kafka
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"log/slog"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,559 +13,629 @@ import (
 	segkafka "github.com/segmentio/kafka-go"
 )
 
-// 编译期接口满足断言
-var (
-	_ writerAPI = (*segkafka.Writer)(nil)
-	_ readerAPI = (*segkafka.Reader)(nil)
-)
-
-func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
-func baseConfig() Config {
-	return Config{Brokers: []string{"127.0.0.1:9092"}}
+type closerLike interface {
+	Close(ctx context.Context) error
 }
 
-// newTestDriver 构造一个**不连真实 broker** 的驱动：writer 与 topic 就绪探测都被替换，
-// 因此这些单测在任何机器上都是 hermetic 的（此前单测会真的去拨 127.0.0.1:9092）。
-func newTestDriver(t *testing.T, cfg Config) *Driver {
-	t.Helper()
-	d, err := New(cfg, WithLogger(discardLogger()))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	d.writer = &fakeWriter{}
-	d.waitTopic = func(ctx context.Context, topic string) error { return nil }
-	t.Cleanup(func() { _ = d.Close(context.Background()) })
-	return d
-}
+var _ closerLike = (*Client)(nil)
 
-func TestConfigValidationAndDefaults(t *testing.T) {
-	if _, err := New(Config{}); err == nil {
-		t.Fatal("空 Brokers 应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, Producer: ProducerConfig{RequiredAcks: 3}}); err == nil {
-		t.Fatal("非法 RequiredAcks 应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, Producer: ProducerConfig{Compression: "brotli"}}); err == nil {
-		t.Fatal("非法压缩算法应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, Consumer: ConsumerConfig{StartOffset: "middle"}}); err == nil {
-		t.Fatal("非法 StartOffset 应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, SASL: &SASLConfig{Mechanism: "SCRAM-SHA-256"}}); err == nil {
-		t.Fatal("缺 username 的 SASL 应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, SASL: &SASLConfig{Mechanism: "PLAIN", Username: "u", Password: "p"}}); err != nil {
-		t.Fatalf("合法 PLAIN 配置不应报错: %v", err)
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, TLS: &TLSConfig{Enabled: true, CAFile: "non-existent-ca.pem"}}); err == nil {
-		t.Fatal("不存在的 CA 文件应在 New 时同步报错")
-	}
-
-	// 消费者参数自洽性：kafka-go 的 NewReader 对这些非法组合直接 panic，必须在构造期拦下
-	if _, err := New(Config{Brokers: []string{"ok"}, Consumer: ConsumerConfig{MinBytes: 20 << 20, MaxBytes: 10 << 20}}); err == nil {
-		t.Fatal("min_bytes > max_bytes 应在 New 时报错（否则 kafka-go NewReader 会 panic 崩进程）")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, Consumer: ConsumerConfig{
-		SessionTimeout: 5 * time.Second, HeartbeatInterval: 5 * time.Second,
-	}}); err == nil {
-		t.Fatal("heartbeat_interval >= session_timeout 应报错")
-	}
-	if _, err := New(Config{Brokers: []string{"ok"}, Consumer: ConsumerConfig{
-		SessionTimeout: 20 * time.Second, RebalanceTimeout: 10 * time.Second,
-	}}); err == nil {
-		t.Fatal("rebalance_timeout < session_timeout 应报错")
-	}
-
-	orig := baseConfig()
-	orig.Producer.Compression = "gzip"
-	d, err := New(orig, WithLogger(discardLogger()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close(context.Background())
-	if orig.Producer.RequiredAcks != 0 || orig.Consumer.StartOffset != "" {
-		t.Fatal("normalized 不应修改调用方传入的原 struct")
-	}
-	if d.cfg.Producer.RequiredAcks != -1 || d.cfg.Consumer.StartOffset != "earliest" || d.cfg.Consumer.CommitTimeout <= 0 {
-		t.Fatalf("默认值补齐不符合预期: %+v", d.cfg)
-	}
-	if d.cfg.Consumer.TopicReadyTimeout != 30*time.Second || d.cfg.Consumer.MaxConsecutiveFailures != 10 {
-		t.Fatalf("消费侧新默认值不符合预期: %+v", d.cfg.Consumer)
-	}
-	if d.cfg.Consumer.AllowAutoTopicCreation == nil || !*d.cfg.Consumer.AllowAutoTopicCreation {
-		t.Fatal("消费侧 AllowAutoTopicCreation 默认应跟随 producer（true）")
-	}
-
-	f, _ := os.CreateTemp(t.TempDir(), "bad-ca-*.pem")
-	_, _ = f.WriteString("not a pem")
-	_ = f.Close()
-	if _, err := New(Config{Brokers: []string{"ok"}, TLS: &TLSConfig{Enabled: true, CAFile: f.Name()}}); err == nil {
-		t.Fatal("无效 PEM CA 文件应报错")
-	}
-}
-
-type fakeWriter struct {
-	mu      sync.Mutex
-	batches [][]segkafka.Message
-	err     error
-	closed  atomic.Int32
-}
-
-func (w *fakeWriter) WriteMessages(ctx context.Context, msgs ...segkafka.Message) error {
-	if w.err != nil {
-		return w.err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	cp := append([]segkafka.Message(nil), msgs...)
-	w.batches = append(w.batches, cp)
-	return nil
-}
-
-func (w *fakeWriter) Close() error {
-	w.closed.Add(1)
-	return nil
-}
-
-// fakeReader：errs 优先于 items 依次返回；items 取空后阻塞直到 ctx 取消。
+// fakeReader 实现 readerAPI，记录每次 CommitMessages 与 Close 的先后顺序。
 type fakeReader struct {
-	mu     sync.Mutex
-	items  []segkafka.Message
-	errs   []error
-	events []string
+	mu sync.Mutex
 
-	committed []int64
+	fetchFn func(ctx context.Context, call int) (segkafka.Message, error)
+	calls   int
+
+	commits   [][]segkafka.Message
 	commitErr error
-	closed    atomic.Int32
+	events    []string // "commit" / "close"
+	closed    int
 }
 
 func (r *fakeReader) FetchMessage(ctx context.Context) (segkafka.Message, error) {
 	r.mu.Lock()
-	if len(r.errs) > 0 {
-		err := r.errs[0]
-		r.errs = r.errs[1:]
-		r.mu.Unlock()
-		return segkafka.Message{}, err
-	}
-	if len(r.items) > 0 {
-		m := r.items[0]
-		r.items = r.items[1:]
-		r.events = append(r.events, fmt.Sprintf("fetch:%d", m.Offset))
-		r.mu.Unlock()
-		return m, nil
-	}
+	r.calls++
+	n := r.calls
+	fn := r.fetchFn
 	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, n)
+	}
 	<-ctx.Done()
 	return segkafka.Message{}, ctx.Err()
 }
 
 func (r *fakeReader) CommitMessages(ctx context.Context, msgs ...segkafka.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.commitErr != nil {
 		return r.commitErr
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, m := range msgs {
-		r.committed = append(r.committed, m.Offset)
-		r.events = append(r.events, fmt.Sprintf("commit:%d", m.Offset))
-	}
+	cp := append([]segkafka.Message(nil), msgs...)
+	r.commits = append(r.commits, cp)
+	r.events = append(r.events, "commit")
 	return nil
 }
 
 func (r *fakeReader) Close() error {
-	r.closed.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed++
+	r.events = append(r.events, "close")
 	return nil
 }
 
-func (r *fakeReader) snapshot() (events []string, committed []int64) {
+func (r *fakeReader) closeCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.events...), append([]int64(nil), r.committed...)
+	return r.closed
 }
 
-func TestPublish_ConvertsFieldsAndCopiesPayload(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
-	fw := d.writer.(*fakeWriter)
+func (r *fakeReader) snapshotCommits() [][]segkafka.Message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]segkafka.Message, len(r.commits))
+	copy(out, r.commits)
+	return out
+}
 
-	payload := []byte("hello")
-	ts := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	err := d.Publish(context.Background(), "phys_topic", messaging.RawEvent{
-		ID: "id-123", Key: "k1", Payload: payload, Timestamp: ts,
-		Headers: map[string]string{"h1": "v1"},
-	})
+func (r *fakeReader) snapshotEvents() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.events))
+	copy(out, r.events)
+	return out
+}
+
+type fakeWriter struct {
+	mu sync.Mutex
+
+	writeFn  func(call int, msgs []segkafka.Message) error
+	calls    int
+	batches  [][]segkafka.Message // 不拷贝存储，用于检验 Sender 是否已复制用户字节
+	closes   int
+	closeErr error
+}
+
+func (w *fakeWriter) WriteMessages(_ context.Context, msgs ...segkafka.Message) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	cp := append([]segkafka.Message(nil), msgs...)
+	w.batches = append(w.batches, cp)
+	if w.writeFn != nil {
+		return w.writeFn(w.calls, cp)
+	}
+	return nil
+}
+
+func (w *fakeWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closes++
+	return w.closeErr
+}
+
+func (w *fakeWriter) counts() (int, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.calls, w.closes
+}
+
+func newTestClient(t *testing.T) *Client {
+	t.Helper()
+	c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload[0] = 'X'
+	// 默认所有 topic 就绪探测成功，避免任何真实网络
+	c.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
+		return []segkafka.Partition{{Topic: "t", ID: 0}}, nil
+	}
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	return c
+}
 
-	if len(fw.batches) != 1 || len(fw.batches[0]) != 1 {
-		t.Fatalf("fake writer 收到批次异常: %+v", fw.batches)
+func TestConfigValidation(t *testing.T) {
+	if _, err := NewClient(Config{}); !errors.Is(err, ErrNoBrokers) {
+		t.Fatalf("empty brokers want ErrNoBrokers, got %v", err)
 	}
-	m := fw.batches[0][0]
-	if m.Topic != "phys_topic" || string(m.Key) != "k1" || string(m.Value) != "hello" || !m.Time.Equal(ts) {
-		t.Fatalf("消息字段转换错误: %+v", m)
+	if _, err := NewClient(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Username: "u", Mechanism: "BOGUS"}}); err == nil {
+		t.Fatal("unsupported SASL mechanism must fail at NewClient")
 	}
-	foundID := false
-	for _, h := range m.Headers {
-		if h.Key == messaging.HeaderID && string(h.Value) == "id-123" {
-			foundID = true
+	if _, err := NewClient(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Mechanism: "PLAIN"}}); err == nil {
+		t.Fatal("missing SASL username must fail")
+	}
+	if _, err := NewClient(Config{Brokers: []string{"b"}, TLS: &TLSConfig{Enabled: true, CAFile: "/nonexistent/ca.pem"}}); err == nil {
+		t.Fatal("missing CA file must fail at construction, not runtime")
+	}
+
+	c := newTestClient(t)
+	if _, err := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: ""}); !errors.Is(err, ErrGroupRequired) {
+		t.Fatalf("empty group must fail at NewReceiver with ErrGroupRequired, got %v", err)
+	}
+	if _, err := c.NewReceiver(ConsumerConfig{Group: "g"}); !errors.Is(err, ErrTopicRequired) {
+		t.Fatalf("empty topic must fail with ErrTopicRequired, got %v", err)
+	}
+	badConsumers := []ConsumerConfig{
+		{Topic: "t", Group: "g", HeartbeatInterval: 20 * time.Second, SessionTimeout: 15 * time.Second},
+		{Topic: "t", Group: "g", RebalanceTimeout: 5 * time.Second, SessionTimeout: 15 * time.Second},
+		{Topic: "t", Group: "g", MinBytes: 100, MaxBytes: 50},
+		{Topic: "t", Group: "g", StartOffset: "middle"},
+		{Topic: "t", Group: "g", CommitInterval: -time.Second},
+	}
+	for i, cfg := range badConsumers {
+		if _, err := c.NewReceiver(cfg); err == nil {
+			t.Fatalf("bad consumer config #%d must be rejected at construction (avoid kafka-go panic)", i)
 		}
 	}
-	if !foundID {
-		t.Fatal("缺少 x-ignite-id header")
+	if _, err := c.NewSender(ProducerConfig{}); !errors.Is(err, ErrTopicRequired) {
+		t.Fatalf("sender empty topic want ErrTopicRequired, got %v", err)
+	}
+	if _, err := c.NewSender(ProducerConfig{Topic: "t", RequiredAcks: 7}); err == nil {
+		t.Fatal("invalid RequiredAcks must be rejected")
 	}
 
-	// 无 key 必须传 nil（而不是空切片）：空非 nil key 会被哈希到固定分区，造成热分区
-	fw.batches = nil
-	if err := d.Publish(context.Background(), "phys_topic", messaging.RawEvent{Payload: []byte("x")}); err != nil {
+	// 默认不开启隐式自动建 topic
+	var gotPCfg ProducerConfig
+	c.openWriter = func(cfg ProducerConfig, _ *segkafka.Transport) writerAPI {
+		gotPCfg = cfg
+		return &fakeWriter{}
+	}
+	if _, err := c.NewSender(ProducerConfig{Topic: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if fw.batches[0][0].Key != nil {
-		t.Fatalf("无 key 消息的 Key 应为 nil，实际 %q", fw.batches[0][0].Key)
-	}
-
-	fw.batches = nil
-	if err := d.Publish(context.Background(), "phys_topic"); err != nil || len(fw.batches) != 0 {
-		t.Fatal("空事件发布应为 no-op")
-	}
-	_ = d.Close(context.Background())
-	if err := d.Publish(context.Background(), "phys_topic", messaging.RawEvent{Payload: []byte("x")}); !errors.Is(err, messaging.ErrClosed) {
-		t.Fatalf("关闭后 Publish 应返回 ErrClosed，实际 %v", err)
+	if gotPCfg.AllowAutoTopicCreation == nil || *gotPCfg.AllowAutoTopicCreation {
+		t.Fatal("AllowAutoTopicCreation must default to false (no implicit broker side effect)")
 	}
 }
 
-func TestConsume_StrictSerialAndStopsOnUnackedMessage(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
+func TestSenderBehaviorAndErrors(t *testing.T) {
+	c := newTestClient(t)
 
-	fr := &fakeReader{
-		items: []segkafka.Message{
-			{Topic: "pt", Partition: 0, Offset: 10, Key: []byte("a"), Value: []byte("v0")},
-			{Topic: "pt", Partition: 0, Offset: 11, Key: []byte("b"), Value: []byte("v1")},
-			{Topic: "pt", Partition: 0, Offset: 12, Key: []byte("c"), Value: []byte("v2")},
-		},
-	}
-	d.newReader = func(topic, group string) (readerAPI, error) { return fr, nil }
-
-	record := func(s string) {
-		fr.mu.Lock()
-		fr.events = append(fr.events, s)
-		fr.mu.Unlock()
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool {
-				key := string(ev.Key)
-				record("deliver:start:" + key)
-				if key == "a" {
-					time.Sleep(20 * time.Millisecond)
-				}
-				record("deliver:end:" + key)
-				return key != "b" // offset 11 不可确认
-			})
-	}()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, messaging.ErrUnacknowledged) {
-			t.Fatalf("未确认消息后 Consume 应返回 ErrUnacknowledged，实际 %v", err)
+	t.Run("不注入额外 header、空 Key 传 nil、复制用户字节切片", func(t *testing.T) {
+		fw := &fakeWriter{}
+		c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+		s, err := c.NewSender(ProducerConfig{Topic: "orders-v1", BatchSize: 1})
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("未确认消息后 Consume 应立刻返回错误，而不是继续拉取/提交")
-	}
-
-	events, committed := fr.snapshot()
-	wantEvents := []string{
-		"fetch:10", "deliver:start:a", "deliver:end:a", "commit:10",
-		"fetch:11", "deliver:start:b", "deliver:end:b",
-	}
-	if len(events) != len(wantEvents) {
-		t.Fatalf("事件序列长度不符：got %v\nwant %v", events, wantEvents)
-	}
-	for i := range wantEvents {
-		if events[i] != wantEvents[i] {
-			t.Fatalf("第 %d 步顺序不符：got %v\nwant %v", i, events, wantEvents)
+		payload := []byte("hello")
+		msg := messaging.NewMessage(payload, messaging.WithKey(""), messaging.WithHeader("trace", "abc"))
+		if err := s.Send(context.Background(), msg); err != nil {
+			t.Fatal(err)
 		}
-	}
-	// 核心断言：绝不能出现 fetch:12 / commit:12 —— 提交 12 会连带提交未确认的 11，造成静默丢消息
-	if len(committed) != 1 || committed[0] != 10 {
-		t.Fatalf("提交位移 = %v, want [10]（未确认的 11 之后不得再提交任何位移）", committed)
-	}
-}
+		// 修改用户原始字节与 header，不应影响 Writer 收到的记录
+		payload[0] = 'X'
+		msg.Headers["trace"] = "mutated"
 
-func TestConsume_AllAckedCommitsEveryMessageInOrder(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
+		fw.mu.Lock()
+		km := fw.batches[0][0]
+		fw.mu.Unlock()
+		if km.Topic != "orders-v1" || string(km.Value) != "hello" || km.Key != nil {
+			t.Fatalf("unexpected kafka message: %+v value=%s", km, km.Value)
+		}
+		if len(km.Headers) != 1 || km.Headers[0].Key != "trace" || string(km.Headers[0].Value) != "abc" {
+			t.Fatalf("headers must pass through unmodified and without injection: %+v", km.Headers)
+		}
 
-	fr := &fakeReader{items: []segkafka.Message{
-		{Topic: "pt", Partition: 0, Offset: 1},
-		{Topic: "pt", Partition: 0, Offset: 2},
-		{Topic: "pt", Partition: 0, Offset: 3},
-	}}
-	d.newReader = func(topic, group string) (readerAPI, error) { return fr, nil }
+		// 空批次不调用 writer
+		before, _ := fw.counts()
+		if err := s.Send(context.Background()); err != nil || func() bool { n, _ := fw.counts(); return n != before }() {
+			t.Fatal("empty Send must be no-op")
+		}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(ctx, messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	waitUntilKafka(t, 2*time.Second, "3 条全部提交", func() bool {
-		_, committed := fr.snapshot()
-		return len(committed) == 3
+		// 并发 Close 只关闭 Writer 一次，且不关闭共享 Client
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() { defer wg.Done(); _ = s.Close(context.Background()) }()
+		}
+		wg.Wait()
+		if _, closes := fw.counts(); closes != 1 {
+			t.Fatalf("writer closed %d times, want 1", closes)
+		}
+		if err := s.Send(context.Background(), msg); !errors.Is(err, messaging.ErrClosed) {
+			t.Fatalf("Send after Close want ErrClosed, got %v", err)
+		}
 	})
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("取消 ctx 后 Consume 应返回 nil，实际 %v", err)
-	}
-	_, committed := fr.snapshot()
-	for i, want := range []int64{1, 2, 3} {
-		if committed[i] != want {
-			t.Fatalf("提交序列 = %v, want [1 2 3]", committed)
+
+	t.Run("UnknownTopic 有界重试与超时、WriteErrors 映射为 SendError 且保留原错误链", func(t *testing.T) {
+		fw := &fakeWriter{}
+		c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+		s, err := c.NewSender(ProducerConfig{Topic: "t"})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-}
+		fw.writeFn = func(call int, _ []segkafka.Message) error {
+			if call < 3 {
+				return segkafka.WriteErrors{segkafka.UnknownTopicOrPartition, nil}
+			}
+			return nil
+		}
+		if err := s.Send(context.Background(), messaging.NewMessage([]byte("a")), messaging.NewMessage([]byte("b"))); err != nil {
+			t.Fatalf("UnknownTopic transient should retry and succeed: %v", err)
+		}
+		if calls, _ := fw.counts(); calls != 3 {
+			t.Fatalf("expected 3 write attempts, got %d", calls)
+		}
 
-func TestConsume_TransientFetchErrorRetriesSameReader(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
+		// 永久 UnknownTopic + 不重试（负数预算）→ 立即失败并携带 SendError（2 条中 1 条失败）与 WriteErrors 原链
+		fw2 := &fakeWriter{writeFn: func(int, []segkafka.Message) error {
+			return segkafka.WriteErrors{segkafka.UnknownTopicOrPartition, nil}
+		}}
+		c2 := newTestClient(t)
+		c2.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw2 }
+		s2, _ := c2.NewSender(ProducerConfig{Topic: "t", TopicReadyTimeout: -1})
+		err = s2.Send(context.Background(), messaging.NewMessage([]byte("a")), messaging.NewMessage([]byte("b")))
+		var se *messaging.SendError
+		var we segkafka.WriteErrors
+		if !errors.As(err, &se) || se.Failed() != 1 || !errors.As(err, &we) || !errors.Is(err, segkafka.UnknownTopicOrPartition) {
+			t.Fatalf("SendError + original WriteErrors must both be inspectable: %T %v", err, err)
+		}
 
-	var built atomic.Int32
-	fr := &fakeReader{
-		errs:  []error{errors.New("leader not available")},
-		items: []segkafka.Message{{Topic: "pt", Partition: 0, Offset: 1, Value: []byte("ok")}},
-	}
-	d.newReader = func(topic, group string) (readerAPI, error) {
-		built.Add(1)
-		return fr, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		_ = d.Consume(ctx, messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	waitUntilKafka(t, 2*time.Second, "瞬时错误后原 Reader 重试成功", func() bool {
-		_, committed := fr.snapshot()
-		return len(committed) == 1
+		// 非 UnknownTopic 普通错误：整批错误，不包成误导性的全成功 SendError
+		plainErr := errors.New("broker unavailable")
+		fw3 := &fakeWriter{writeFn: func(int, []segkafka.Message) error { return plainErr }}
+		c3 := newTestClient(t)
+		c3.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw3 }
+		s3, _ := c3.NewSender(ProducerConfig{Topic: "t"})
+		err = s3.Send(context.Background(), messaging.NewMessage([]byte("x")))
+		if !errors.Is(err, plainErr) {
+			t.Fatalf("want wrapped plain error, got %v", err)
+		}
 	})
-	if built.Load() != 1 {
-		t.Fatalf("瞬时错误不应重建 Reader（构建次数 %d）：重建会触发 leaveGroup/joinGroup 引发 rebalance 风暴", built.Load())
-	}
-	if fr.closed.Load() != 0 {
-		t.Fatal("瞬时错误不应关闭原 Reader")
-	}
 }
 
-func TestConsume_ReaderClosedErrorRebuildsReader(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
+func TestOffsetTrackerAndCommitter(t *testing.T) {
+	tr := newOffsetTracker()
+	e0 := tr.Dispatch(0, 100)
+	e1 := tr.Dispatch(0, 101)
+	e2 := tr.Dispatch(0, 102)
+	eP1 := tr.Dispatch(1, 50)
 
-	var built atomic.Int32
-	r1 := &fakeReader{errs: []error{io.EOF}}
-	r2 := &fakeReader{items: []segkafka.Message{{Topic: "pt", Partition: 0, Offset: 1, Value: []byte("ok")}}}
-	d.newReader = func(topic, group string) (readerAPI, error) {
-		if built.Add(1) == 1 {
-			return r1, nil
+	// 先完成 101、102 和分区 1 的 50：分区 0 的 100 未完成，绝不能推进分区 0！
+	tr.Done(e1)
+	tr.Done(e2)
+	tr.Done(eP1)
+	p := tr.TakePending()
+	if _, exists := p[0]; exists {
+		t.Fatalf("partition 0 must not advance past unfinished offset 100, pending=%v", p)
+	}
+	if p[1] != 51 {
+		t.Fatalf("partition 1 next should be 51, got %d", p[1])
+	}
+	// 完成 100 → 连续前缀直接推进到 103（101、102 已完成被合并），只提交一次。
+	if !tr.Done(e0) {
+		t.Fatal("completing head of queue must advance prefix")
+	}
+	p2 := tr.TakePending()
+	if p2[0] != 103 {
+		t.Fatalf("partition 0 next should jump to 103 after head completes, got %v", p2)
+	}
+
+	// Committer：运行期提交失败后由 Stop 后的 Flush 重试成功；Flush 始终失败则诚实报错。
+	var attempts atomic.Int32
+	cm := newOffsetCommitter(tr, func(_ context.Context, next map[int32]int64) error {
+		if attempts.Add(1) <= 2 {
+			return errors.New("broker busy")
 		}
-		return r2, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		_ = d.Consume(ctx, messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	waitUntilKafka(t, 2*time.Second, "Reader 已关闭时重建后消费成功", func() bool {
-		_, committed := r2.snapshot()
-		return len(committed) == 1
-	})
-	if built.Load() < 2 {
-		t.Fatalf("Reader 已关闭（io.EOF）时应重建（构建次数 %d）", built.Load())
-	}
-	if r1.closed.Load() == 0 {
-		t.Fatal("旧 Reader 应被关闭释放")
-	}
-}
-
-func TestConsume_FatalFetchErrorReturnsImmediately(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
-
-	var built atomic.Int32
-	fr := &fakeReader{errs: []error{segkafka.GroupAuthorizationFailed, segkafka.GroupAuthorizationFailed}}
-	d.newReader = func(topic, group string) (readerAPI, error) {
-		built.Add(1)
-		return fr, nil
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, segkafka.GroupAuthorizationFailed) {
-			t.Fatalf("致命错误应原样返回，实际 %v", err)
+		if next[0] != 103 {
+			t.Errorf("commit got wrong next map: %v", next)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("致命错误必须立刻返回，绝不能变成无限重试循环（进程装健康）")
-	}
-	if built.Load() != 1 {
-		t.Fatalf("致命错误不应重建 Reader（构建次数 %d）", built.Load())
-	}
-}
-
-func TestConsume_ConsecutiveFetchFailuresGiveUp(t *testing.T) {
-	cfg := baseConfig()
-	cfg.Consumer.MaxConsecutiveFailures = 2
-	cfg.Consumer.ReconnectMinBackoff = time.Millisecond
-	cfg.Consumer.ReconnectMaxBackoff = 2 * time.Millisecond
-	d := newTestDriver(t, cfg)
-
-	errs := make([]error, 0, 10)
-	for i := 0; i < 10; i++ {
-		errs = append(errs, errors.New("broker unreachable"))
-	}
-	fr := &fakeReader{errs: errs}
-	d.newReader = func(topic, group string) (readerAPI, error) { return fr, nil }
-
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("连续失败超过上限应返回错误")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("连续失败超过上限必须返回错误，绝不无限重试")
-	}
-}
-
-func TestConsume_ConsecutiveCommitFailuresGiveUp(t *testing.T) {
-	cfg := baseConfig()
-	cfg.Consumer.MaxConsecutiveFailures = 2
-	d := newTestDriver(t, cfg)
-
-	items := make([]segkafka.Message, 0, 8)
-	for i := 0; i < 8; i++ {
-		items = append(items, segkafka.Message{Topic: "pt", Partition: 0, Offset: int64(i)})
-	}
-	fr := &fakeReader{items: items, commitErr: segkafka.InvalidTopic} // 致命提交错误
-	d.newReader = func(topic, group string) (readerAPI, error) { return fr, nil }
-
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, segkafka.InvalidTopic) {
-			t.Fatalf("致命提交错误应返回，实际 %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("致命提交错误必须立刻返回")
-	}
-}
-
-func TestConsume_NoReadySignalWhenTopicNotReady(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
-	d.waitTopic = func(ctx context.Context, topic string) error { return errors.New("topic missing") }
-
-	ready := make(chan struct{}, 1)
-	err := d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1, Ready: ready},
-		func(c context.Context, ev messaging.RawEvent) bool { return true })
-	if err == nil {
-		t.Fatal("topic 未就绪时 Consume 应返回错误")
-	}
-	if len(ready) != 0 {
-		t.Fatal("初始化失败时不得发 Ready（Consume 返回错误本身就是未就绪信号）")
-	}
-}
-
-func TestConsume_TopicReadyBudgetIsBounded(t *testing.T) {
-	cfg := baseConfig()
-	cfg.Consumer.TopicReadyTimeout = 50 * time.Millisecond
-	d := newTestDriver(t, cfg)
-	// 模拟"topic 永远不就绪"：只有 ctx 到期才会返回
-	d.waitTopic = func(ctx context.Context, topic string) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-
-	ready := make(chan struct{}, 1)
-	start := time.Now()
-	err := d.Consume(context.Background(), messaging.ConsumeRequest{Topic: "pt", Group: "g", Members: 1, Ready: ready},
-		func(c context.Context, ev messaging.RawEvent) bool { return true })
-	if err == nil {
-		t.Fatal("topic 就绪预算耗尽时 Consume 应返回错误")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("topic 就绪等待必须有界，实际耗时 %s", elapsed)
-	}
-	if len(ready) != 0 {
-		t.Fatal("预算耗尽时不得发 Ready")
-	}
-}
-
-func TestDriverClose_StopsActiveConsumersAndIsIdempotent(t *testing.T) {
-	d := newTestDriver(t, baseConfig())
-	fw := d.writer.(*fakeWriter)
-	d.newReader = func(topic, group string) (readerAPI, error) { return &fakeReader{}, nil }
+		return nil
+	}, 0, 200*time.Millisecond, nil)
 
 	ctx := context.Background()
-	done := make(chan error, 1)
-	go func() {
-		done <- d.Consume(ctx, messaging.ConsumeRequest{Topic: "t", Group: "g", Members: 2},
-			func(c context.Context, ev messaging.RawEvent) bool { return true })
-	}()
-	time.Sleep(30 * time.Millisecond)
+	go cm.Run(ctx)
+	cm.Notify()
+	time.Sleep(50 * time.Millisecond)
+	cm.Stop()
+	fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := cm.Flush(fctx); err != nil {
+		t.Fatalf("Flush should retry failed commits and succeed, got %v", err)
+	}
 
-	if err := d.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		// 与内存驱动对齐：Driver 已关闭导致的退出返回 ErrClosed（不是"正常 ctx 取消"的 nil）
-		if !errors.Is(err, messaging.ErrClosed) {
-			t.Fatalf("Driver.Close 后 Consume 应返回 ErrClosed，实际 %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Driver.Close 后 Consume 未退出")
-	}
-	if fw.closed.Load() != 1 {
-		t.Fatalf("writer 关闭次数 = %d, want 1", fw.closed.Load())
+	// 永远失败时 Flush 在预算内重试并返回错误（含未提交位点）
+	trA := newOffsetTracker()
+	en := trA.Dispatch(0, 5)
+	trA.Done(en)
+	alwaysFail := newOffsetCommitter(trA, func(context.Context, map[int32]int64) error {
+		return errors.New("still down")
+	}, 0, 20*time.Millisecond, nil)
+	fctx2, cancel2 := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel2()
+	ferr := alwaysFail.Flush(fctx2)
+	if ferr == nil || !errors.Is(ferr, context.DeadlineExceeded) {
+		t.Fatalf("Flush must report failure when budget exhausted without broker ack, got %v", ferr)
 	}
 }
 
-func waitUntilKafka(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
+func TestReceiverTopicReadinessAndPumps(t *testing.T) {
+	t.Run("topic 未就绪超预算立即报错且不创建 Reader", func(t *testing.T) {
+		c := newTestClient(t)
+		c.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
+			return nil, errNoPartitions
 		}
-		time.Sleep(5 * time.Millisecond)
+		opened := atomic.Int32{}
+		c.openReader = func(segafkaConfig) (readerAPI, error) {
+			opened.Add(1)
+			return &fakeReader{}, nil
+		}
+		r, err := c.NewReceiver(ConsumerConfig{Topic: "missing-topic", Group: "g", TopicReadyTimeout: 80 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mc, ec, err := r.Receive(context.Background())
+		if err == nil || mc != nil || ec != nil {
+			t.Fatalf("unready topic must return immediate error with nil channels, got mc=%v ec=%v err=%v", mc, ec, err)
+		}
+		if opened.Load() != 0 {
+			t.Fatal("Reader must not be created when topic is not visible")
+		}
+		_ = r.Close(context.Background())
+	})
+
+	t.Run("可恢复拉取失败内部退避重试不走 errCh、不重建 Reader；致命错误走 errCh", func(t *testing.T) {
+		c := newTestClient(t)
+		rf := &fakeReader{}
+		rf.fetchFn = func(_ context.Context, call int) (segkafka.Message, error) {
+			switch call {
+			case 1:
+				return segkafka.Message{}, errors.New("connection refused")
+			case 2:
+				return segkafka.Message{}, segkafka.UnknownTopicOrPartition // topic 运维状态：非致命，继续等
+			case 3:
+				return segkafka.Message{Topic: "orders", Partition: 2, Offset: 7, Key: nil, Value: []byte("ok")}, nil
+			default:
+				return segkafka.Message{}, io.EOF // 模拟外部意外关闭
+			}
+		}
+		opens := atomic.Int32{}
+		c.openReader = func(cfg segafkaConfig) (readerAPI, error) {
+			opens.Add(1)
+			if cfg.CommitInterval != 0 || cfg.GroupID != "g" || cfg.Topic != "orders" {
+				t.Errorf("unexpected ReaderConfig: %+v", cfg)
+			}
+			return rf, nil
+		}
+		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g",
+			ReconnectMinBackoff: 5 * time.Millisecond, ReconnectMaxBackoff: 20 * time.Millisecond})
+		mc, ec, err := r.Receive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		select {
+		case m := <-mc:
+			if m.Partition != 2 || string(m.Payload) != "ok" || m.Headers == nil || Offset(m) != 7 || Topic(m) != "orders" {
+				t.Fatalf("unexpected delivered message: %+v", m)
+			}
+		case err := <-ec:
+			t.Fatalf("recoverable fetch errors must NOT go to errCh, got %v", err)
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for recovered message")
+		}
+		// 下一次拉取 io.EOF（非 ctx 停止）→ 应作为不可恢复错误上报到 errCh，且 msgCh 先关、errCh 后关
+		for {
+			_, ok := <-mc
+			if !ok {
+				break
+			}
+		}
+		e, ok := <-ec
+		if !ok || e == nil {
+			t.Fatalf("expected io.EOF unexpected close error in errCh, got %v ok=%v", e, ok)
+		}
+		if _, stillOpen := <-ec; stillOpen {
+			t.Fatal("errCh must be closed after reporting error")
+		}
+		if opens.Load() != 1 {
+			t.Fatalf("Reader must not be rebuilt on non-EOF errors, opens=%d", opens.Load())
+		}
+		cctx, ccancel := context.WithTimeout(context.Background(), time.Second)
+		_ = r.Close(cctx)
+		ccancel()
+
+		// 致命错误 SASL/授权失败 → 立即走 errCh
+		c2 := newTestClient(t)
+		rf2 := &fakeReader{fetchFn: func(context.Context, int) (segkafka.Message, error) {
+			return segkafka.Message{}, segkafka.TopicAuthorizationFailed
+		}}
+		c2.openReader = func(segafkaConfig) (readerAPI, error) { return rf2, nil }
+		r2, _ := c2.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		_, ec2, err := r2.Receive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case e := <-ec2:
+			if !errors.Is(e, segkafka.TopicAuthorizationFailed) {
+				t.Fatalf("want authorization error, got %v", e)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("fatal error must be reported on errCh promptly")
+		}
+		_ = r2.Close(context.Background())
+	})
+}
+
+func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
+	t.Run("并发乱序完成 + 停机排空后 Flush：只提交连续已确认前缀，关闭晚于最终提交", func(t *testing.T) {
+		c := newTestClient(t)
+		rf := &fakeReader{}
+		rf.fetchFn = func(ctx context.Context, call int) (segkafka.Message, error) {
+			if call <= 3 {
+				return segkafka.Message{
+					Topic: "orders", Partition: 0, Offset: int64(call - 1),
+					Value: []byte{byte(call - 1)},
+				}, nil
+			}
+			<-ctx.Done()
+			return segkafka.Message{}, ctx.Err()
+		}
+		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+			messaging.NewTopic("orders"): r,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate0 := make(chan struct{})
+		entered0 := make(chan struct{})
+		if _, err := sm.Subscribe("orders", func(ctx context.Context, m *messaging.Message) error {
+			// OrderByKey 下三条消息不同 Key 可分到不同 worker；这里用 Offset 区分：offset 0 卡住，offset 1、2 先完成
+			if Offset(m) == 0 {
+				close(entered0)
+				select {
+				case <-gate0:
+				case <-ctx.Done():
+				}
+			}
+			return nil
+		}, messaging.WithConcurrency(3), messaging.WithOrdering(messaging.OrderByKey)); err != nil {
+			// Offset 1、2 的 Key 为 0x01、0x02 大概率不同槽，但即便同槽也不影响正确性验证
+			t.Fatal(err)
+		}
+		// 用 OrderByKey 时无显式 Key → Key 为空轮询？fromKafkaMessage 里 string(m.Key) 为空 ""，OrderByKey 无 Key 轮询 → 必分到不同 worker
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		runDone := make(chan error, 1)
+		go func() { runDone <- sm.Run(runCtx) }()
+
+		select {
+		case <-entered0:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handler for offset 0 did not start")
+		}
+		// 等 offset 1、2 完成 Ack（tracker.Done 已标 done，但前缀卡在 0 不能提交！）
+		time.Sleep(80 * time.Millisecond)
+		for _, batch := range rf.snapshotCommits() {
+			for _, m := range batch {
+				if m.Offset >= 0 { // 分区 0 任何 offset>=0 的提交都意味着 next>=1，跳过了未完成的 offset 0
+					t.Fatalf("offset 0 unacked but committed message %+v", m)
+				}
+			}
+		}
+
+		cancelRun() // 进入排空阶段（在途 handler ctx 不被取消）
+		time.Sleep(30 * time.Millisecond)
+		close(gate0) // offset 0 在排空窗口内完成并 Ack
+		if err := <-runDone; err != nil {
+			t.Fatalf("graceful Run want nil error, got %v", err)
+		}
+
+		// 最终提交必须有 next = 3（kafka.Message.Offset = 2），且最后一次 commit 排在所有 close 之前
+		commits := rf.snapshotCommits()
+		var maxNext int64
+		for _, batch := range commits {
+			for _, m := range batch {
+				if next := m.Offset + 1; next > maxNext {
+					maxNext = next
+				}
+			}
+		}
+		if maxNext != 3 {
+			t.Fatalf("after all 3 acked and drained, committed next must be 3, got %d (commits=%v)", maxNext, commits)
+		}
+		ev := rf.snapshotEvents()
+		if len(ev) == 0 || ev[len(ev)-1] != "close" {
+			t.Fatalf("reader must be closed after final commit flush, events=%v", ev)
+		}
+		if rf.closeCount() != 1 {
+			t.Fatalf("reader closed %d times, want 1", rf.closeCount())
+		}
+	})
+
+	t.Run("消息处理失败默认不 Ack：Flush 停在失败消息之前，不跳位点", func(t *testing.T) {
+		c := newTestClient(t)
+		rf := &fakeReader{}
+		rf.fetchFn = func(ctx context.Context, call int) (segkafka.Message, error) {
+			if call <= 3 {
+				return segkafka.Message{Topic: "orders", Partition: 0, Offset: int64(call - 1), Key: []byte{byte('a' + call - 1)}, Value: []byte("v")}, nil
+			}
+			<-ctx.Done()
+			return segkafka.Message{}, ctx.Err()
+		}
+		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+			messaging.NewTopic("orders"): r,
+		})
+		if _, err := sm.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
+			if Offset(m) == 1 {
+				return errors.New("offset 1 failed")
+			}
+			return nil
+		}, messaging.WithConcurrency(1)); err != nil {
+			t.Fatal(err)
+		}
+		err := <-startRun(sm)
+		if err == nil || !containsSub(err.Error(), "offset 1 failed") {
+			t.Fatalf("Run should fail with offset 1 error, got %v", err)
+		}
+		// 所有 CommitMessages 中提交的最大位点不能超过 offset 0（next=1，即 kafka.Message.Offset=0），
+		// 因为失败的 offset 1 未确认，后面的 offset 2 即便没跑完也绝不连带提交。
+		for _, batch := range rf.snapshotCommits() {
+			for _, m := range batch {
+				if m.Offset > 0 {
+					t.Fatalf("commit must not skip failed offset 1, committed msg offset=%d", m.Offset)
+				}
+			}
+		}
+	})
+
+	t.Run("Close 开始后 Ack 为 no-op 且并发安全", func(t *testing.T) {
+		c := newTestClient(t)
+		rf := &fakeReader{fetchFn: func(ctx context.Context, call int) (segkafka.Message, error) {
+			if call == 1 {
+				return segkafka.Message{Topic: "orders", Partition: 0, Offset: 5, Value: []byte("x")}, nil
+			}
+			<-ctx.Done()
+			return segkafka.Message{}, ctx.Err()
+		}}
+		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		mc, _, err := r.Receive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := <-mc
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if i%2 == 0 {
+					_ = r.Close(ctx)
+				} else {
+					_ = m.Ack(ctx)
+				}
+			}(i)
+		}
+		wg.Wait()
+		_ = m.Ack(ctx)
+		if rf.closeCount() != 1 {
+			t.Fatalf("Reader.Close called %d times, want 1", rf.closeCount())
+		}
+	})
+}
+
+func startRun(sm *messaging.SubscriberManager) <-chan error {
+	ch := make(chan error, 1)
+	go func() { ch <- sm.Run(context.Background()) }()
+	return ch
+}
+
+func containsSub(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
 	}
-	if !cond() {
-		t.Fatalf("超时未满足：%s", desc)
-	}
+	return false
 }

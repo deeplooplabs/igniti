@@ -38,21 +38,21 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 
 ## 2. `eventbus`（lynx 最强资产）
 
-整体继承骨架，只剥离隐式外壳。
+不沿用单块 `Bus`/`Transport` 与回调模型，改为分层门面 + 单物理 topic 泵 SPI（自建在 `contrib/messaging`，不依赖私有 `messaging-go`）。
 
 | lynx | ignite | 说明 |
 |---|---|---|
-| `Topic[T]` / `Event[T]` / `RawEvent` / `Marshaler` | 原样继承 | 类型锚点与 wire 信封分离 |
-| `Bus` / `Transport` / `Delivery` | 原样继承（`Bus` 接口去掉 `payload any` 的 `[]byte`/`*RawEvent` 分支魔法） | |
-| `Invoke` / `InvokeOptions`（重试、超时、panic 终态、AutoAck / ContinueOnError） | 原样继承（唯一执行点） | lynx 已修的 H1/H2 成果直接保留 |
-| 扇出 / 消费组 / `MaxInFlight` | 原样继承 | |
-| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | 删除：`Subscribe` 同步建立订阅并原子挂 handler，返回 `Subscription` | 无 `BusReadyTimeout` 干等 |
-| `Topic.Publish(ctx, v)` 三级找 Bus（`WithBus` → ctx → `Default()`） | `messaging.Publish(ctx, b, topic, v)` 显式传 Bus | Go 不支持方法级泛型参数 → 用包级泛型函数 |
-| `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | 保留，配置结构重审 | |
-| `redelivery.go` / `RedeliveryLimiter` | 保留 | |
-| `tracing.go` / `propagation.go` | 改为显式 middleware（`contrib/telemetry`） | messaging 不 import OTel |
-| `events.go`（`AppEvent` / `ServiceEvent` / `ServerEvent` / `DrainEvent` / `ConfigUpdatedEvent`）+ 15 个 `lynx.*` topic | 框架事件 → `WithEvents` 同步 sink；配置变更 → `Store.OnChange` | 不再往业务总线灌框架事件 |
-| `memory.go` | 保留（内存实现） | |
+| `Topic[T]` / `Event[T]` / `RawEvent` / `Marshaler` | `Topic` 值对象（逻辑/物理配对）+ `Message`（Key/Payload/Headers）+ `Marshaler`（默认 JSON）+ `TypedMessage[T]` 泛型适配 | 强类型经 `SubscribeTyped`/`HandleTyped` 或 `MarshalAndPublish` 提供，不造 `Topic[T]` 包装层 |
+| `Bus` / `Transport` / `Delivery` | `PublisherManager`/`Publisher` 与 `SubscriberManager` 分层；引擎侧 `Sender` / `Receiver` 泵 SPI | `SubscriberManager` 本身就是 `Unit` |
+| `Invoke` / `InvokeOptions`（重试、超时、panic 终态、AutoAck / ContinueOnError） | 核心 Ack 协议（`AckAuto`/`AckManual`）+ `Retry` 中间件（Ack 协议内层）+ `ErrorHandler` / DLQ | panic 内建捕获无需手动 Recover；失败默认不 Ack 停订阅保至少一次；无 `AutoAck`/`ContinueOnError` 组合矩阵 |
+| 扇出 / 消费组 / `MaxInFlight` | `Group` 归引擎 `ConsumerConfig`（不同组全量、同组跨实例竞争）；核心 `WithConcurrency` + `WithOrdering`（`OrderAuto`/`OrderByKey`/`OrderByPartition`） | 无跨调用合并 fanout、无 `Members` 模拟并发、无全局流参数冲突 |
+| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Run` 前完成，返回只读 `*Subscriber`）；`SubscriberManager` 直接作为 Unit 交给 `ignite.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
+| `Topic.Publish(ctx, v)` 三级找 Bus（`WithBus` → ctx → `Default()`） | 业务显式注入 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`） | 无全局槽、无 ctx 藏资源 |
+| `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.Topic]Sender` / `map[messaging.Topic]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
+| `redelivery.go` / `RedeliveryLimiter`（全局 msgID 连坐计数重投） | `Retry` 中间件（单次调用有限重试）+ `ErrorHandler`（返回 nil 确认推进，返回 err 停订阅靠位点重投） | 删除全局 msgID 连坐表，不卡分区连续前缀 |
+| `tracing.go` / `propagation.go` | 显式中间件（`PublishMiddleware` / `SubscribeMiddleware`；`Headers` 可直接当 OTel `TextMapCarrier`） | messaging 不 import OTel |
+| `events.go`（`AppEvent` / `ServiceEvent` / `ServerEvent` / `DrainEvent` / `ConfigUpdatedEvent`）+ 15 个 `lynx.*` topic | 框架事件 → `WithEvents` 同步 sink；配置变更 → `Store.OnChange` | 不再往业务消息通道灌框架事件 |
+| `memory.go` | `contrib/messaging/memory` 子包：与 Kafka 消费组/连续前缀确认同构的内存引擎 | 支持 Ack、重投、组游标持久与容量背压，驱动间语义一致 |
 
 ## 3. 需要"组合"而非新概念的三处
 
@@ -74,7 +74,7 @@ ignite 的答案分两层：
 ### 3.3 事件订阅的生命周期
 
 lynx：`EventHandler[T]` 四方法 + `Init(AppContext)` 回填 + `NewEventHandlerService` 空转 `Start`。
-ignite：`sub, err := messaging.Subscribe(ctx, b, topic, handler)`（同步建立）；要托管进 `Run` 就包成 `UnitFunc` 并 `defer sub.Close(...)`。→ 无需核心概念。
+ignite：`_, err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注册到 `SubscriberManager`；`sm` 本身就是 `Unit`（`Run`/`Shutdown`），直接放进 `ignite.Run` 的 `units`，排空与句柄关闭由框架统一驱动。→ 无需核心概念。
 
 ## 4. server / client / contrib 对照
 
@@ -88,7 +88,7 @@ ignite：`sub, err := messaging.Subscribe(ctx, b, topic, handler)`（同步建�
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
 | `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/clock` | contrib |
 | `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
-| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **机制自建、不依赖 `messaging-go`**：统一重投/扇出/DLQ 内核在 **`contrib/messaging`（原 `contrib/eventbus`）**（内置内存驱动，`Driver` 接口），Kafka 驱动为 **`contrib/kafka`**（`package kafka`，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
+| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`SubscriberManager` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存引擎），Kafka 驱动为 **`contrib/kafka`**（`package kafka`，显式 `Client` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`：显式 middleware + 显式 provider，不设全局 | contrib |
 | `contrib/zap`（`SyncableLogger`） | 直接用 zap 的 slog handler；`Sync` 用 `defer` | contrib / 不做 |
 | `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/wire`**：聚合结构 + provider 适配器 + `wire.Build` 模板；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | contrib |
@@ -106,7 +106,7 @@ ignite：`sub, err := messaging.Subscribe(ctx, b, topic, handler)`（同步建�
 | `AppContext` 服务定位 | 构造函数 |
 | 键级配置查找（`app.Config().GetString("a.b.c")`）与 400 行反射补丁 | 强类型 `T` / `*Store[T]`，签名可见 |
 | 整份配置的键级增量合并 | `Store` 整份快照 + 校验后原子替换 |
-| `lynxtest` 的 L1 `NewContext` fake | 直接构造依赖（内存 Bus、`clock.Fake`、TB handler） |
+| `lynxtest` 的 L1 `NewContext` fake | 直接构造依赖（`memory.Broker` 句柄、`clock.Fake`、普通测试 handler） |
 | `client/http` 的 retry / circuitbreaker | 直接用 gobreaker / backoff 或 `contrib/client` |
 | Wire 的 5 钩子切片命名类型与 `CleanupFunc` 桥接 | `defer cleanup()`；`contrib/wire` 只做聚合与适配 |
 
@@ -142,14 +142,14 @@ ignite：`sub, err := messaging.Subscribe(ctx, b, topic, handler)`（同步建�
 | `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
 | `contrib/clock` | 独立 module（require 空） | 无 | 已实现（拆为独立模块供 schedule/cluster 按需引用） |
 | `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
-| `contrib/messaging` | 独立 module | 无 | **已重写为自建机制**（脱离 `messaging-go`）：单层统一重投、不连坐扇出、DLQ 钩子、内存驱动、泛型 API（见 `docs/MESSAGING.md`） |
-| `contrib/kafka` | 独立 module | `segmentio/kafka-go` v0.4.51 + 本地 `messaging` | **已实现**（不经 `messaging-go`）：SASL/TLS/Producer/Consumer、串行同步提交、topic 就绪保障、致命错误立即返回、Reader 关闭才重建、连续失败上限、topic 就绪预算；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
+| `contrib/messaging` | 独立 module（含子包 `memory`） | 无（零根包 require，结构化满足 `Unit`/`Closer`） | **已按 `messaging-go` 分层蓝本重构**：`Topic`（逻辑/物理配对）、`Publisher`/`PublisherManager`、`SubscriberManager`（Unit）+ 核心顺序并发 runner、拉式泵 `Sender`/`Receiver` SPI、`Ack`/`Retry`/`ErrorHandler`/DLQ、内建 panic 捕获、`SubscribeTyped`；`memory` 子包与 Kafka 位点语义同构（见 `docs/MESSAGING.md`） |
+| `contrib/kafka` | 独立 module | `segmentio/kafka-go` v0.4.51 + 本地 `messaging` | **已实现**：显式 `Client`（无全局连接池，`Close(ctx)`/`Ping(ctx)`）、单物理 topic `Sender`/`Receiver`、连续前缀 `Tracker` + 串行同步提交与排空后 `Flush`、topic 就绪有界探测（不隐式建 topic）、可恢复拉取退避重试与致命错误 `errCh` 分类、SASL/TLS/CA 构造期校验、`SendError` 映射；已通过 hermetic `-race` 单测与 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/grpc` | 独立 module | `google.golang.org/grpc` | 已实现（v1.80.0，`go 1.25` 兼容；测试含优雅等待在途 RPC 与预算耗尽强断） |
 | `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `clock` | 已实现 |
 | `contrib/registry` | 独立 module | 无（含内存 Backend/Discovery） | 接口 + Registrar + 内存实现已实现；Consul / Redis / DNS 后端未实现 |
 | `contrib/cluster` | 独立 module | 本地 `clock`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
 
 **尚未实现**（留待后续按需扩展）：
-- `telemetry`（OTel 显式 middleware 与 provider 生命周期，messaging 侧可通过 `Middleware` 接入）
+- `telemetry`（OTel 显式 middleware 与 provider 生命周期，messaging 侧可通过 `WithPublishMiddleware` / `WithSubscribeMiddleware` 接入）
 - `registry` / `cluster` 的外部后端实现（Consul、etcd、Redis）以及客户端 `resolver`/`picker`
 - `client`（retry/circuitbreaker 包装）——建议直接用现成库，非必要不包
