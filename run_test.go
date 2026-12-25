@@ -3,6 +3,9 @@ package ignite_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +15,8 @@ import (
 	"github.com/deeplooplabs/ignite"
 	"github.com/deeplooplabs/ignite/ignitetest"
 )
+
+var discardLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 type order struct {
 	mu    sync.Mutex
@@ -85,16 +90,18 @@ func TestRun_NilUnit(t *testing.T) {
 
 func TestRun_NaturalCompletion(t *testing.T) {
 	var shutdowns atomic.Int32
-	u := ignite.NewUnit(
-		func(ctx context.Context) error { return nil },
-		func(ctx context.Context) error { shutdowns.Add(1); return nil },
-	)
+	newOne := func() ignite.Unit {
+		return ignite.NewUnit(
+			func(ctx context.Context) error { return nil },
+			func(ctx context.Context) error { shutdowns.Add(1); return nil },
+		)
+	}
 
-	if err := ignite.Run(context.Background(), []ignite.Unit{u, u}, ignite.WithSignals()); err != nil {
+	if err := ignite.Run(context.Background(), []ignite.Unit{newOne(), newOne()}, ignite.WithSignals()); err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
 	if got := shutdowns.Load(); got != 2 {
-		t.Fatalf("Shutdown calls = %d, want 2 (每个 unit 恰好一次)", got)
+		t.Fatalf("Shutdown calls = %d, want 2 (每个 unit 元素恰好一次)", got)
 	}
 }
 
@@ -125,8 +132,8 @@ func TestRun_UnitFailureTriggersShutdown(t *testing.T) {
 	if o.indexOf("other:shutdown") < 0 {
 		t.Error("其他 unit 应被 Shutdown")
 	}
-	if o.indexOf("drain") < 0 {
-		t.Error("drain 函数仍应执行（只记录失败、不阻塞）")
+	if o.indexOf("drain") >= 0 {
+		t.Error("异常路径应跳过 drain 函数（不执行注销动作、不等待）")
 	}
 }
 
@@ -288,19 +295,43 @@ func TestRun_BoundedWhenUnitIgnoresShutdown(t *testing.T) {
 	}
 }
 
+func TestRun_PreCanceledContextFailsFast(t *testing.T) {
+	var ran atomic.Bool
+	u := ignite.UnitFunc(func(ctx context.Context) error {
+		ran.Store(true)
+		return nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 调用 Run 之前已取消
+
+	err := ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run(已取消 ctx) = %v, want context.Canceled", err)
+	}
+	if ran.Load() {
+		t.Fatal("父 ctx 在启动前已取消时，不应启动任何 unit")
+	}
+}
+
 func TestRun_CanceledNormalized(t *testing.T) {
+	started := make(chan struct{})
 	u := ignite.NewUnit(
 		func(ctx context.Context) error {
+			close(started)
 			<-ctx.Done()
-			return ctx.Err() // 框架取消 workCtx 导致
+			return fmt.Errorf("worker loop: %w", ctx.Err()) // 框架取消 workCtx 导致的包装错误也应归一化
 		},
 		func(ctx context.Context) error { return nil },
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // 父 ctx 已取消：走优雅路径
+	done := make(chan error, 1)
+	go func() { done <- ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals()) }()
+	<-started
+	cancel()
 
-	if err := ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals()); err != nil {
+	if err := <-done; err != nil {
 		t.Fatalf("Run() = %v, want nil（框架取消导致的 Canceled 应归一化）", err)
 	}
 }
@@ -394,7 +425,7 @@ func TestRun_EventsSequence(t *testing.T) {
 		t.Errorf("应用级事件顺序错误：draining=%d stopping=%d closing=%d exited=%d", draining, stopping, closing, exited)
 	}
 
-	var starts, exits, shutdowns, stopped int
+	var starts, exits, shutdowns, shutdownDone int
 	for _, ev := range all {
 		switch ev.Kind {
 		case ignite.EventUnitStart:
@@ -403,12 +434,22 @@ func TestRun_EventsSequence(t *testing.T) {
 			exits++
 		case ignite.EventUnitShutdown:
 			shutdowns++
-		case ignite.EventUnitStopped:
-			stopped++
+		case ignite.EventUnitShutdownDone:
+			shutdownDone++
 		}
 	}
-	if starts != 2 || exits != 2 || shutdowns != 2 || stopped != 2 {
-		t.Errorf("unit 级事件计数 start=%d exit=%d shutdown=%d stopped=%d, want 各 2", starts, exits, shutdowns, stopped)
+	if starts != 2 || exits != 2 || shutdowns != 2 || shutdownDone != 2 {
+		t.Errorf("unit 级事件计数 start=%d exit=%d shutdown=%d shutdown_done=%d, want 各 2", starts, exits, shutdowns, shutdownDone)
+	}
+
+	// 顺序保证：所有 UnitStart 在 AppDraining 之前；所有 UnitShutdown 在 AppStopping 之后、AppClosing 之前。
+	for i, ev := range all {
+		if ev.Kind == ignite.EventUnitStart && i > idx(ignite.EventAppDraining) {
+			t.Errorf("UnitStart 出现在 AppDraining 之后")
+		}
+		if ev.Kind == ignite.EventUnitShutdown && (i < stopping || i > closing) {
+			t.Errorf("UnitShutdown 出现在 [%d, %d] 区间之外：i=%d", stopping, closing, i)
+		}
 	}
 }
 
@@ -452,5 +493,419 @@ func TestUnitFuncAndNamed(t *testing.T) {
 	}
 	if got := ignite.Named("x", nil); got != nil {
 		t.Errorf("Named(name, nil) = %v, want nil", got)
+	}
+}
+
+func TestRun_DrainBudgetParallelAndFuncTimeout(t *testing.T) {
+	t.Run("零窗口时 drain 函数超预算受 DrainFuncTimeout 约束", func(t *testing.T) {
+		var o order
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
+				ignite.WithSignals(), ignite.WithLogger(discardLog),
+				ignite.WithDrainTimeout(0),
+				ignite.WithDrainFuncTimeout(40*time.Millisecond),
+				ignite.WithDrain(func(dctx context.Context) error {
+					<-dctx.Done() // 模拟卡到预算到期的注销动作
+					return dctx.Err()
+				}),
+			)
+		}()
+		waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
+
+		start := time.Now()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("drain 函数超时只应记日志，不应写入 Run 返回值：%v", err)
+		}
+		elapsed := time.Since(start)
+		if elapsed < 35*time.Millisecond || elapsed > time.Second {
+			t.Errorf("零窗口下应按 DrainFuncTimeout≈40ms 返回，实际 %s", elapsed)
+		}
+	})
+
+	t.Run("传播窗口与 drain 函数并行而非串行相加", func(t *testing.T) {
+		var o order
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
+				ignite.WithSignals(), ignite.WithLogger(discardLog),
+				ignite.WithDrainTimeout(100*time.Millisecond),
+				ignite.WithDrainFuncTimeout(500*time.Millisecond),
+				ignite.WithDrain(func(dctx context.Context) error {
+					select {
+					case <-time.After(150 * time.Millisecond):
+						return nil
+					case <-dctx.Done():
+						return dctx.Err()
+					}
+				}),
+			)
+		}()
+		waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
+
+		start := time.Now()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run() = %v, want nil", err)
+		}
+		elapsed := time.Since(start)
+		if elapsed < 100*time.Millisecond || elapsed > 235*time.Millisecond {
+			t.Errorf("drain 阶段应约 150ms（max(100ms,150ms)），串行相加会变成 250ms；实际 %s", elapsed)
+		}
+	})
+
+	t.Run("DrainFuncTimeout 显式 0 表示不等待 drain 函数", func(t *testing.T) {
+		release := make(chan struct{})
+		var fnReturned sync.WaitGroup
+		fnReturned.Add(1)
+		defer func() {
+			close(release)
+			fnReturned.Wait() // 收尾 drain goroutine，避免泄漏
+		}()
+
+		var o order
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
+				ignite.WithSignals(), ignite.WithLogger(discardLog),
+				ignite.WithDrainTimeout(0),
+				ignite.WithDrainFuncTimeout(0),
+				ignite.WithDrain(func(dctx context.Context) error {
+					defer fnReturned.Done()
+					<-release
+					return nil
+				}),
+			)
+		}()
+		waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
+
+		start := time.Now()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run() = %v, want nil", err)
+		}
+		if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+			t.Errorf("DrainFuncTimeout=0 不应等待 drain 函数，实际 %s", elapsed)
+		}
+	})
+}
+
+func TestRun_NegativeTimeoutIgnored(t *testing.T) {
+	var o order
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
+			ignite.WithSignals(), ignite.WithLogger(discardLog),
+			ignite.WithDrainTimeout(-10*time.Millisecond),
+			ignite.WithDrainFuncTimeout(-1), // 负数应忽略，保持默认 3s，因此 60ms 的 drain 函数会完整跑完
+			ignite.WithDrain(func(dctx context.Context) error {
+				select {
+				case <-time.After(60 * time.Millisecond):
+					o.add("drain-done")
+					return nil
+				case <-dctx.Done():
+					return dctx.Err()
+				}
+			}),
+		)
+	}()
+	waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	if !(o.indexOf("drain-done") >= 0 && o.indexOf("drain-done") < o.indexOf("a:shutdown")) {
+		t.Errorf("负数 DrainFuncTimeout 不应把默认预算折叠成 0；记录：%v", o.snapshot())
+	}
+}
+
+func TestRun_ShutdownTimeoutExplicitZero(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	u := ignite.NewUnit(
+		func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return nil
+		},
+		func(ctx context.Context) error {
+			<-release // Shutdown 卡住，测试显式 0 预算不会被折叠成默认 10s
+			return nil
+		},
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{u},
+			ignite.WithSignals(), ignite.WithLogger(discardLog),
+			ignite.WithShutdownTimeout(0))
+	}()
+	<-started
+
+	start := time.Now()
+	cancel()
+	err := <-done
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "did not finish Shutdown") {
+		t.Fatalf("Run() = %v, want Shutdown 超时错误", err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("ShutdownTimeout=0 应零等待返回，实际耗时 %s", elapsed)
+	}
+}
+
+func TestRun_GracefulCausePassedToUnits(t *testing.T) {
+	myReason := errors.New("rolling upgrade requested by operator")
+	causeCh := make(chan error, 1)
+	started := make(chan struct{})
+
+	u := ignite.UnitFunc(func(ctx context.Context) error {
+		close(started) // 确保 unit 已在 Run 内运行后再触发外部取消
+		<-ctx.Done()
+		causeCh <- context.Cause(ctx)
+		return nil
+	})
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals(), ignite.WithLogger(discardLog)) }()
+	<-started
+	cancel(myReason)
+
+	select {
+	case gotCause := <-causeCh:
+		if !errors.Is(gotCause, myReason) {
+			t.Errorf("unit 内 context.Cause(workCtx) = %v, want %v", gotCause, myReason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unit 未收到取消")
+	}
+	if err := <-done; !errors.Is(err, myReason) {
+		t.Errorf("Run() 返回值 = %v, want 包含 %v", err, myReason)
+	}
+}
+
+func TestRun_SelfCanceledErrorDuringDrainNotSwallowed(t *testing.T) {
+	release := make(chan struct{})
+	u := ignite.UnitFunc(func(ctx context.Context) error {
+		select {
+		case <-release:
+			// workCtx 尚未取消时，unit 因自身内部原因返回包装过的 Canceled：必须视为真失败
+			return fmt.Errorf("watch session aborted internally: %w", context.Canceled)
+		case <-ctx.Done():
+			return nil
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{u},
+			ignite.WithSignals(), ignite.WithLogger(discardLog),
+			ignite.WithDrainTimeout(60*time.Millisecond), // 留足 drain 窗口让 unit 先返回
+			ignite.WithDrain(func(dctx context.Context) error {
+				close(release)
+				return nil
+			}),
+		)
+	}()
+	time.Sleep(20 * time.Millisecond) // 确保 unit 已进入 select
+	cancel()
+
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "watch session aborted internally") {
+		t.Fatalf("drain 窗口内非框架原因返回的 Canceled 不应被吞掉，Run() = %v", err)
+	}
+}
+
+func TestRun_BudgetBoundaryNoFalseTimeout(t *testing.T) {
+	for iter := 0; iter < 25; iter++ {
+		units := make([]ignite.Unit, 8)
+		for i := range units {
+			if i%2 == 0 {
+				// 提前自然完成的 unit（触发前已退出）
+				units[i] = ignite.UnitFunc(func(ctx context.Context) error { return nil })
+			} else {
+				units[i] = ignite.NewUnit(
+					func(ctx context.Context) error {
+						<-ctx.Done()
+						return ctx.Err()
+					},
+					func(ctx context.Context) error { return nil },
+				)
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ignite.Run(ctx, units, ignite.WithSignals(), ignite.WithLogger(discardLog))
+		}()
+		// 给部分 goroutine 先启动/退出的交错时间，然后取消
+		time.Sleep(time.Duration(iter%5+1) * time.Millisecond)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("iter %d: 正常快速关停不应误报超时，得到 %v", iter, err)
+		}
+	}
+}
+
+func TestRun_NoEventsAfterExited(t *testing.T) {
+	release := make(chan struct{})
+	runReturned := make(chan struct{})
+	u := ignite.UnitFunc(func(ctx context.Context) error {
+		defer close(runReturned)
+		<-release // 忽略 workCtx 取消，超出 ShutdownTimeout
+		return nil
+	})
+
+	rec := ignitetest.Events()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{u},
+			ignite.WithSignals(), ignite.WithLogger(discardLog),
+			ignite.WithShutdownTimeout(30*time.Millisecond),
+			ignite.WithCloseTimeout(30*time.Millisecond),
+			ignite.WithEvents(rec.Sink()),
+		)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	err := <-done // 约 30ms 后因超时返回
+	if err == nil {
+		t.Fatal("卡死 unit 应导致超时错误")
+	}
+	all := rec.All()
+	if len(all) == 0 || all[len(all)-1].Kind != ignite.EventAppExited {
+		t.Fatalf("Run 返回时最后一个事件应为 AppExited，实际 %v", rec.Kinds())
+	}
+	n := len(all)
+
+	close(release) // 释放卡死的 unit，它随后退出并尝试 emit UnitExit（应被封口丢弃）
+	<-runReturned
+	time.Sleep(50 * time.Millisecond)
+
+	if after := rec.All(); len(after) != n || after[len(after)-1].Kind != ignite.EventAppExited {
+		t.Fatalf("Run 返回后 sink 不应再收到迟到事件：之前 %d 个，之后 %d 个，Kinds=%v", n, len(after), rec.Kinds())
+	}
+}
+
+func TestRun_SinksSerializedAndGroupedOrder(t *testing.T) {
+	const n = 20
+	var events []ignite.Event // 故意不加锁：验证框架串行调用 sink（-race 下若并发调用会立刻报 race）
+
+	sink := func(ev ignite.Event) {
+		time.Sleep(10 * time.Microsecond) // 拉长 sink 占用时间，放大并发调用的可观测性
+		events = append(events, ev)
+	}
+
+	units := make([]ignite.Unit, n)
+	for i := range units {
+		units[i] = ignite.Named(fmt.Sprintf("u%02d", i), ignite.UnitFunc(func(ctx context.Context) error { return nil }))
+	}
+	if err := ignite.Run(context.Background(), units,
+		ignite.WithSignals(), ignite.WithLogger(discardLog), ignite.WithEvents(sink)); err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+
+	// 全部自然完成时的分组顺序完全确定（组内并行的 UnitExit / UnitShutdownDone 彼此顺序不限）。
+	// 结构：AppRunning(1) + UnitStart(n) + UnitExit(n) + AppDraining(1) + AppStopping(1)
+	//      + UnitShutdown(n) + UnitShutdownDone(n) + AppClosing(1) + AppExited(1)  → 共 4n+5 个
+	wantLen := 4*n + 5
+	if len(events) != wantLen {
+		t.Fatalf("事件总数 = %d, want %d", len(events), wantLen)
+	}
+	assertKind := func(i int, k ignite.EventKind) {
+		t.Helper()
+		if events[i].Kind != k {
+			t.Fatalf("events[%d].Kind = %v, want %v（序列：%v）", i, events[i].Kind, k, kindsOf(events))
+		}
+	}
+	assertKind(0, ignite.EventAppRunning)
+	for i := 0; i < n; i++ {
+		assertKind(1+i, ignite.EventUnitStart)
+		if got, want := events[1+i].Unit, fmt.Sprintf("u%02d", i); got != want {
+			t.Fatalf("UnitStart 顺序错：got %q, want %q", got, want)
+		}
+		assertKind(1+n+i, ignite.EventUnitExit)
+	}
+	assertKind(1+2*n, ignite.EventAppDraining)
+	assertKind(2+2*n, ignite.EventAppStopping)
+	for i := 0; i < n; i++ {
+		assertKind(3+2*n+i, ignite.EventUnitShutdown)
+		if got, want := events[3+2*n+i].Unit, fmt.Sprintf("u%02d", i); got != want {
+			t.Fatalf("UnitShutdown 顺序错：got %q, want %q", got, want)
+		}
+		assertKind(3+3*n+i, ignite.EventUnitShutdownDone)
+	}
+	assertKind(3+4*n, ignite.EventAppClosing)
+	assertKind(4+4*n, ignite.EventAppExited)
+}
+
+func kindsOf(evs []ignite.Event) []string {
+	out := make([]string, len(evs))
+	for i, ev := range evs {
+		out[i] = ev.Kind.String()
+	}
+	return out
+}
+
+func TestRun_NaturalCompletionRunsDrainFnsWithoutWindow(t *testing.T) {
+	var o order
+	start := time.Now()
+	err := ignite.Run(context.Background(), []ignite.Unit{
+		ignite.UnitFunc(func(ctx context.Context) error { return nil }),
+	},
+		ignite.WithSignals(), ignite.WithLogger(discardLog),
+		ignite.WithDrainTimeout(500*time.Millisecond), // 窗口只在优雅路径等，自然完成不等这 500ms
+		ignite.WithDrainFuncTimeout(time.Second),
+		ignite.WithDrain(func(dctx context.Context) error {
+			time.Sleep(20 * time.Millisecond)
+			o.add("drain")
+			return nil
+		}),
+		ignite.WithClosers(ignite.CloseFunc(func(ctx context.Context) error {
+			o.add("close")
+			return nil
+		})),
+	)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	if elapsed >= 450*time.Millisecond {
+		t.Errorf("自然完成不应空等 DrainTimeout 传播窗口，实际耗时 %s", elapsed)
+	}
+	if !(o.indexOf("drain") >= 0 && o.indexOf("drain") < o.indexOf("close")) {
+		t.Errorf("自然完成应先执行 drain 函数再关闭资源，记录：%v", o.snapshot())
+	}
+}
+
+func TestRun_PanicStackIncludedEverywhere(t *testing.T) {
+	// Shutdown panic + Closer panic（Run 正常返回走自然完成路径）
+	u := ignite.NewUnit(
+		func(ctx context.Context) error { return nil },
+		func(ctx context.Context) error { panic("shutdown-boom") },
+	)
+	c := ignite.CloseFunc(func(ctx context.Context) error { panic("close-boom") })
+
+	err := ignite.Run(context.Background(), []ignite.Unit{u},
+		ignite.WithSignals(), ignite.WithLogger(discardLog), ignite.WithClosers(c))
+	if err == nil {
+		t.Fatal("应有 panic 错误聚合返回")
+	}
+	s := err.Error()
+	for _, want := range []string{"unit #0 shutdown panicked: shutdown-boom", "closer 0 panicked: close-boom", "goroutine"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("错误信息缺少 %q：\n%s", want, s)
+		}
 	}
 }

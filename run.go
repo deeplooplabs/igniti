@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"sync"
-	"sync/atomic"
+	"time"
 )
 
 // ErrNoUnits 在 units 为空时返回（不空等）。
@@ -21,20 +21,33 @@ const (
 	triggerCompleted
 )
 
+type outcome struct {
+	idx         int
+	err         error
+	ctxCanceled bool // u.Run 返回时 workCtx 是否已被框架取消
+}
+
 // Run 并发运行全部 units 并阻塞至关停流程结束。
 //
 // 触发源：OS 信号 / 调用方取消 ctx（优雅）；任一 Run 返回非 nil error 或 panic（异常）；
 // 所有 Run 都返回 nil（自然完成）。
 //
-// 阶段：摘流 → drain 窗口 → 停止（cancelWork + 并发 Shutdown + 有界等待）→ LIFO 关资源 → 返回。
-// 返回时间上界 = DrainTimeout + ShutdownTimeout + CloseTimeout，与 unit 数量无关。
+// 阶段：摘流 → drain → 停止（cancelWork + 并发 Shutdown + 有界等待，预算 ShutdownTimeout）
+// → LIFO 关资源（预算 CloseTimeout）→ 返回。
+// drain 阶段规则：drain 函数在优雅退出与自然完成时并发执行（预算 DrainFuncTimeout），异常失败跳过；
+// LB 传播窗口 DrainTimeout 只在优雅退出时等待（与自然完成的 drain 函数不同，窗口是为在线服务摘流预留的）。
+// 若 ctx 在 Run 开始前已取消，直接返回 ctx.Err()，不启动任何 unit。
+// 返回时间上界（自摘流起算，设 W=DrainTimeout，F=有 drain 函数时的 DrainFuncTimeout 否则 0）：
+//   - 优雅路径：max(W, F) + ShutdownTimeout + CloseTimeout
+//   - 自然完成路径：F + ShutdownTimeout + CloseTimeout
+//   - 异常失败路径：ShutdownTimeout + CloseTimeout
 //
+// 上界与 unit 数量无关（各 unit 并发处理；Closer 之间串行但共享同一个 CloseTimeout）。
 // 外部停止只需要取消传给 Run 的 ctx；不需要任何框架专属的 Stop 方法。
 func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	if ctx == nil {
 		return errors.New("ignite: nil context")
 	}
-	o := newOptions(opts...)
 	if len(units) == 0 {
 		return ErrNoUnits
 	}
@@ -43,6 +56,12 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 			return fmt.Errorf("ignite: units[%d] is nil", i)
 		}
 	}
+	// 启动前已取消：按 Go 惯例快速失败，不把服务拉起来再立刻杀掉。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	o := newOptions(opts...)
 
 	// —— 外部触发源：OS 信号 + 调用方 ctx ——
 	sigCtx := ctx
@@ -59,30 +78,35 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 
 	em := newEmitter(o.eventSinks, o.logger)
 
+	labels := make([]string, len(units))
+	for i, u := range units {
+		labels[i] = unitLabel(u, i)
+	}
+
 	if o.health != nil {
 		o.health.setRunning()
 	}
 	em.emit(EventAppRunning, "", nil)
 
-	// —— 阶段 0：并发启动全部 unit ——
-	type outcome struct {
-		idx int
-		err error
-	}
+	// —— 阶段 0：并发启动全部 unit（UnitStart 在主 goroutine 按序同步发出）——
 	results := make(chan outcome, len(units))
+	for i := range units {
+		em.emit(EventUnitStart, labels[i], nil)
+	}
 	for i, u := range units {
 		go func(i int, u Unit) {
-			label := unitLabel(u, i)
-			em.emit(EventUnitStart, label, nil)
-			err := safeRun(u, workCtx, label)
-			em.emit(EventUnitExit, label, err)
-			results <- outcome{i, err}
+			err := safeRun(u, workCtx, labels[i])
+			// 在 Run 刚返回时采样 workCtx 是否已被框架取消，用于后续精确归一化。
+			canceled := workCtx.Err() != nil
+			em.emit(EventUnitExit, labels[i], err)
+			results <- outcome{idx: i, err: err, ctxCanceled: canceled}
 		}(i, u)
 	}
 
 	// —— 等待第一个触发事件 ——
 	pending := len(units)
 	runErrs := make([]error, len(units))
+	runCanceled := make([]bool, len(units))
 	var (
 		trigger    triggerKind
 		triggerIdx = -1
@@ -97,7 +121,8 @@ wait:
 		case r := <-results:
 			pending--
 			runErrs[r.idx] = r.err
-			if r.err != nil { // 等待阶段 workCtx 从未被取消，任何非 nil 都是真失败
+			runCanceled[r.idx] = r.ctxCanceled
+			if r.err != nil { // 等待阶段 workCtx 从未被框架取消，任何非 nil 都是真失败
 				trigger, triggerIdx, triggerErr = triggerFailed, r.idx, r.err
 				break wait
 			}
@@ -108,76 +133,77 @@ wait:
 		}
 	}
 
-	// —— 阶段 1：摘流（workCtx 不动，在途请求照常处理）——
+	// —— 阶段 1：摘流（readiness 置失败；workCtx 不动，在途请求照常处理）——
 	if o.health != nil {
 		o.health.setDraining()
 	}
 	em.emit(EventAppDraining, "", nil)
 
-	// —— 阶段 2：drain ——
-	// 两个旋钮分开：drain 函数 = 把注销动作做完（失败只记录）；
-	// DrainTimeout = 给 LB 留多久传播时间（0 = 不等待）。
-	if len(o.drainFns) > 0 || o.drainTimeout > 0 {
-		budget := o.drainTimeout
-		if budget <= 0 {
-			budget = defaultDrainBudget
-		}
-		drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(sigCtx), budget)
-		var wg sync.WaitGroup
-		for _, fn := range o.drainFns {
-			if fn == nil {
-				continue
-			}
-			wg.Add(1)
-			go func(fn func(context.Context) error) {
-				defer wg.Done()
-				if err := safeDrain(fn, drainCtx); err != nil {
-					o.logger.Error("ignite: drain func failed", "err", err)
-				}
-			}(fn)
-		}
-		if trigger == triggerGraceful && o.drainTimeout > 0 {
-			<-drainCtx.Done() // 等满窗口：给 LB 传播时间
-		}
-		waitBounded(&wg, drainCtx) // 函数没跑完也不阻塞关停
-		cancelDrain()
-	}
+	// —— 阶段 2：drain（drain 函数在优雅/自然完成时跑；传播窗口只在优雅路径等）——
+	runDrain(o, sigCtx, trigger)
 
 	// —— 阶段 3：停止（一个预算，三件事）——
 	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(sigCtx), o.shutdownTimeout)
 	defer cancelStop()
 
 	em.emit(EventAppStopping, "", nil)
-	cancelWork(triggerErr) // 唯一的停止信号；cause 让 unit 能读到"为什么停"
 
+	// 停止原因经 context.Cause(workCtx) 传给 unit：失败传触发错误，优雅传调用方取消原因。
+	var cause error
+	switch trigger {
+	case triggerFailed:
+		cause = triggerErr
+	case triggerGraceful:
+		cause = context.Cause(sigCtx)
+		if cause == nil {
+			cause = context.Canceled
+		}
+	default: // triggerCompleted：所有 unit 已自然完成，此时 cancelWork 只为兜底清理
+		cause = context.Canceled
+	}
+	cancelWork(cause)
+
+	// UnitShutdown 在主 goroutine 按序同步发出，保证先于任何实际 Shutdown 调用。
+	for i := range units {
+		em.emit(EventUnitShutdown, labels[i], nil)
+	}
 	shutdownErrs := make([]error, len(units))
-	var shutdownWG sync.WaitGroup
-	var shutdownRunning atomic.Int32
+	shutdownDone := make(chan struct{}, len(units))
 	for i, u := range units {
-		shutdownWG.Add(1)
-		shutdownRunning.Add(1)
 		go func(i int, u Unit) {
-			defer shutdownWG.Done()
-			defer shutdownRunning.Add(-1)
-			label := unitLabel(u, i)
-			em.emit(EventUnitShutdown, label, nil)
-			err := safeShutdown(u, stopCtx, label)
-			shutdownErrs[i] = err
-			em.emit(EventUnitStopped, label, err)
+			err := safeShutdown(u, stopCtx, labels[i])
+			shutdownErrs[i] = err // 每个 goroutine 写独立下标，主 goroutine 在收到完成通知后读取，无竞争
+			em.emit(EventUnitShutdownDone, labels[i], err)
+			shutdownDone <- struct{}{}
 		}(i, u)
 	}
 
+	shutdownFinished := 0
 collect:
-	for pending > 0 {
+	for pending > 0 || shutdownFinished < len(units) {
 		select {
 		case r := <-results:
 			pending--
 			runErrs[r.idx] = r.err
+			runCanceled[r.idx] = r.ctxCanceled
+		case <-shutdownDone:
+			shutdownFinished++
 		case <-stopCtx.Done():
-			break collect // 预算耗尽：记录未退出数量，不等
+			// 预算到期：先把已到达的结果非阻塞排空，避免 select 随机性把期限内已退出的 unit 误报为超时。
+			for {
+				select {
+				case r := <-results:
+					pending--
+					runErrs[r.idx] = r.err
+					runCanceled[r.idx] = r.ctxCanceled
+				case <-shutdownDone:
+					shutdownFinished++
+				default:
+					break collect
+				}
+			}
 		}
 	}
-	waitBounded(&shutdownWG, stopCtx)
 
 	// —— 阶段 4：关资源（LIFO，独立预算）——
 	em.emit(EventAppClosing, "", nil)
@@ -190,31 +216,118 @@ collect:
 		if c == nil {
 			continue
 		}
-		if err := closeBounded(c, closeCtx); err != nil {
-			closeErrs = append(closeErrs, fmt.Errorf("closer %d: %w", i, err))
+		if err := closeCtx.Err(); err != nil {
+			// 剩余预算已耗尽：不再向已过期的 ctx 塞任务，直接显式记录跳过原因。
+			closeErrs = append(closeErrs, fmt.Errorf("closer %d: skipped because close budget exhausted: %w", i, err))
+			continue
+		}
+		if err := closeBounded(c, fmt.Sprintf("closer %d", i), closeCtx); err != nil {
+			closeErrs = append(closeErrs, err)
 		}
 	}
 
 	// —— 阶段 5：归一化 + 聚合 ——
-	err := buildResult(trigger, triggerIdx, triggerErr, runErrs, shutdownErrs, closeErrs,
-		pending, shutdownRunning.Load(), sigCtx)
+	err := buildResult(trigger, triggerIdx, triggerErr, runErrs, runCanceled, shutdownErrs, closeErrs,
+		pending, len(units)-shutdownFinished, sigCtx)
 	em.emit(EventAppExited, "", err)
 	return err
+}
+
+// runDrain 执行 drain 阶段。异常失败路径直接跳过（不执行 drain 函数、不睡窗口）。
+func runDrain(o *options, parent context.Context, trigger triggerKind) {
+	if trigger == triggerFailed {
+		return
+	}
+	fns := make([]func(context.Context) error, 0, len(o.drainFns))
+	for _, fn := range o.drainFns {
+		if fn != nil {
+			fns = append(fns, fn)
+		}
+	}
+	hasFns := len(fns) > 0
+	waitWindow := trigger == triggerGraceful && o.drainTimeout > 0
+	if !waitWindow && !hasFns {
+		return
+	}
+
+	base := context.WithoutCancel(parent)
+
+	// drain 函数并发执行，预算独立于传播窗口；失败或超预算只记日志，不影响关停与返回值。
+	var fnsDoneC <-chan struct{}
+	if hasFns {
+		fnCtx, cancelFns := context.WithTimeout(base, o.drainFuncTimeout)
+		defer cancelFns()
+
+		var wg sync.WaitGroup
+		for _, fn := range fns {
+			wg.Add(1)
+			go func(fn func(context.Context) error) {
+				defer wg.Done()
+				if err := safeDrain(fn, fnCtx); err != nil {
+					o.logger.Error("ignite: drain func failed", "err", err)
+				}
+			}(fn)
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		fnsDoneC = done
+	}
+
+	// 窗口等待与 drain 函数等待并行（不是串行相加）。自然完成路径不睡窗口。
+	var winC <-chan time.Time
+	if waitWindow {
+		winTimer := time.NewTimer(o.drainTimeout)
+		defer winTimer.Stop()
+		winC = winTimer.C
+	}
+
+	stageBudget := o.drainTimeout
+	if hasFns && o.drainFuncTimeout > stageBudget {
+		stageBudget = o.drainFuncTimeout
+	}
+	stageTimer := time.NewTimer(stageBudget)
+	defer stageTimer.Stop()
+
+	winPending := winC != nil
+	fnsPending := fnsDoneC != nil
+	timedOut := false
+
+	for winPending || fnsPending {
+		select {
+		case <-winC:
+			winPending = false
+			winC = nil
+		case <-fnsDoneC:
+			fnsPending = false
+			fnsDoneC = nil
+		case <-stageTimer.C:
+			winPending = false
+			fnsPending = false
+			timedOut = true
+		}
+	}
+	if timedOut && fnsDoneC != nil {
+		o.logger.Warn("ignite: drain funcs did not finish within drain budget; proceeding to shutdown",
+			"drain_func_timeout", o.drainFuncTimeout)
+	}
 }
 
 func buildResult(
 	trigger triggerKind,
 	triggerIdx int,
 	triggerErr error,
-	runErrs, shutdownErrs []error,
-	closeErrs []error,
-	pending int,
-	shutdownRunning int32,
+	runErrs []error,
+	runCanceled []bool,
+	shutdownErrs, closeErrs []error,
+	pending, shutdownRunning int,
 	sigCtx context.Context,
 ) error {
 	var errs []error
 
-	// 异常触发错误：等待阶段 workCtx 从未被取消，所以它一定是真失败，不做归一化。
+	// 异常触发错误：发生在框架取消 workCtx 之前（或单元自身内部原因），一定是真失败，不做归一化。
 	if trigger == triggerFailed && triggerErr != nil {
 		errs = append(errs, triggerErr)
 	}
@@ -223,8 +336,9 @@ func buildResult(
 		if err == nil || i == triggerIdx {
 			continue
 		}
-		// 停止阶段框架取消了 workCtx，由此产生的 context.Canceled 视为正常退出。
-		if errors.Is(err, context.Canceled) {
+		// 仅当 unit 返回时 workCtx 已被框架取消，才把 context.Canceled 视为正常退出。
+		// 在 workCtx 未取消时自己返回的 Canceled（哪怕被包装）属于真实失败，保留上抛。
+		if runCanceled[i] && errors.Is(err, context.Canceled) {
 			continue
 		}
 		errs = append(errs, err)
@@ -260,7 +374,7 @@ func buildResult(
 func safeRun(u Unit, ctx context.Context, label string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("unit %s panicked: %v\n%s", label, r, debug.Stack())
+			err = panicErr("unit "+label, r)
 		}
 	}()
 	if e := u.Run(ctx); e != nil {
@@ -272,7 +386,7 @@ func safeRun(u Unit, ctx context.Context, label string) (err error) {
 func safeShutdown(u Unit, ctx context.Context, label string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("unit %s shutdown panicked: %v", label, r)
+			err = panicErr("unit "+label+" shutdown", r)
 		}
 	}()
 	if e := u.Shutdown(ctx); e != nil {
@@ -284,43 +398,35 @@ func safeShutdown(u Unit, ctx context.Context, label string) (err error) {
 func safeDrain(fn func(context.Context) error, ctx context.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("drain func panicked: %v", r)
+			err = panicErr("drain func", r)
 		}
 	}()
 	return fn(ctx)
 }
 
-// waitBounded 等 wg 或 ctx.Done()，先到先返回。返回 false 表示预算耗尽。
-// 预算耗尽时被放弃的 goroutine 会继续运行到自行返回 —— 这是有界关停的代价。
-func waitBounded(wg *sync.WaitGroup, ctx context.Context) bool {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+func panicErr(what string, r any) error {
+	return fmt.Errorf("%s panicked: %v\n%s", what, r, debug.Stack())
 }
 
 // closeBounded 在 goroutine 里调用 Close，保证单个卡死的资源不会拖住整个关停。
-func closeBounded(c Closer, ctx context.Context) error {
+// label 形如 "closer 2"，包含在错误信息中。Close 超时后其后端 goroutine 可能仍在后台运行。
+func closeBounded(c Closer, label string, ctx context.Context) error {
 	errCh := make(chan error, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				errCh <- fmt.Errorf("closer panicked: %v", r)
+				errCh <- panicErr(label, r)
 			}
 		}()
 		errCh <- c.Close(ctx)
 	}()
 	select {
 	case err := <-errCh:
-		return err
+		if err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("close did not return within budget: %w", ctx.Err())
+		return fmt.Errorf("%s: did not finish within budget: %w", label, ctx.Err())
 	}
 }

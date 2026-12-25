@@ -1,8 +1,8 @@
 // Package health 提供 ignite.Health 的 HTTP 呈现层。
 //
-// 核心只管状态与检查（Add / State / Check），路径、响应体、状态码、超时策略
+// 核心只管状态与检查（Add / State / Check / Report），路径、响应体、状态码、超时策略
 // 都在这里，因此可以独立演进；不用这个包也完全可以，自己读 h.State() 与
-// h.Check(ctx) 就能接 gRPC health、Prometheus、Consul。
+// h.Check(ctx) / h.Report(ctx) 就能接 gRPC health、Prometheus、Consul。
 package health
 
 import (
@@ -34,8 +34,8 @@ func WithCheckTimeout(d time.Duration) Option {
 }
 
 type statusResponse struct {
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks,omitempty"`
 }
 
 // LivenessHandler 返回存活探针：恒 200，只反映进程本身是否活着，
@@ -51,11 +51,14 @@ func LivenessHandler(h *ignite.Health) http.Handler {
 //	200  state == running 且全部检查项通过
 //	503  starting / draining / 任一检查项失败或超时
 //
-// 响应体形如 {"status":"ok"}、{"status":"draining"}、
-// {"status":"unhealthy","error":"postgres: connection refused"}。
+// 响应体形如：
 //
-// 注意：核心的 Check 返回 errors.Join，失败项已经带名字前缀；
-// 如果将来需要"逐项列出通过/失败"，需要在核心加一个返回结构化结果的 Report 方法。
+//	{"status":"ok","checks":{"postgres":"ok"}}
+//	{"status":"unhealthy","checks":{"postgres":"connection refused","redis":"ok"}}
+//	{"status":"draining"}
+//
+// 超时与取消由 WithCheckTimeout（默认 2s）控制的 ctx 决定：即使某个业务检查函数卡死不响应 ctx，
+// 本 handler 也会在预算到期时按时返回 503，未完成项在 checks 里标记为 context deadline exceeded。
 func ReadinessHandler(h *ignite.Health, opts ...Option) http.Handler {
 	o := &options{checkTimeout: DefaultCheckTimeout}
 	for _, fn := range opts {
@@ -77,11 +80,25 @@ func ReadinessHandler(h *ignite.Health, opts ...Option) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), o.checkTimeout)
 		defer cancel()
 
-		if err := h.Check(ctx); err != nil {
-			write(w, http.StatusServiceUnavailable, statusResponse{Status: "unhealthy", Error: err.Error()})
+		report := h.Report(ctx)
+		healthy := true
+		var checks map[string]string
+		if len(report) > 0 {
+			checks = make(map[string]string, len(report))
+			for name, err := range report {
+				if err != nil {
+					healthy = false
+					checks[name] = err.Error()
+				} else {
+					checks[name] = "ok"
+				}
+			}
+		}
+		if !healthy {
+			write(w, http.StatusServiceUnavailable, statusResponse{Status: "unhealthy", Checks: checks})
 			return
 		}
-		write(w, http.StatusOK, statusResponse{Status: "ok"})
+		write(w, http.StatusOK, statusResponse{Status: "ok", Checks: checks})
 	})
 }
 

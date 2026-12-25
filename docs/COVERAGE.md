@@ -1,6 +1,6 @@
 # lynx 功能集 → ignite 表达能力复核
 
-> 结论：**核心不需要新增任何概念。** lynx v1.22.0 的全部能力都能由「核心（`Unit` / `Closer` / `Health` / `Event` / `Run` + 9 个选项）+ `contrib/` 子包」表达。D1–D5 已全部决议（见 §6）。
+> 结论：**核心不需要新增任何概念。** lynx v1.22.0 的全部能力都能由「核心（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）+ `contrib/` 子包」表达。D1–D5 已全部决议（见 §6）。
 > 盘点方式：读 `go.work`（11 模块）、全仓导出符号清单，以及 `ordered.go` / `clock.go` / `debug/debug.go` / `lynxtest/lynxtest.go` 原文。
 
 ## 0. 盘点口径
@@ -124,7 +124,7 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 
 ## 7. 结论
 
-核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 9 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `eventbus` / `health` / `http` / `grpc` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging` / `telemetry` / `debug`）。
+核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `eventbus` / `health` / `http` / `grpc` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging` / `telemetry` / `debug`）。
 
 其中纯标准库的轻量适配（`http` / `health` / `clock` / `ordered`）合并进核心扩展 module `contrib`，其余各自独立 `go.mod`（module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
@@ -136,7 +136,7 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 |---|---|---|---|
 | `ignite`（核心）+ `ignitetest` | 核心 module | 无 | 已实现（测试含 `-race`） |
 | `contrib/http` | 核心扩展 module `contrib` | 无 | 已实现 |
-| `contrib/health` | 核心扩展 module `contrib` | 无（import 核心） | 已实现（待办：`Report` 逐项 checks map） |
+| `contrib/health` | 核心扩展 module `contrib` | 无（import 核心） | 已实现（已接入核心 `Report`，输出逐项 `checks` map；卡死检查项按超时返回 503） |
 | `contrib/ordered` | 核心扩展 module `contrib` | 无 | 已实现 |
 | `contrib/debug` | 核心扩展 module `contrib` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
 | `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
