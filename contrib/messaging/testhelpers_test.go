@@ -80,6 +80,7 @@ type fakeReceiver struct {
 	startErr    error
 	nilStream   bool
 	closeErr    error
+	closeFn     func(ctx context.Context) error
 	pumpFn      func(ctx context.Context, msgCh chan<- *messaging.Message, errCh chan<- error)
 
 	mu      sync.Mutex
@@ -152,6 +153,9 @@ func (r *fakeReceiver) Close(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	if r.closeFn != nil {
+		return r.closeFn(ctx)
+	}
 	if !started || done == nil {
 		return r.closeErr
 	}
@@ -206,16 +210,14 @@ func newClosedPair() (<-chan *messaging.Message, <-chan error) {
 	return mc, ec
 }
 
-func mustSubscriber(t interface {
+func mustSubscribe(t interface {
 	Helper()
 	Fatalf(string, ...any)
-}, sm *messaging.SubscriberManager, logical string, h messaging.HandlerFunc, opts ...messaging.SubscribeOption) *messaging.Subscriber {
+}, sm *messaging.SubscriberManager, logical string, h messaging.HandlerFunc, opts ...messaging.SubscribeOption) {
 	t.Helper()
-	s, err := sm.Subscribe(logical, h, opts...)
-	if err != nil {
+	if err := sm.Subscribe(logical, h, opts...); err != nil {
 		t.Fatalf("Subscribe(%q) failed: %v", logical, err)
 	}
-	return s
 }
 
 // startManager 在后台启动 sm.Run，返回结果通道（带缓冲 1，绝不泄漏）。

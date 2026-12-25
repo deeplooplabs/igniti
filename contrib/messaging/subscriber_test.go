@@ -21,16 +21,16 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 	t.Run("未知/重复 topic、nil handler、选项校验", func(t *testing.T) {
 		r1 := newFakeReceiver(false)
 		sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("orders"): r1,
+			messaging.NewTopic("orders", "orders"): r1,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sm.Subscribe("unknown", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrUnknownTopic) {
+		if err := sm.Subscribe("unknown", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrUnknownTopic) {
 			t.Fatalf("want ErrUnknownTopic, got %v", err)
 		}
-		if _, err := sm.Subscribe("orders", nil); !errors.Is(err, messaging.ErrNilHandler) {
-			t.Fatalf("want ErrNilHandler, got %v", err)
+		if err := sm.Subscribe("orders", nil); err == nil {
+			t.Fatal("nil handler must fail")
 		}
 
 		badOpts := []messaging.SubscribeOption{
@@ -38,57 +38,79 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 			messaging.WithConcurrency(-2),
 			messaging.WithDrainTimeout(-time.Second),
 			messaging.WithBuffer(-1),
-			messaging.WithOverflow(messaging.OverflowDrop),     // 未配 Buffer
 			messaging.WithOrdering(messaging.OrderByPartition), // 未声明分区能力
 			messaging.WithAckMode(messaging.AckMode(99)),
 			messaging.WithOrdering(messaging.OrderingMode(99)),
-			messaging.WithOverflow(messaging.OverflowPolicy(99)),
 		}
 		for i, opt := range badOpts {
-			if _, err := sm.Subscribe("orders", func(context.Context, *messaging.Message) error { return nil }, opt); err == nil {
+			if err := sm.Subscribe("orders", func(context.Context, *messaging.Message) error { return nil }, opt); err == nil {
 				t.Fatalf("bad option #%d should fail validation", i)
 			}
 		}
 
-		mustSubscriber(t, sm, "orders", func(context.Context, *messaging.Message) error { return nil })
-		if _, err := sm.Subscribe("orders", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrDuplicateSubscription) {
+		mustSubscribe(t, sm, "orders", func(context.Context, *messaging.Message) error { return nil })
+		if err := sm.Subscribe("orders", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrDuplicateSubscription) {
 			t.Fatalf("want ErrDuplicateSubscription, got %v", err)
 		}
-		// OrderByPartition 在声明了分区能力的引擎上允许
 		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("p"): newFakeReceiver(true),
+			messaging.NewTopic("p", "p"): newFakeReceiver(true),
 		})
-		mustSubscriber(t, sm2, "p", func(context.Context, *messaging.Message) error { return nil },
+		mustSubscribe(t, sm2, "p", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
 		_ = sm2.Shutdown(ctx)
 		_ = sm.Shutdown(ctx)
 	})
 
+	t.Run("WithReceiverCloseTimeout：显式 0 为零预算不折叠成默认值，负数构造报错且清理 Receiver", func(t *testing.T) {
+		rNeg := newFakeReceiver(false)
+		_, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+			messaging.NewTopic("neg", "neg"): rNeg,
+		}, messaging.WithReceiverCloseTimeout(-time.Millisecond))
+		if err == nil {
+			t.Fatal("negative WithReceiverCloseTimeout must fail construction")
+		}
+		if rNeg.closeCount() != 1 {
+			t.Fatalf("failed construction must close receiver once, got %d", rNeg.closeCount())
+		}
+
+		// 显式 0 预算：Close 内 select ctx.Done() 立即到期；若错误地折叠成默认 10s 这里就不会报超时。
+		rZero := newFakeReceiver(false)
+		rZero.closeFn = func(c context.Context) error { <-c.Done(); return c.Err() }
+		smZero, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+			messaging.NewTopic("z", "z"): rZero,
+		}, messaging.WithReceiverCloseTimeout(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustSubscribe(t, smZero, "z", func(context.Context, *messaging.Message) error { return nil })
+		runDone := startManager(ctx, smZero)
+		time.Sleep(30 * time.Millisecond)
+		start := time.Now()
+		_ = smZero.Shutdown(ctx)
+		runErr := recvWithTimeout(t, runDone, 2*time.Second, "Run exit with zero close budget")
+		if time.Since(start) > time.Second || runErr == nil || !errors.Is(runErr, context.DeadlineExceeded) {
+			t.Fatalf("explicit close timeout 0 must yield immediate DeadlineExceeded, elapsed=%s err=%v", time.Since(start), runErr)
+		}
+	})
+
 	t.Run("Subscribe 状态门禁、空订阅 Run、重复 Run", func(t *testing.T) {
 		r := newFakeReceiver(false)
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a"): r})
-		emptySm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b"): newFakeReceiver(false)})
-		emptyRunDone := startManager(ctx, emptySm)
-		err := recvWithTimeout(t, emptyRunDone, 3*time.Second, "empty manager Run")
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a", "a"): r})
+		emptySm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): newFakeReceiver(false)})
+		err := recvWithTimeout(t, startManager(ctx, emptySm), 3*time.Second, "empty manager Run")
 		if !errors.Is(err, messaging.ErrNoSubscriptions) {
 			t.Fatalf("want ErrNoSubscriptions, got %v", err)
 		}
-		// 空订阅 Run 失败也关闭了持有的 Receiver（不泄漏）
-		if newR := r; newR.closeCount() != 0 {
-			t.Fatalf("unexpected close on unrelated manager")
-		}
 
-		mustSubscriber(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
 		runDone := startManager(ctx, sm)
-		// 轮询直到 Subscribe 返回 ErrSubscriberRunning（证明 Run 已把状态切到 running）
 		waitCond(t, 2*time.Second, func() bool {
-			_, err := sm.Subscribe("a", func(context.Context, *messaging.Message) error { return nil })
-			return errors.Is(err, messaging.ErrSubscriberRunning)
+			err := sm.Subscribe("a", func(context.Context, *messaging.Message) error { return nil })
+			return err != nil && strings.Contains(err.Error(), "running")
 		}, "running state gate")
 
-		// 重复 Run 报 ErrAlreadyStarted
-		if err := sm.Run(ctx); !errors.Is(err, messaging.ErrAlreadyStarted) {
-			t.Fatalf("second Run want ErrAlreadyStarted, got %v", err)
+		if err := sm.Run(ctx); err == nil || !strings.Contains(err.Error(), "already started") {
+			t.Fatalf("second Run want already started error, got %v", err)
 		}
 
 		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -99,22 +121,22 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		if err := recvWithTimeout(t, runDone, 3*time.Second, "Run exit"); err != nil {
 			t.Fatalf("graceful Run want nil error, got %v", err)
 		}
-		if _, err := sm.Subscribe("a", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrSubscriberClosed) {
-			t.Fatalf("after close Subscribe want ErrSubscriberClosed, got %v", err)
+		if err := sm.Subscribe("a", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrClosed) {
+			t.Fatalf("after close Subscribe want ErrClosed, got %v", err)
 		}
-		if err := sm.Run(ctx); !errors.Is(err, messaging.ErrSubscriberClosed) {
-			t.Fatalf("after close Run want ErrSubscriberClosed, got %v", err)
+		if err := sm.Run(ctx); !errors.Is(err, messaging.ErrClosed) {
+			t.Fatalf("after close Run want ErrClosed, got %v", err)
 		}
 	})
 
 	t.Run("Receiver 所有权：构造失败清理、运行全程每个 Receiver 恰好关闭一次", func(t *testing.T) {
 		shared := newFakeReceiver(false)
 		_, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a"): shared,
-			messaging.NewTopic("b"): shared,
+			messaging.NewTopic("a", "a"): shared,
+			messaging.NewTopic("b", "b"): shared,
 		})
-		if !errors.Is(err, messaging.ErrDuplicateHandle) {
-			t.Fatalf("want ErrDuplicateHandle, got %v", err)
+		if err == nil {
+			t.Fatal("duplicate receiver instance must fail")
 		}
 		if shared.closeCount() != 1 {
 			t.Fatalf("shared receiver must be closed once on duplicate cleanup, got %d", shared.closeCount())
@@ -122,18 +144,18 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 
 		rA, rB, rUnsub := newFakeReceiver(false), newFakeReceiver(false), newFakeReceiver(false)
 		sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a"): rA,
-			messaging.NewTopic("b"): rB,
-			messaging.NewTopic("u"): rUnsub, // 未 Subscribe 的 Receiver 也由 Manager 负责关闭
+			messaging.NewTopic("a", "a"): rA,
+			messaging.NewTopic("b", "b"): rB,
+			messaging.NewTopic("u", "u"): rUnsub,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		mustSubscriber(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
-		mustSubscriber(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
 
 		runDone := startManager(ctx, sm)
-		time.Sleep(30 * time.Millisecond) // 让两个订阅进入 Receive
+		time.Sleep(30 * time.Millisecond)
 		var wg sync.WaitGroup
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
@@ -157,7 +179,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 
 	t.Run("AckAuto 成功自动 Ack，失败默认不 Ack 且 fail-fast 停全部订阅", func(t *testing.T) {
 		r1, r2 := newFakeReceiver(false), newFakeReceiver(false)
-		var ack1, ack2 atomic.Int32
+		var ack1 atomic.Int32
 		r1.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
 			m := messaging.NewMessage([]byte("bad"))
 			m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error { ack1.Add(1); return nil }))
@@ -170,7 +192,6 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}
 		r2.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
 			m := messaging.NewMessage([]byte("good"))
-			m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error { ack2.Add(1); return nil }))
 			select {
 			case msgCh <- m:
 			case <-pctx.Done():
@@ -179,15 +200,14 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			<-pctx.Done()
 		}
 		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a"): r1,
-			messaging.NewTopic("b"): r2,
+			messaging.NewTopic("a", "a"): r1,
+			messaging.NewTopic("b", "b"): r2,
 		})
 		hErr := errors.New("handler boom")
-		mustSubscriber(t, sm, "a", func(context.Context, *messaging.Message) error { return hErr })
-		mustSubscriber(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return hErr })
+		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
 
-		runDone := startManager(ctx, sm)
-		err := recvWithTimeout(t, runDone, 3*time.Second, "fail-fast Run exit")
+		err := recvWithTimeout(t, startManager(ctx, sm), 3*time.Second, "fail-fast Run exit")
 		if !errors.Is(err, hErr) {
 			t.Fatalf("Run should return handler error, got %v", err)
 		}
@@ -199,23 +219,20 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}
 	})
 
-	t.Run("AckManual：未确认报 ErrNotAcknowledged、Nack 报 ErrNacked；ErrorHandler 接管后正常 Ack 并继续消费", func(t *testing.T) {
+	t.Run("AckManual：未 Ack 报 ErrNotAcknowledged 交 ErrorHandler，Ack 幂等不重复，失败后重试 Ack 可成功", func(t *testing.T) {
 		r := newFakeReceiver(false)
 		msgs := []*messaging.Message{
-			messaging.NewMessage([]byte("ok")),   // handler 显式 Ack
+			messaging.NewMessage([]byte("ok")),   // handler 显式 Ack（连调两次验证幂等）
 			messaging.NewMessage([]byte("none")), // handler 不 Ack -> ErrNotAcknowledged -> ErrorHandler 返回 nil -> 自动 Ack
-			messaging.NewMessage([]byte("nack")), // handler Nack -> ErrNacked -> ErrorHandler 返回 nil -> 复位 Nack 后 Ack
-			messaging.NewMessage([]byte("last")), // 显式 Ack，证明前两条处理后订阅没有退出、位点没卡死
+			messaging.NewMessage([]byte("fail")), // handler 返回错误 -> ErrorHandler 返回 nil -> 自动 Ack
 		}
 		var mu sync.Mutex
 		acked := make(map[string]int)
-		for i, m := range msgs {
-			i := i
+		for _, m := range msgs {
 			m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error {
 				mu.Lock()
 				acked[string(m.Payload)]++
 				mu.Unlock()
-				_ = i
 				return nil
 			}))
 		}
@@ -231,31 +248,32 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}
 
 		var ehErrs []error
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("m"): r},
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("m", "m"): r},
 			messaging.WithErrorHandler(func(ctx context.Context, m *messaging.Message, err error) error {
 				mu.Lock()
 				ehErrs = append(ehErrs, err)
 				mu.Unlock()
-				return nil // 妥善处理，返回 nil 后框架必须 Ack 推进位点
+				return nil
 			}),
 		)
-		mustSubscriber(t, sm, "m", func(c context.Context, m *messaging.Message) error {
-			switch string(m.Payload) {
-			case "nack":
-				return m.Nack(c)
-			case "none":
-				return nil
-			default:
+		mustSubscribe(t, sm, "m", func(c context.Context, m *messaging.Message) error {
+			if string(m.Payload) == "fail" {
+				return errors.New("explicit handler failure")
+			}
+			if string(m.Payload) == "ok" {
+				// 连调两次 Ack，第二次必须是幂等 no-op，底层只被调用一次
+				_ = m.Ack(c)
 				return m.Ack(c)
 			}
+			return nil
 		}, messaging.WithAckMode(messaging.AckManual))
 
 		runDone := startManager(ctx, sm)
 		waitCond(t, 2*time.Second, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
-			return acked["ok"] == 1 && acked["none"] == 1 && acked["nack"] == 1
-		}, "three messages handled")
+			return acked["ok"] == 1 && acked["none"] == 1 && acked["fail"] == 1
+		}, "three messages settled")
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if err := sm.Shutdown(sctx); err != nil {
@@ -265,30 +283,48 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		var sawNotAck, sawNack bool
+		var sawNotAck bool
 		for _, e := range ehErrs {
 			if errors.Is(e, messaging.ErrNotAcknowledged) {
 				sawNotAck = true
 			}
-			if errors.Is(e, messaging.ErrNacked) {
-				sawNack = true
-			}
 		}
-		if len(ehErrs) != 2 || !sawNotAck || !sawNack {
+		if len(ehErrs) != 2 || !sawNotAck {
 			t.Fatalf("unexpected ErrorHandler errors: %v", ehErrs)
 		}
-		for _, k := range []string{"ok", "none", "nack"} {
+		for _, k := range []string{"ok", "none", "fail"} {
 			if acked[k] != 1 {
 				t.Fatalf("message %s ack count = %d, want 1", k, acked[k])
 			}
 		}
 	})
 
+	t.Run("Message.Ack 底层失败返回错误且保持未确认状态，可再次 Ack 成功", func(t *testing.T) {
+		m := messaging.NewMessage([]byte("x"))
+		var calls atomic.Int32
+		boom := errors.New("commit rpc failed")
+		m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error {
+			if calls.Add(1) == 1 {
+				return boom
+			}
+			return nil
+		}))
+		if err := m.Ack(ctx); !errors.Is(err, boom) {
+			t.Fatalf("first Ack should return underlying error, got %v", err)
+		}
+		if err := m.Ack(ctx); err != nil {
+			t.Fatalf("retry Ack should succeed, got %v", err)
+		}
+		_ = m.Ack(ctx)
+		if calls.Load() != 2 {
+			t.Fatalf("underlying ack called %d times, want 2", calls.Load())
+		}
+	})
+
 	t.Run("DLQErrorHandler：成功发死信后原消息 Ack 且订阅继续；死信 topic 未注册则不 Ack 停订阅", func(t *testing.T) {
-		ps, origSender := &fakeSender{}, &fakeSender{}
+		ps := &fakeSender{}
 		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("orders.DLT"): ps,
-			messaging.NewTopic("orders"):     origSender,
+			messaging.NewTopic("orders.DLT", "orders.DLT"): ps,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -312,10 +348,10 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			<-pctx.Done()
 		}
 
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders"): r},
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r},
 			messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "")))
 		processed := make(chan string, 2)
-		mustSubscriber(t, sm, "orders", func(_ context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "orders", func(_ context.Context, m *messaging.Message) error {
 			processed <- string(m.Payload)
 			if strings.Contains(string(m.Payload), "bad") {
 				return errors.New("poison pill")
@@ -340,7 +376,6 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		_ = sm.Shutdown(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 
-		// 未注册死信 topic 时不能 Ack 原消息
 		r2 := newFakeReceiver(false)
 		var ack2 atomic.Int32
 		r2.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
@@ -353,9 +388,9 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders"): r2},
+		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r2},
 			messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "not-registered.DLT")))
-		mustSubscriber(t, sm2, "orders", func(context.Context, *messaging.Message) error { return errors.New("fail") })
+		mustSubscribe(t, sm2, "orders", func(context.Context, *messaging.Message) error { return errors.New("fail") })
 		err = recvWithTimeout(t, startManager(ctx, sm2), 3*time.Second, "Run exit when DLQ missing")
 		if !errors.Is(err, messaging.ErrUnknownTopic) || ack2.Load() != 0 {
 			t.Fatalf("DLQ failure must not ack original: err=%v acks=%d", err, ack2.Load())
@@ -380,10 +415,10 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r},
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r},
 			messaging.WithErrorHandler(func(context.Context, *messaging.Message, error) error { ehCalls.Add(1); return nil }))
 		var attempts atomic.Int32
-		mustSubscriber(t, sm, "t", func(context.Context, *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(context.Context, *messaging.Message) error {
 			if attempts.Add(1) < 3 {
 				return errors.New("transient")
 			}
@@ -399,6 +434,29 @@ func TestRetryPanicAndTyped(t *testing.T) {
 		defer cancel()
 		_ = sm.Shutdown(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
+	})
+
+	t.Run("Retry 边界语义明确：maxAttempts<=1 不重试，delay<=0 立即重试不等待", func(t *testing.T) {
+		var once atomic.Int32
+		h := messaging.Retry(0, -time.Hour)(func(context.Context, *messaging.Message) error {
+			once.Add(1)
+			return errors.New("fail")
+		})
+		_ = h(ctx, messaging.NewMessage([]byte("x")))
+		if once.Load() != 1 {
+			t.Fatalf("maxAttempts=0 must execute exactly 1 time, got %d", once.Load())
+		}
+
+		var fast atomic.Int32
+		start := time.Now()
+		h2 := messaging.Retry(3, -time.Second)(func(context.Context, *messaging.Message) error {
+			fast.Add(1)
+			return errors.New("fail")
+		})
+		_ = h2(ctx, messaging.NewMessage([]byte("x")))
+		if fast.Load() != 3 || time.Since(start) > 500*time.Millisecond {
+			t.Fatalf("negative delay must retry immediately 3 times, got n=%d elapsed=%s", fast.Load(), time.Since(start))
+		}
 	})
 
 	t.Run("内建 panic 兜底：无需 Recover 中间件不崩进程，Retry 可重试 panic，错误串不带堆栈但日志带堆栈", func(t *testing.T) {
@@ -417,14 +475,14 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			<-pctx.Done()
 		}
 		var ehErr string
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r},
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r},
 			messaging.WithSubscriberLogger(logger),
 			messaging.WithErrorHandler(func(_ context.Context, _ *messaging.Message, err error) error {
 				ehErr = err.Error()
 				return nil
 			}))
 		var n atomic.Int32
-		mustSubscriber(t, sm, "t", func(context.Context, *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(context.Context, *messaging.Message) error {
 			panic(fmt.Sprintf("kaboom-%d", n.Add(1)))
 		}, messaging.WithMiddleware(messaging.Retry(2, 0)))
 
@@ -464,21 +522,17 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			<-pctx.Done()
 		}
 		var ehCount atomic.Int32
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders"): r},
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r},
 			messaging.WithErrorHandler(func(_ context.Context, _ *messaging.Message, err error) error {
 				ehCount.Add(1)
-				return nil // 跳过解码失败的毒消息
+				return nil
 			}))
 		got := make(chan string, 2)
-		sub, err := messaging.SubscribeTyped(sm, "orders", func(_ context.Context, tm *messaging.TypedMessage[Order]) error {
+		if err := messaging.SubscribeTyped(sm, "orders", func(_ context.Context, tm *messaging.TypedMessage[Order]) error {
 			got <- tm.Payload.ID + "|" + tm.Key + "|" + string(tm.Message.Payload)
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			t.Fatal(err)
-		}
-		if sub.Topic().Logical() != "orders" || sub.AckMode() != messaging.AckAuto {
-			t.Fatalf("unexpected subscriber metadata: %+v", sub)
 		}
 		runDone := startManager(ctx, sm)
 		first := recvWithTimeout(t, got, 2*time.Second, "typed message")

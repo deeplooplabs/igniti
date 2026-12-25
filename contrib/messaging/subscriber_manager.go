@@ -27,7 +27,7 @@ const (
 //
 // 职责与边界：
 //   - 持有 map[Topic]Receiver（构造即转移 Receiver 句柄所有权；Manager 负责在关停时恰好关闭每个句柄一次）；
-//   - 每个逻辑 topic 只允许一条 Subscribe（ErrDuplicateSubscription）；Group 在 Receiver 构造配置中固定，
+//   - 每个逻辑 topic 只允许一条 Subscribe（重复报 ErrDuplicateSubscription）；Group 在 Receiver 构造配置中固定，
 //     需要多份独立消费/广播时用不同 Group 的 Receiver 注册；
 //   - Subscribe 只能在 Run 前调用（注册表运行期不可变）；
 //   - 核心负责并发 worker、顺序落槽、排空窗口、Ack 协议、中间件、ErrorHandler/DLQ 与 fail-fast / 隔离策略；
@@ -49,8 +49,7 @@ type SubscriberManager struct {
 	handles        map[string]*receiverHandle // logical -> 句柄关闭包装
 	topics         map[string]Topic
 	receiverTopics []Topic // 按 logical/physical 排序，保证日志与关闭顺序稳定
-	subs           []*Subscriber
-	byLogical      map[string]*Subscriber
+	subs           []*subscriber
 
 	mu          sync.Mutex
 	state       subscriberState
@@ -67,7 +66,7 @@ type subscriberEntry struct {
 }
 
 type subscriptionResult struct {
-	sub *Subscriber
+	sub *subscriber
 	err error
 }
 
@@ -75,7 +74,7 @@ type subscriptionResult struct {
 //
 // 所有权：调用即接管 map 中全部非 nil Receiver。成功时由 Manager 在关停流程关闭；校验失败时 Manager 立即在
 // 有界预算内关闭全部非 nil Receiver 并把关闭错误 join 到返回错误里，调用方失败后不得再关闭它们。
-// 同一 Receiver 实例不能被登记到多个 Topic（报 ErrDuplicateHandle 并做清理）。
+// 同一 Receiver 实例不能被登记到多个 Topic（报错并做清理）。
 func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManagerOption) (*SubscriberManager, error) {
 	options := newSubscriberOptions(opts)
 
@@ -92,7 +91,10 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 
 	var errs []error
 	if options.isolationSet && options.isolation == nil {
-		errs = append(errs, ErrIsolationHandlerRequired)
+		errs = append(errs, errors.New("messaging: error isolation requires a non-nil subscription error handler"))
+	}
+	if options.closeTimeout < 0 {
+		errs = append(errs, fmt.Errorf("messaging: receiver close timeout must not be negative, got %s", options.closeTimeout))
 	}
 	seen := make(map[string]Topic, len(entries))
 	seenHandles := make(map[uintptr]Topic, len(entries))
@@ -102,18 +104,18 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 			continue
 		}
 		if prev, ok := seen[e.topic.logical]; ok {
-			errs = append(errs, fmt.Errorf("%w: %q registered for both %s and %s",
-				ErrDuplicateTopic, e.topic.logical, prev, e.topic))
+			errs = append(errs, fmt.Errorf("messaging: duplicate logical topic %q registered for both %s and %s",
+				e.topic.logical, prev, e.topic))
 			continue
 		}
 		seen[e.topic.logical] = e.topic
 		if isTypedNil(e.recv) {
-			errs = append(errs, fmt.Errorf("%w: topic %s", ErrNilReceiver, e.topic))
+			errs = append(errs, fmt.Errorf("messaging: receiver must not be nil for topic %s", e.topic))
 			continue
 		}
 		if id := instanceID(e.recv); id != 0 {
 			if prev, dup := seenHandles[id]; dup {
-				errs = append(errs, fmt.Errorf("%w: receiver instance used for both %s and %s", ErrDuplicateHandle, prev, e.topic))
+				errs = append(errs, fmt.Errorf("messaging: receiver instance used for multiple topics (%s and %s)", prev, e.topic))
 			} else {
 				seenHandles[id] = e.topic
 			}
@@ -136,7 +138,6 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 		handles:        make(map[string]*receiverHandle, len(entries)),
 		topics:         make(map[string]Topic, len(entries)),
 		receiverTopics: make([]Topic, 0, len(entries)),
-		byLogical:      make(map[string]*Subscriber, len(entries)),
 	}
 	for _, e := range entries {
 		m.handles[e.topic.logical] = newReceiverHandle(e.recv)
@@ -146,35 +147,32 @@ func NewSubscriberManager(receivers map[Topic]Receiver, opts ...SubscriberManage
 	return m, nil
 }
 
-// Marshaler 返回 Manager 的消费侧默认编码器（供 SubscribeTyped 使用）。
-func (m *SubscriberManager) Marshaler() Marshaler { return m.marshaler }
-
-// Subscribe 注册一条订阅。只能在 Run 之前调用；每个逻辑 topic 只允许注册一次。
+// Subscribe 注册一条订阅并返回错误（成功返回 nil）。只能在 Run 之前调用；每个逻辑 topic 只允许注册一次。
 //
 // 处理链自外向内为：
 //
 //	stamp Destination → Ack/ErrorHandler 协议 → Manager 中间件 → 订阅中间件 → handler（内建 panic 兜底）
-//
-// 返回的 *Subscriber 只用于读取 Topic / AckMode / Stats，不提供单独启停。
-func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts ...SubscribeOption) (*Subscriber, error) {
+func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts ...SubscribeOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	switch m.state {
 	case subscriberRunning:
-		return nil, ErrSubscriberRunning
+		return fmt.Errorf("messaging: cannot subscribe topic %q while subscribers are running", logical)
 	case subscriberClosed:
-		return nil, ErrSubscriberClosed
+		return fmt.Errorf("%w: subscriber manager (subscribe %q)", ErrClosed, logical)
 	}
 	if handler == nil {
-		return nil, ErrNilHandler
+		return fmt.Errorf("messaging: handler must not be nil for topic %q", logical)
 	}
 	topic, ok := m.topics[logical]
 	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnknownTopic, logical)
+		return fmt.Errorf("%w: %q", ErrUnknownTopic, logical)
 	}
-	if _, exists := m.byLogical[logical]; exists {
-		return nil, fmt.Errorf("%w: %q", ErrDuplicateSubscription, logical)
+	for _, s := range m.subs {
+		if s.topic.logical == logical {
+			return fmt.Errorf("%w: %q", ErrDuplicateSubscription, logical)
+		}
 	}
 
 	sub := subscribeOptions{
@@ -182,7 +180,6 @@ func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts 
 		ordering:     OrderAuto,
 		concurrency:  1,
 		drainTimeout: DefaultDrainTimeout,
-		overflow:     OverflowBlock,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -191,7 +188,7 @@ func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts 
 	}
 	handle := m.handles[logical]
 	if err := sub.validate(topic, handle.recv); err != nil {
-		return nil, err
+		return err
 	}
 
 	chain := safeHandler(m.logger, handler)
@@ -200,24 +197,13 @@ func (m *SubscriberManager) Subscribe(logical string, handler HandlerFunc, opts 
 	chain = m.withAckProtocol(chain, sub.ackMode)
 	chain = stampDestination(topic.Logical(), chain)
 
-	s := &Subscriber{
+	m.subs = append(m.subs, &subscriber{
 		topic:   topic,
 		handle:  handle,
 		handler: chain,
 		sub:     sub,
-	}
-	m.subs = append(m.subs, s)
-	m.byLogical[logical] = s
-	return s, nil
-}
-
-// Subscribers 返回已注册订阅的副本（按注册顺序）。
-func (m *SubscriberManager) Subscribers() []*Subscriber {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]*Subscriber, len(m.subs))
-	copy(out, m.subs)
-	return out
+	})
+	return nil
 }
 
 // Run 启动全部已登记订阅并阻塞监督，满足 ignite.Unit 的 Run 契约：
@@ -238,10 +224,10 @@ func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
 	switch m.state {
 	case subscriberRunning:
 		m.mu.Unlock()
-		return ErrAlreadyStarted
+		return errors.New("messaging: subscribers already started")
 	case subscriberClosed:
 		m.mu.Unlock()
-		return ErrSubscriberClosed
+		return fmt.Errorf("%w: subscriber manager", ErrClosed)
 	}
 	if len(m.subs) == 0 {
 		m.state = subscriberClosed
@@ -262,7 +248,7 @@ func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
 	m.forceCancel = forceCancel
 	m.stopCh = stopCh
 	m.runDone = runDone
-	subs := make([]*Subscriber, len(m.subs))
+	subs := make([]*subscriber, len(m.subs))
 	copy(subs, m.subs)
 	m.mu.Unlock()
 
@@ -280,7 +266,7 @@ func (m *SubscriberManager) Run(ctx context.Context) (retErr error) {
 	var wg sync.WaitGroup
 	for _, s := range subs {
 		wg.Add(1)
-		go func(s *Subscriber) {
+		go func(s *subscriber) {
 			defer wg.Done()
 			err := m.runProtected(s, runCtx, forceCtx)
 			results <- subscriptionResult{sub: s, err: err}
@@ -420,7 +406,7 @@ func (m *SubscriberManager) Shutdown(ctx context.Context) error {
 }
 
 // runProtected 防止 runner 内部意外 panic 变成未捕获 panic 崩进程。
-func (m *SubscriberManager) runProtected(s *Subscriber, runCtx, forceCtx context.Context) (err error) {
+func (m *SubscriberManager) runProtected(s *subscriber, runCtx, forceCtx context.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic(m.logger, context.Background(), "subscription runner", r)
@@ -441,21 +427,13 @@ func (m *SubscriberManager) withAckProtocol(next HandlerFunc, mode AckMode) Hand
 			// 排空超时或强制关停已取消 handlerCtx：消息未确认即可，不再用已取消的 ctx 跑 ErrorHandler/DLQ。
 			return nil
 		}
-		if err == nil {
-			st := msg.currentAckState()
-			switch {
-			case st == ackNacked:
-				err = ErrNacked
-			case mode == AckManual && st == ackPending:
-				err = ErrNotAcknowledged
-			}
+		if err == nil && mode == AckManual && !msg.isAcked() {
+			err = ErrNotAcknowledged
 		}
 		if err != nil {
 			if err = callProtectedErrorHandler(ctx, m.logger, eh, msg, err); err != nil {
 				return err
 			}
-			// ErrorHandler 已妥善处理（例如已发死信）：即便之前 Nack 过也按已处理提交位点。
-			msg.resetNackForAck()
 		}
 		// 若 Ack 前一刻 ctx 刚好到期，给 Ack 一个极短的独立预算，避免"死信已发但位点未提交"导致重复死信。
 		ackCtx := ctx

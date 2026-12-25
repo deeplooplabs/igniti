@@ -8,7 +8,7 @@ import (
 // HandlerFunc 是消费一条消息的处理函数。返回非 nil error 表示处理失败，交给 ErrorHandler 处理。
 type HandlerFunc func(ctx context.Context, msg *Message) error
 
-// ErrorHandler 处理 handler 未能成功处理的消息（包括 AckManual 未确认、Nack、解码失败与 panic）。
+// ErrorHandler 处理 handler 未能成功处理的消息（包括 AckManual 未确认、handler 返回错误或 panic、解码失败）。
 //
 //   - 返回 nil：表示失败已被妥善处置（例如已投递到死信队列，或业务明确决定跳过）——框架会对原消息 Ack，
 //     使后端位点继续推进，不丢也不卡。

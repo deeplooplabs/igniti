@@ -70,7 +70,7 @@ func (s *Sender) Send(ctx context.Context, msgs ...*messaging.Message) error {
 	kmsgs := make([]segkafka.Message, len(msgs))
 	for i, m := range msgs {
 		if m == nil {
-			return fmt.Errorf("kafka: send to topic %q: %w", s.cfg.Topic, messaging.ErrNilMessage)
+			return fmt.Errorf("kafka: send to topic %q: message must not be nil", s.cfg.Topic)
 		}
 		headers := make([]segkafka.Header, 0, len(m.Headers))
 		keys := make([]string, 0, len(m.Headers))

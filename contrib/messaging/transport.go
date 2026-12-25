@@ -36,8 +36,8 @@ type Sender interface {
 //     可恢复错误（如 broker 暂时不可达、重平衡中）由引擎内部退避重试并打 WARN，订阅不退出。
 //  4. 可取消发送：向 msgCh 发送时必须同时 select ctx.Done()（或内部停止信号），绝不无限阻塞。
 //  5. 确认随消息：每条消息写入 msgCh 前通过 Message.SetAcknowledger 绑定确认句柄；无确认语义的引擎
-//     绑定 NopAcknowledger。确认实现有效到 Close 第一步（置 closing）为止，之后 Ack/Nack 是 no-op 且返回 nil。
-//     Close 与 Ack/Nack 必须并发安全。
+//     绑定 NopAcknowledger。确认实现有效到 Close 第一步（置 closing）为止，之后 Ack 是 no-op 且返回 nil。
+//     Close 与 Ack 必须并发安全。
 //  6. 分区元数据与原始顺序：投递前设置 Message.Partition——实现 PartitionedReceiver 且返回 true 的引擎
 //     填实际分区/分片编号，其余引擎填 NoPartition。同一分区/分片内的记录必须按引擎原始顺序
 //     （Kafka 为 offset 递增顺序）写入 msgCh；不同分区之间的交错顺序不要求。
@@ -62,10 +62,10 @@ type PartitionedReceiver interface {
 type AckMode int
 
 const (
-	// AckAuto（默认）：handler 返回 nil（且未被 Nack）或 ErrorHandler 妥善处理返回 nil 后，由框架自动 Ack。
+	// AckAuto（默认）：handler 返回 nil 或 ErrorHandler 妥善处理返回 nil 后，由框架自动 Ack。
 	AckAuto AckMode = iota
-	// AckManual：必须由 handler 在返回前显式调用 Message.Ack 或 Message.Nack；
-	// 两者都未调用就返回被视为失败（ErrNotAcknowledged）并进入 ErrorHandler 流程。
+	// AckManual：必须由 handler 在返回前显式调用 Message.Ack；
+	// 未调用 Ack 就返回 nil 被视为失败（ErrNotAcknowledged）并进入 ErrorHandler 流程。
 	AckManual
 )
 

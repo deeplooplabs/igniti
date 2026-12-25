@@ -7,7 +7,7 @@ import (
 
 // TypedMessage 是解码后的强类型消息。
 //
-// 内嵌 *Message，因此 Key、Headers、Destination、Partition、Metadata 与 Ack/Nack 直接可用；
+// 内嵌 *Message，因此 Key、Headers、Destination、Partition、Metadata 与 Ack 直接可用；
 // Payload 是解码后的业务值，原始线上字节仍可从内嵌字段 m.Message.Payload 读取。
 type TypedMessage[T any] struct {
 	*Message
@@ -43,9 +43,9 @@ func HandleTyped[T any](marshaler Marshaler, handler TypedHandler[T]) HandlerFun
 // 某个 topic 需要用不同的解码器时，直接用 Subscribe 配合 HandleTyped：
 //
 //	sm.Subscribe("order.created", messaging.HandleTyped(protobufMarshaler, handler), opts...)
-func SubscribeTyped[T any](m *SubscriberManager, logical string, handler TypedHandler[T], opts ...SubscribeOption) (*Subscriber, error) {
+func SubscribeTyped[T any](m *SubscriberManager, logical string, handler TypedHandler[T], opts ...SubscribeOption) error {
 	if m == nil {
-		return nil, errors.New("messaging: subscriber manager must not be nil")
+		return errors.New("messaging: subscriber manager must not be nil")
 	}
-	return m.Subscribe(logical, HandleTyped(m.Marshaler(), handler), opts...)
+	return m.Subscribe(logical, HandleTyped(m.marshaler, handler), opts...)
 }

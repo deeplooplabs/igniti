@@ -23,7 +23,7 @@ var workerExitGrace = 5 * time.Second
 //     （或外部 Shutdown 预算耗尽触发的 forceCtx）——超时则取消 handlerCtx；
 //  4. 之后才关闭 Receiver（内部：置 closing 使后续 Ack 失效 → 停泵 → 停周期提交 → 最终 Flush 连续前缀 → 关会话）；
 //  5. 有界等待 worker 与错误读取循环退出（防御忽略 ctx 的 handler 无限期拖住关停）。
-func (m *SubscriberManager) run(s *Subscriber, runCtx, forceCtx context.Context) error {
+func (m *SubscriberManager) run(s *subscriber, runCtx, forceCtx context.Context) error {
 	subCtx, subCancel := context.WithCancel(runCtx)
 	defer subCancel()
 
@@ -49,7 +49,7 @@ func (m *SubscriberManager) run(s *Subscriber, runCtx, forceCtx context.Context)
 	}
 	if msgCh == nil || errCh == nil {
 		closeErr := m.closeHandleBounded(s.handle)
-		return errors.Join(ErrInvalidReceiverStream, closeErr)
+		return errors.Join(errors.New("messaging: receiver returned nil message or error channel"), closeErr)
 	}
 
 	var (
@@ -77,21 +77,6 @@ func (m *SubscriberManager) run(s *Subscriber, runCtx, forceCtx context.Context)
 		}
 	}()
 
-	dropOverflowed := func(msg *Message) {
-		s.received.Add(1)
-		s.dropped.Add(1)
-		if s.sub.onOverflow != nil {
-			safeOverflowCallback(m.logger, s.sub.onOverflow, handlerCtx, msg)
-		}
-		// 溢出丢弃的消息必须确认——否则至少一次引擎的连续前缀会永远卡在这条被丢弃的消息上。
-		if err := msg.Ack(handlerCtx); err != nil && m.logger != nil {
-			m.logger.WarnContext(handlerCtx, "messaging: acknowledging overflow-dropped message failed",
-				slog.String("topic", s.topic.Logical()),
-				slog.String("key", msg.Key),
-				slog.Any("error", err))
-		}
-	}
-
 	var wg sync.WaitGroup
 	slots := make([]chan *Message, s.sub.concurrency)
 	for i := range slots {
@@ -112,66 +97,39 @@ func (m *SubscriberManager) run(s *Subscriber, runCtx, forceCtx context.Context)
 	}
 
 	ids := slotter{ordering: s.sub.ordering, n: len(slots)}
-	usage := newPartitionUsage(s.sub.ordering, len(slots))
-	sampled := 0
 
-	dispatch := func() (closedByEngine bool) {
-		for {
+	msgChClosed := false
+dispatch:
+	for {
+		select {
+		case <-subCtx.Done():
+			break dispatch
+		case msg, ok := <-msgCh:
+			if !ok {
+				msgChClosed = true
+				break dispatch
+			}
+			if msg == nil {
+				fail(fmt.Errorf("messaging: receiver for %s delivered a nil message", s.topic))
+				break dispatch
+			}
+			// 顺序派发以引擎能力声明为准，不信任未声明分区能力的 Receiver 的零值 Partition。
+			if !s.sub.partitioned {
+				msg.Partition = NoPartition
+			}
+			slot, err := ids.slot(msg)
+			if err != nil {
+				fail(fmt.Errorf("messaging: order by partition on non-partitioned message for %s: %w", s.topic, err))
+				break dispatch
+			}
+			// 纯背压投递：槽位缓冲满时阻塞等待 worker 腾出空间或停止信号，绝不丢弃或提前确认消息。
 			select {
+			case slots[slot] <- msg:
 			case <-subCtx.Done():
-				return false
-			case msg, ok := <-msgCh:
-				if !ok {
-					return true
-				}
-				if msg == nil {
-					fail(fmt.Errorf("%w: receiver for %s delivered a nil message", ErrNilMessage, s.topic))
-					return false
-				}
-				// 顺序派发以引擎能力声明为准，不信任未声明分区能力的 Receiver 的零值 Partition。
-				if !s.sub.partitioned {
-					msg.Partition = NoPartition
-				}
-				slot, err := ids.slot(msg)
-				if err != nil {
-					fail(fmt.Errorf("%w: %s", err, s.topic))
-					return false
-				}
-				if s.sub.overflow == OverflowDrop {
-					// 丢弃的永远是新到的这条；缓冲里已有的保持先进先出。
-					select {
-					case slots[slot] <- msg:
-					default:
-						dropOverflowed(msg)
-						continue
-					}
-				} else {
-					select {
-					case slots[slot] <- msg:
-					case <-subCtx.Done():
-						return false
-					}
-				}
-				s.received.Add(1)
-				if m.logger != nil {
-					usage.observe(msg)
-					if sampled++; sampled >= idleWorkerSampleEvery {
-						sampled = 0
-						if observed, idle, warn := usage.sample(time.Now()); warn {
-							m.logger.Warn("messaging: idle workers (fewer partitions than workers)",
-								slog.String("topic", s.topic.Logical()),
-								slog.String("ordering", s.sub.ordering.String()),
-								slog.Int("concurrency", len(slots)),
-								slog.Int("partitions", observed),
-								slog.Int("idle_workers", idle))
-						}
-					}
-				}
+				break dispatch
 			}
 		}
 	}
-
-	msgChClosed := dispatch()
 	subCancel()
 	for _, slot := range slots {
 		close(slot)
@@ -231,7 +189,7 @@ func (m *SubscriberManager) run(s *Subscriber, runCtx, forceCtx context.Context)
 	err = firstErr
 	mu.Unlock()
 	if err == nil && msgChClosed && runCtx.Err() == nil && !m.shutdownRequested() {
-		err = fmt.Errorf("%w: %s", ErrSubscriptionStopped, s.topic)
+		err = fmt.Errorf("messaging: subscription stopped unexpectedly: %s", s.topic)
 	}
 	return errors.Join(err, drainErr, closeErr)
 }
@@ -240,15 +198,6 @@ func (m *SubscriberManager) closeHandleBounded(h *receiverHandle) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.closeTimeout)
 	defer cancel()
 	return h.close(ctx)
-}
-
-func safeOverflowCallback(logger *slog.Logger, fn func(context.Context, *Message), ctx context.Context, msg *Message) {
-	defer func() {
-		if r := recover(); r != nil {
-			logPanic(logger, ctx, "overflow handler", r)
-		}
-	}()
-	fn(ctx, msg)
 }
 
 func callProtectedWorker(fn HandlerFunc, ctx context.Context, msg *Message, logger *slog.Logger) (err error) {
@@ -275,7 +224,7 @@ func (d *slotter) slot(msg *Message) (int, error) {
 	switch d.ordering {
 	case OrderByPartition:
 		if msg.Partition < 0 {
-			return 0, ErrPartitionOrderingUnsupported
+			return 0, errors.New("negative partition number")
 		}
 		return int(msg.Partition) % d.n, nil
 	case OrderByKey:
@@ -311,68 +260,4 @@ func fnv32a(s string) uint32 {
 		h *= prime32
 	}
 	return h
-}
-
-// ---------------------------------------------------------------------------
-// 空闲 worker 观测（仅配置 logger 时统计）
-// ---------------------------------------------------------------------------
-
-const idleWorkerSampleEvery = 64
-
-var (
-	idleWorkerCheckInterval = time.Minute
-	idleWorkerWarnInterval  = 10 * time.Minute
-)
-
-type partitionUsage struct {
-	ordering  OrderingMode
-	workers   int
-	seen      map[int32]struct{}
-	full      bool
-	evaluated time.Time
-	warned    time.Time
-}
-
-func newPartitionUsage(ordering OrderingMode, workers int) *partitionUsage {
-	return &partitionUsage{ordering: ordering, workers: workers, evaluated: time.Now()}
-}
-
-func (u *partitionUsage) observe(msg *Message) {
-	if u.full || !u.counts(msg) {
-		return
-	}
-	if _, ok := u.seen[msg.Partition]; ok {
-		return
-	}
-	if u.seen == nil {
-		u.seen = make(map[int32]struct{}, u.workers)
-	}
-	u.seen[msg.Partition] = struct{}{}
-	if len(u.seen) >= u.workers {
-		u.full = true
-		u.seen = nil
-	}
-}
-
-func (u *partitionUsage) counts(msg *Message) bool {
-	switch u.ordering {
-	case OrderByPartition:
-		return msg.Partition >= 0
-	case OrderAuto:
-		return msg.Key == "" && msg.Partition >= 0
-	default:
-		return false
-	}
-}
-
-func (u *partitionUsage) sample(now time.Time) (observed, idle int, warn bool) {
-	if now.Sub(u.evaluated) < idleWorkerCheckInterval {
-		return 0, 0, false
-	}
-	u.evaluated = now
-	if u.full || len(u.seen) == 0 || now.Sub(u.warned) < idleWorkerWarnInterval {
-		return 0, 0, false
-	}
-	u.warned = now
-	return len(u.seen), u.workers - len(u.seen), true
 }

@@ -12,7 +12,7 @@
 //   - 无消费者时 Send 正常写入 topic 日志并返回 nil（不报"无消费者"错误）；topic 保留日志达到容量上限时
 //     Send 按 ctx 阻塞背压（只有全部现存 Group 的已提交位点都推进后，日志头部才会被回收腾出空间）；
 //   - 无分区概念：投递的消息 Partition 一律为 messaging.NoPartition，不实现 PartitionedReceiver
-//     （因此在内存订阅上配置 OrderByPartition 会在 Subscribe 装配期直接报 ErrPartitionOrderingUnsupported）；
+//     （因此在内存订阅上配置 OrderByPartition 会在 Subscribe 装配期直接报错）；
 //     同 Key 顺序在单个 Receiver 内由核心顺序模式保证，跨同组多个竞争 Receiver 不承诺全局顺序；
 //   - 引擎不修改 Message.Destination（逻辑 topic 由核心 SubscriberManager 统一设置）。
 package memory
@@ -20,7 +20,6 @@ package memory
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 
 	"github.com/deeplooplabs/ignite/contrib/messaging"
@@ -246,12 +245,12 @@ func (s *senderHandle) Send(ctx context.Context, msgs ...*messaging.Message) err
 		return errors.New("messaging/memory: nil context")
 	}
 	if s.topic == "" {
-		return fmt.Errorf("%w: memory physical topic must not be empty", messaging.ErrInvalidTopic)
+		return errors.New("memory: physical topic must not be empty")
 	}
 	b := s.broker
 	for _, raw := range msgs {
 		if raw == nil {
-			return messaging.ErrNilMessage
+			return errors.New("memory: message must not be nil")
 		}
 		for {
 			b.mu.Lock()
@@ -351,7 +350,7 @@ func (r *receiverHandle) Receive(ctx context.Context) (<-chan *messaging.Message
 	}
 	if r.topic == "" {
 		r.mu.Unlock()
-		return nil, nil, fmt.Errorf("%w: memory physical topic must not be empty", messaging.ErrInvalidTopic)
+		return nil, nil, errors.New("memory: physical topic must not be empty")
 	}
 	r.started = true
 	pumpCtx, cancel := context.WithCancel(ctx)

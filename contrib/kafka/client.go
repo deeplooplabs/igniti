@@ -32,7 +32,6 @@ type Client struct {
 	openReader      func(segafkaConfig) (readerAPI, error)
 	openWriter      func(ProducerConfig, *segkafka.Transport) writerAPI
 	probePartitions func(ctx context.Context, topic string) ([]segkafka.Partition, error)
-	createTopic     func(ctx context.Context, topic string) error
 
 	mu        sync.Mutex
 	closed    bool
@@ -145,14 +144,13 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 			WriteBackoffMax:        pcfg.WriteBackoffMax,
 			WriteTimeout:           pcfg.WriteTimeout,
 			Compression:            compressionOf(pcfg.Compression),
-			AllowAutoTopicCreation: *pcfg.AllowAutoTopicCreation,
+			AllowAutoTopicCreation: pcfg.AllowAutoTopicCreation,
 			Transport:              tr,
 			Logger:                 kafkaLogger{l: c.logger, level: slog.LevelDebug},
 			ErrorLogger:            kafkaLogger{l: c.logger, level: slog.LevelWarn},
 		}
 	}
 	c.probePartitions = c.probePartitionsReal
-	c.createTopic = c.createTopicReal
 	return c, nil
 }
 
