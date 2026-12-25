@@ -10,7 +10,7 @@ import (
 	"github.com/deeplooplabs/ignite/contrib/messaging"
 )
 
-func TestTopicAndPublisherManagerValidation(t *testing.T) {
+func TestTopicAndPublishersValidation(t *testing.T) {
 	t.Run("Topic 值对象固定双参", func(t *testing.T) {
 		t1 := messaging.NewTopic("orders", "orders")
 		if t1.Logical() != "orders" || t1.Physical() != "orders" || t1.String() != "orders" || (t1 == messaging.Topic{}) {
@@ -23,18 +23,18 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 	})
 
 	t.Run("非法 Topic、重复逻辑名、空句柄报错且构造失败清理句柄", func(t *testing.T) {
-		if _, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		if _, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("", "p"): &fakeSender{},
 		}); err == nil {
 			t.Fatal("empty logical topic must fail")
 		}
-		if _, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		if _, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", ""): &fakeSender{},
 		}); err == nil {
 			t.Fatal("explicit empty physical must fail")
 		}
 		s1, s2 := &fakeSender{}, &fakeSender{}
-		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("same", "p1"): s1,
 			messaging.NewTopic("same", "p2"): s2,
 		})
@@ -45,7 +45,7 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 			t.Fatalf("construction failure must close all non-nil senders exactly once: s1=%d s2=%d", s1.closeCount(), s2.closeCount())
 		}
 
-		if _, err = messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		if _, err = messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", "a"): nil,
 		}); err == nil {
 			t.Fatal("nil sender must fail")
@@ -54,7 +54,7 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 
 	t.Run("同一 Sender 实例重复注册报错且只关闭一次", func(t *testing.T) {
 		shared := &fakeSender{}
-		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", "a"): shared,
 			messaging.NewTopic("b", "b"): shared,
 		})
@@ -67,7 +67,7 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 	})
 
 	t.Run("Topic 级选项引用未注册 topic 报 ErrUnknownTopic", func(t *testing.T) {
-		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", "a"): &fakeSender{},
 		}, messaging.WithTopicMarshaler("missing", messaging.JSONMarshaler{}))
 		if !errors.Is(err, messaging.ErrUnknownTopic) {
@@ -77,7 +77,7 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 
 	t.Run("构造失败把关闭错误 join 进返回错误", func(t *testing.T) {
 		closeErr := errors.New("close failed")
-		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("", ""): &fakeSender{closeErr: closeErr},
 		})
 		if err == nil || !strings.Contains(err.Error(), "must not be empty") || !errors.Is(err, closeErr) {
@@ -92,17 +92,17 @@ func TestPublisherBehavior(t *testing.T) {
 	t.Run("永不自动写任何 header（无 id/timestamp/content-type 注入），补逻辑 Destination", func(t *testing.T) {
 		s := &fakeSender{}
 		topic := messaging.NewTopic("order.created", "order-created-v1")
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{topic: s})
+		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{topic: s})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer pm.Close(ctx)
 
-		p, ok := pm.Publisher("order.created")
+		p, ok := pm.Get("order.created")
 		if !ok || p == nil || p.Topic() != topic {
 			t.Fatal("publisher not found or wrong topic")
 		}
-		if _, ok := pm.Publisher("missing"); ok {
+		if _, ok := pm.Get("missing"); ok {
 			t.Fatal("unexpected publisher for unknown topic")
 		}
 		if err := p.MarshalAndPublish(ctx, map[string]any{"id": "o-1"}, messaging.WithKey("o-1"), messaging.WithHeader("trace", "t-1")); err != nil {
@@ -135,7 +135,7 @@ func TestPublisherBehavior(t *testing.T) {
 				}
 			}
 		}
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", "a"): s1,
 			messaging.NewTopic("b", "b"): s2,
 		},
@@ -148,8 +148,8 @@ func TestPublisherBehavior(t *testing.T) {
 		}
 		defer pm.Close(ctx)
 
-		pa, _ := pm.Publisher("a")
-		pb, _ := pm.Publisher("b")
+		pa, _ := pm.Get("a")
+		pb, _ := pm.Get("b")
 		if err := pa.MarshalAndPublish(ctx, "raw-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -171,11 +171,11 @@ func TestPublisherBehavior(t *testing.T) {
 	t.Run("空批次、nil 消息整批拒绝且不做部分修改、关闭后报 ErrClosed", func(t *testing.T) {
 		s := &fakeSender{}
 		topic := messaging.NewTopic("orders", "orders")
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{topic: s})
+		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{topic: s})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, _ := pm.Publisher("orders")
+		p, _ := pm.Get("orders")
 
 		if err := p.Publish(ctx); err != nil || len(s.allSent()) != 0 {
 			t.Fatalf("empty publish must be no-op nil, got %v", err)
@@ -210,12 +210,12 @@ func TestPublisherBehavior(t *testing.T) {
 
 	t.Run("Publish 可变参数批量发送：一次发多条按序到达 Sender", func(t *testing.T) {
 		s := &fakeSender{}
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{messaging.NewTopic("t", "t"): s})
+		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{messaging.NewTopic("t", "t"): s})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer pm.Close(ctx)
-		p, _ := pm.Publisher("t")
+		p, _ := pm.Get("t")
 		m1 := messaging.NewMessage([]byte("a"), messaging.WithKey("k1"))
 		m2 := messaging.NewMessage([]byte("b"), messaging.WithKey("k2"))
 		if err := p.Publish(ctx, m1, m2); err != nil {

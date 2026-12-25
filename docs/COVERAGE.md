@@ -43,10 +43,10 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | lynx | ignite | 说明 |
 |---|---|---|
 | `Topic[T]` / `Event[T]` / `RawEvent` / `Marshaler` | `Topic` 值对象（逻辑/物理配对）+ `Message`（Key/Payload/Headers）+ `Marshaler`（默认 JSON）+ `TypedMessage[T]` 泛型适配 | 强类型经 `SubscribeTyped`/`HandleTyped` 或 `MarshalAndPublish` 提供，不造 `Topic[T]` 包装层 |
-| `Bus` / `Transport` / `Delivery` | `PublisherManager`/`Publisher` 与 `SubscriberManager` 分层；引擎侧 `Sender` / `Receiver` 泵 SPI | `SubscriberManager` 本身就是 `Unit` |
+| `Bus` / `Transport` / `Delivery` | `Publishers`/`Publisher` 与 `Subscriptions` 分层；引擎侧 `Sender` / `Receiver` 泵 SPI | `Subscriptions` 本身就是 `Unit` |
 | `Invoke` / `InvokeOptions`（重试、超时、panic 终态、AutoAck / ContinueOnError） | 核心 Ack 协议（`AckAuto`/`AckManual`）+ `Retry` 中间件（Ack 协议内层）+ `ErrorHandler` / DLQ | panic 内建捕获无需手动 Recover；失败默认不 Ack 停订阅保至少一次；无 `AutoAck`/`ContinueOnError` 组合矩阵 |
 | 扇出 / 消费组 / `MaxInFlight` | `Group` 归引擎 `ConsumerConfig`（不同组全量、同组跨实例竞争）；核心 `WithConcurrency` + `WithOrdering`（`OrderAuto`/`OrderByKey`/`OrderByPartition`） | 无跨调用合并 fanout、无 `Members` 模拟并发、无全局流参数冲突 |
-| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Run` 前完成，只返回 `error`）；`SubscriberManager` 直接作为 Unit 交给 `ignite.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
+| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Run` 前完成，只返回 `error`）；`Subscriptions` 直接作为 Unit 交给 `ignite.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
 | `Topic.Publish(ctx, v)` 三级找 Bus（`WithBus` → ctx → `Default()`） | 业务显式注入 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`） | 无全局槽、无 ctx 藏资源 |
 | `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.Topic]Sender` / `map[messaging.Topic]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
 | `redelivery.go` / `RedeliveryLimiter`（全局 msgID 连坐计数重投） | `Retry` 中间件（单次调用有限重试）+ `ErrorHandler`（返回 nil 确认推进，返回 err 停订阅靠位点重投） | 删除全局 msgID 连坐表，不卡分区连续前缀 |
@@ -74,7 +74,7 @@ ignite 的答案分两层：
 ### 3.3 事件订阅的生命周期
 
 lynx：`EventHandler[T]` 四方法 + `Init(AppContext)` 回填 + `NewEventHandlerService` 空转 `Start`。
-ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注册到 `SubscriberManager`；`sm` 本身就是 `Unit`（`Run`/`Shutdown`），直接放进 `ignite.Run` 的 `units`，排空与句柄关闭由框架统一驱动。→ 无需核心概念。
+ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注册到 `Subscriptions`；`sm` 本身就是 `Unit`（`Run`/`Shutdown`），直接放进 `ignite.Run` 的 `units`，排空与句柄关闭由框架统一驱动。→ 无需核心概念。
 
 ## 4. server / client / contrib 对照
 
@@ -88,7 +88,7 @@ ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
 | `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/clock` | contrib |
 | `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
-| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`SubscriberManager` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存引擎），Kafka 驱动为 **`contrib/kafka`**（`package kafka`，显式 `Client` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
+| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`Subscriptions` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存引擎），Kafka 驱动为 **`contrib/kafka`**（`package kafka`，显式 `Client` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`：显式 middleware + 显式 provider，不设全局 | contrib |
 | `contrib/zap`（`SyncableLogger`） | 直接用 zap 的 slog handler；`Sync` 用 `defer` | contrib / 不做 |
 | `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/wire`**：聚合结构 + provider 适配器 + `wire.Build` 模板；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | contrib |
@@ -142,7 +142,7 @@ ignite：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
 | `contrib/clock` | 独立 module（require 空） | 无 | 已实现（拆为独立模块供 schedule/cluster 按需引用） |
 | `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
-| `contrib/messaging` | 独立 module（含子包 `memory`） | 无（零根包 require，结构化满足 `Unit`/`Closer`） | **已按 `messaging-go` 分层蓝本重构并完成 ignite 风格收敛**：`Topic`（`NewTopic` 固定双参）、`Publisher`（`Publish`/`MarshalAndPublish`）/`PublisherManager`、`SubscriberManager`（Unit，`Subscribe` 只返回 `error`）+ 纯背压顺序并发 runner、拉式泵 `Sender`/`Receiver` SPI、单方法 `Acknowledger`（仅 `Ack`）/`Retry`/`ErrorHandler`/DLQ、内建 panic 捕获、`SubscribeTyped`/`HandleTyped`；仅 6 个公开哨兵、零自动 header 开关；`memory` 子包与 Kafka 位点语义同构（见 `docs/MESSAGING.md`） |
+| `contrib/messaging` | 独立 module（含子包 `memory`） | 无（零根包 require，结构化满足 `Unit`/`Closer`） | **已按 `messaging-go` 分层蓝本重构并完成 ignite 风格收敛**：`Topic`（`NewTopic` 固定双参）、`Publisher`（`Publish`/`MarshalAndPublish`）/`Publishers`、`Subscriptions`（Unit，`Subscribe` 只返回 `error`）+ 纯背压顺序并发 runner、拉式泵 `Sender`/`Receiver` SPI、单方法 `Acknowledger`（仅 `Ack`）/`Retry`/`ErrorHandler`/DLQ、内建 panic 捕获、`SubscribeTyped`/`HandleTyped`；仅 6 个公开哨兵、零自动 header 开关；`memory` 子包与 Kafka 位点语义同构（见 `docs/MESSAGING.md`） |
 | `contrib/kafka` | 独立 module | `segmentio/kafka-go` v0.4.51 + 本地 `messaging` | **已实现**：显式 `Client`（无全局连接池，`Close(ctx)`/`Ping(ctx)`）、单物理 topic `Sender`/`Receiver`、连续前缀 `Tracker` + 串行同步提交与排空后 `Flush`、topic 就绪有界探测（不隐式建 topic）、可恢复拉取退避重试与致命错误 `errCh` 分类、SASL/TLS/CA 构造期校验、`SendError` 映射；已通过 hermetic `-race` 单测与 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/grpc` | 独立 module | `google.golang.org/grpc` | 已实现（v1.80.0，`go 1.25` 兼容；测试含优雅等待在途 RPC 与预算耗尽强断） |
 | `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `clock` | 已实现 |

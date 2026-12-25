@@ -23,7 +23,7 @@ type Sender interface {
 //
 // 契约（实现者必须逐条满足）：
 //
-//  1. 单次启动与有界启动：同一实例只允许调用一次 Receive（由 SubscriberManager 保证）。
+//  1. 单次启动与有界启动：同一实例只允许调用一次 Receive（由 Subscriptions 保证）。
 //     Receive 只做有界启动动作（创建本地 Reader、有界等待 topic 物理可见等），不做无界重试，
 //     也不等待"加入消费组"这类可能无限等待的过程（放进泵 goroutine）。启动阶段即可确定的失败
 //     （配置非法、鉴权失败、topic 在预算内未就绪等）经返回值 error 立即报错（此时两个通道为 nil），

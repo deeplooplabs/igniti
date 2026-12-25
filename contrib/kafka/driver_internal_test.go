@@ -478,7 +478,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		}
 		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
 		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
-		sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("orders", "orders"): r,
 		})
 		if err != nil {
@@ -561,7 +561,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		}
 		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
 		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("orders", "orders"): r,
 		})
 		if err := sm.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
@@ -625,7 +625,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 	})
 }
 
-func startRun(sm *messaging.SubscriberManager) <-chan error {
+func startRun(sm *messaging.Subscriptions) <-chan error {
 	ch := make(chan error, 1)
 	go func() { ch <- sm.Run(context.Background()) }()
 	return ch

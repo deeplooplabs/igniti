@@ -26,9 +26,9 @@ type PublishMiddleware func(next PublishFunc) PublishFunc
 //
 // 执行顺序自外向内为：
 //
-//	stamp Destination → Ack/ErrorHandler 协议 → Manager 中间件 → 订阅中间件 → handler
+//	stamp Destination → Ack/ErrorHandler 协议 → Subscriptions 中间件 → 订阅中间件 → handler
 //
-// 因此 Retry 等重试中间件应放在 SubscribeMiddleware 位置（Manager 级或订阅级）：
+// 因此 Retry 等重试中间件应放在 SubscribeMiddleware 位置（Subscriptions 级或单订阅级）：
 // 它在 Ack 协议内层重跑后续链，只有最终结果会触发一次 Ack 或一次 ErrorHandler。
 type SubscribeMiddleware func(next HandlerFunc) HandlerFunc
 

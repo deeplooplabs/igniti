@@ -19,8 +19,8 @@ type closerLike interface {
 }
 
 var (
-	_ unitLike   = (*messaging.SubscriberManager)(nil)
-	_ closerLike = (*messaging.PublisherManager)(nil)
+	_ unitLike   = (*messaging.Subscriptions)(nil)
+	_ closerLike = (*messaging.Publishers)(nil)
 )
 
 // fakeSender 实现 messaging.Sender。
@@ -213,7 +213,7 @@ func newClosedPair() (<-chan *messaging.Message, <-chan error) {
 func mustSubscribe(t interface {
 	Helper()
 	Fatalf(string, ...any)
-}, sm *messaging.SubscriberManager, logical string, h messaging.HandlerFunc, opts ...messaging.SubscribeOption) {
+}, sm *messaging.Subscriptions, logical string, h messaging.HandlerFunc, opts ...messaging.SubscribeOption) {
 	t.Helper()
 	if err := sm.Subscribe(logical, h, opts...); err != nil {
 		t.Fatalf("Subscribe(%q) failed: %v", logical, err)
@@ -221,7 +221,7 @@ func mustSubscribe(t interface {
 }
 
 // startManager 在后台启动 sm.Run，返回结果通道（带缓冲 1，绝不泄漏）。
-func startManager(ctx context.Context, sm *messaging.SubscriberManager) <-chan error {
+func startManager(ctx context.Context, sm *messaging.Subscriptions) <-chan error {
 	ch := make(chan error, 1)
 	go func() { ch <- sm.Run(ctx) }()
 	return ch

@@ -113,13 +113,13 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 		messaging.NewTopic(logical, physical): sender,
 	}, messaging.WithPublisherLogger(itLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, ok := pm.Publisher(logical)
+	p, ok := pm.Get(logical)
 	if !ok {
 		t.Fatal("publisher not found by logical name")
 	}
@@ -131,7 +131,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic(logical, physical): recv,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	if err != nil {
@@ -210,7 +210,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic(logical, physical): recv2,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	redelivered := make(chan string, 10)
@@ -256,7 +256,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm1, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm1, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic(physical, physical): r1,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	var run1 []string
@@ -285,7 +285,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 
 	// 第二轮：同组重启，应从 m1 开始拿到 m1..m7（m0 不重复、m1 不丢、后面的不跳过）
 	r2, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
-	sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic(physical, physical): r2,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	var mu sync.Mutex
@@ -323,7 +323,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	// 第三轮：DLQ 链路——消息失败转死信后确认原消息，后续消息正常继续，死信可被独立消费
 	dlqPhysical := "it-dlq-" + suffix
 	createTopic(t, dlqPhysical, 1)
-	pmDLQ, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+	pmDLQ, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 		messaging.NewTopic("redeliver.logical", physical): sender,
 		messaging.NewTopic("redeliver.logical.DLT", dlqPhysical): func() messaging.Sender {
 			s, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: dlqPhysical, BatchSize: 1})
@@ -340,7 +340,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 		_ = sender.Send(ctx, messaging.NewMessage([]byte(s), messaging.WithKey("k")))
 	}
 	r3c, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
-	sm3, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+	sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic("redeliver.logical", physical): r3c,
 	},
 		messaging.WithSubscriberLogger(itLogger()),
@@ -414,7 +414,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 			_ = s.Send(ctx, messaging.NewMessage([]byte("v"))) // 无 Key → 分散到 4 个分区
 		}
 		r, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
+		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic(physical, physical): r,
 		}, messaging.WithSubscriberLogger(itLogger()))
 
@@ -509,15 +509,15 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 	client := newITClient(t)
 	s, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
 
-	// 组 G1 起两个独立 SubscriberManager 模拟同组竞争实例？不同逻辑名注册同一物理 Receiver 不允许共享实例，
+	// 组 G1 起两个独立 Subscriptions 模拟同组竞争实例？不同逻辑名注册同一物理 Receiver 不允许共享实例，
 	// 这里模拟真实跨进程：G1 两个独立 Receiver 实例（不同进程各自构造）竞争分区；G2 一个独立 Receiver 全量接收。
 	g1a, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
 	g1b, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
 	g2, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g2-" + suffix})
 
-	smA, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a", physical): g1a})
-	smB, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", physical): g1b})
-	smC, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", physical): g2})
+	smA, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a", physical): g1a})
+	smB, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", physical): g1b})
+	smC, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", physical): g2})
 
 	var m1, m2, m3 atomic.Int32
 	var mu sync.Mutex
@@ -595,7 +595,7 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 		t.Logf("note: G1 instances combined handled %d (slight rebalance duplicates acceptable if any)", sum)
 	}
 
-	for _, sm := range []*messaging.SubscriberManager{smA, smB, smC} {
+	for _, sm := range []*messaging.Subscriptions{smA, smB, smC} {
 		sctx, sc := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = sm.Shutdown(sctx)
 		sc()

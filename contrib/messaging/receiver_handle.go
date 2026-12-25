@@ -8,7 +8,7 @@ import (
 // receiverHandle 包装一个 Receiver 的关闭，保证全路径恰好调用一次 Receiver.Close，错误只返回一次：
 //   - 第一个调用者真正执行 Receiver.Close(ctx) 并拿到其错误（含 panic 转 error）；
 //   - 后续调用者等待关闭完成（或自己的 ctx 到期）后返回 nil——错误由第一个调用者的返回通道上报一次，
-//     避免 runner 与 Manager 同时返回同一个关闭错误造成重复；
+//     避免 runner 与 Subscriptions 同时返回同一个关闭错误造成重复；
 //   - 若第一个调用者一直未完成（如引擎违反 ctx 契约），后续调用者不会被无限期拖住，自己的 ctx 到期即返回。
 type receiverHandle struct {
 	recv Receiver
