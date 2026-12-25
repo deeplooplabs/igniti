@@ -2,7 +2,7 @@
 
 精简的、现代化的、无黑魔法的 Go 应用开发框架 —— `lynx` 的继任者。
 
-当前阶段：**骨架**（设计已定稿，实现进行中）。
+当前阶段：**核心与常用 contrib 已实现**（设计定稿；测试统一走 `hack/test.sh -race`，未覆盖项见 [docs/COVERAGE.md](docs/COVERAGE.md)）。
 
 ## 文档
 
@@ -32,6 +32,7 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    │  ├─ web/       HTTP 日常件：中间件链（RequestID/AccessLog/Recover/Timeout/MaxBody）+ JSON/Decode/Problem/Handle + NewServer + MountHealth
    │  ├─ ordered/   顺序启动组合子（可选 Ready 接口）
    │  ├─ debug/     运维 Handler：pprof + /loglevel（slog.LevelVar）+ /version
+   │  ├─ log/       slog 接线：Config/NewHandler + StdlibJSON/StdlibText + Flushable/Closer + 请求级 attrs（不 import 核心）
    │  └─ wire/      Wire cleanup 的幂等 Closer 适配（不接管生命周期）
    ├─ clock/      独立 go.mod：时间接缝 Clock + 公开 Fake（零依赖）
    ├─ config/     独立 go.mod：强类型加载 + Store[T] 动态快照（require yaml.v3）
