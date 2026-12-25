@@ -909,3 +909,98 @@ func TestRun_PanicStackIncludedEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// 回归测试（-race 主守卫）：Shutdown 贴着 ShutdownTimeout 边界返回时，
+// 主 goroutine 超时排空与迟到 Shutdown 完成之间没有 happens-before 关系。
+// 旧实现由 Shutdown goroutine 直接写 shutdownErrs[i] 会与主 goroutine 读 shutdownErrs 产生数据竞争（-race 必报）。
+// 两种时序（被非阻塞排空捕获 vs 预算到期未完成）都是合法结果，测试断言两种合法结果下的共同不变量。
+func TestRun_LateShutdownBoundaryRaceFree(t *testing.T) {
+	for iter := 0; iter < 30; iter++ {
+		shutdownReturned := make(chan struct{})
+		u := ignite.NewUnit(
+			func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			},
+			func(sctx context.Context) error {
+				defer close(shutdownReturned)
+				<-sctx.Done()
+				time.Sleep(500 * time.Microsecond) // 落在预算截止与主 goroutine 收集循环收尾的交叠窗口内
+				return errors.New("boundary-late-shutdown-error")
+			},
+		)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ignite.Run(ctx, []ignite.Unit{u},
+				ignite.WithSignals(), ignite.WithLogger(discardLog),
+				ignite.WithShutdownTimeout(15*time.Millisecond),
+			)
+		}()
+		time.Sleep(3 * time.Millisecond)
+		cancel()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("iter %d: Shutdown returned non-nil error, Run must return non-nil", iter)
+			}
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatalf("iter %d: Run did not return within bounded time", iter)
+		}
+
+		// 迟到完成的发送不阻塞、panic 不泄漏。
+		select {
+		case <-shutdownReturned:
+		case <-time.After(time.Second):
+			t.Fatalf("iter %d: late Shutdown goroutine did not finish cleanly", iter)
+		}
+	}
+}
+
+// 确定性迟到场景：Shutdown 一直等到 ignite.Run 已经返回之后才返回，
+// 此时其错误绝不能污染已生成的 Run 结果，且向通道投递结果绝不能卡死（有缓冲 channel 吸收）。
+func TestRun_StragglerShutdownAfterRunReturned(t *testing.T) {
+	allowFinish := make(chan struct{})
+	shutdownReturned := make(chan struct{})
+	u := ignite.NewUnit(
+		func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		},
+		func(sctx context.Context) error {
+			defer close(shutdownReturned)
+			<-sctx.Done()
+			<-allowFinish // 确定性等到 Run 返回之后再返回
+			return errors.New("straggler-late-error")
+		},
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ignite.Run(ctx, []ignite.Unit{u},
+			ignite.WithSignals(), ignite.WithLogger(discardLog),
+			ignite.WithShutdownTimeout(20*time.Millisecond),
+		)
+	}()
+	time.Sleep(5 * time.Millisecond)
+	cancel()
+
+	err := <-done
+	close(allowFinish)
+	if err == nil || !strings.Contains(err.Error(), "did not finish Shutdown within timeout") {
+		t.Fatalf("expected shutdown timeout count error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "straggler-late-error") {
+		t.Fatalf("straggler error must not leak into Run result: %v", err)
+	}
+
+	select {
+	case <-shutdownReturned:
+	case <-time.After(time.Second):
+		t.Fatal("straggler Shutdown goroutine did not finish after Run returned (send blocked)")
+	}
+}

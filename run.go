@@ -167,14 +167,20 @@ wait:
 	for i := range units {
 		em.emit(EventUnitShutdown, labels[i], nil)
 	}
+	// Shutdown 结果统一经带缓冲 channel 交主 goroutine 写 shutdownErrs（与 runErrs 机制一致）：
+	// 预算到期被放弃等待的迟到 Shutdown goroutine 只向有缓冲 channel 发送（容量 len(units) 保证绝不阻塞），
+	// 绝不直接写共享切片 shutdownErrs —— 否则它会与主 goroutine 在 buildResult 中的读取形成数据竞争。
+	type shutdownOutcome struct {
+		idx int
+		err error
+	}
 	shutdownErrs := make([]error, len(units))
-	shutdownDone := make(chan struct{}, len(units))
+	shutdownDone := make(chan shutdownOutcome, len(units))
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeShutdown(u, stopCtx, labels[i])
-			shutdownErrs[i] = err // 每个 goroutine 写独立下标，主 goroutine 在收到完成通知后读取，无竞争
 			em.emit(EventUnitShutdownDone, labels[i], err)
-			shutdownDone <- struct{}{}
+			shutdownDone <- shutdownOutcome{idx: i, err: err}
 		}(i, u)
 	}
 
@@ -186,8 +192,9 @@ collect:
 			pending--
 			runErrs[r.idx] = r.err
 			runCanceled[r.idx] = r.ctxCanceled
-		case <-shutdownDone:
+		case r := <-shutdownDone:
 			shutdownFinished++
+			shutdownErrs[r.idx] = r.err
 		case <-stopCtx.Done():
 			// 预算到期：先把已到达的结果非阻塞排空，避免 select 随机性把期限内已退出的 unit 误报为超时。
 			for {
@@ -196,8 +203,9 @@ collect:
 					pending--
 					runErrs[r.idx] = r.err
 					runCanceled[r.idx] = r.ctxCanceled
-				case <-shutdownDone:
+				case r := <-shutdownDone:
 					shutdownFinished++
+					shutdownErrs[r.idx] = r.err
 				default:
 					break collect
 				}

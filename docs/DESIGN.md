@@ -231,8 +231,10 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	em.emit(EventAppStopping, "", nil)
 	cancelWork(selectCause(trigger, triggerErr, sigCtx)) // 失败传 triggerErr；优雅传 context.Cause(sigCtx)
 	for i := range units { em.emit(EventUnitShutdown, labels[i], nil) } // 先按序发完，再起 Shutdown goroutine
-	shutdownDone := make(chan struct{}, len(units))                     // 每个 Shutdown 完成后投递一次
-	// 并发启动各 Shutdown：safeShutdown(u, stopCtx, label) → 写 shutdownErrs[i] → emit UnitShutdownDone → shutdownDone <- struct{}{}
+	shutdownDone := make(chan shutdownOutcome, len(units))               // 有缓冲投递 {idx, err}，迟到发送也绝不阻塞
+	// 并发启动各 Shutdown：safeShutdown(u, stopCtx, label) → emit UnitShutdownDone → shutdownDone <- {idx, err}
+	// shutdownErrs 只由主 goroutine 在下方收集循环（含到期非阻塞排空）里写入，与 runErrs 机制一致 ——
+	// 超时后被放弃等待的迟到 Shutdown 绝不写共享切片（否则与 buildResult 读取 shutdownErrs 产生数据竞争）。
 
 	// 统一收集循环：直到 pending == 0 且 shutdownFinished == len(units)，或 stopCtx.Done()。
 	// 命中 stopCtx.Done() 时，先用非阻塞 for-select(default) 把 results 和 shutdownDone 里
@@ -266,7 +268,7 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 | `Run` 返回非 nil，且返回时 `workCtx` **已被框架取消**，且 `errors.Is(err, context.Canceled)` | 归一化为正常退出（不计入错误；支持 `fmt.Errorf("worker: %w", ctx.Err())` 包装形式） |
 | `Run` 返回非 nil，且返回时 `workCtx` **尚未被框架取消**（例如 drain 窗口内自己因内部原因返回包装过的 `context.Canceled`） | **计入聚合**（属于业务自身的真实失败，不因为错误链含 `Canceled` 而被误吞） |
 | `Run` panic | recover → 带堆栈的 error → 异常路径（`UnitExit` 事件带该 error） |
-| `Shutdown` 返回任何 error（含 `DeadlineExceeded`）或 panic（带堆栈） | 计入聚合（预算耗尽是必须被看见的关停失败） |
+| 停止预算内完成的 `Shutdown` 返回 error（含 `DeadlineExceeded`）或 panic（带堆栈） | 计入聚合（预算耗尽是必须被看见的关停失败）；超时放弃等待后才返回的迟到结果忽略（由下文的超时数量错误体现） |
 | `WithDrain` 函数失败、超时或 panic（带堆栈） | **只写 `slog` 日志，不计入 `Run` 返回值、不阻塞关停** |
 | `Closer.Close` 返回 error、超时或 panic（带堆栈） | 计入聚合 |
 | `closeCtx` 预算已耗尽后剩余的 closers | 不再调用 `Close`，逐个计入 `skipped because close budget exhausted` 错误 |
