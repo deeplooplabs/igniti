@@ -447,8 +447,8 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
    ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
    ├─ config/          独立 module（go.mod）：require yaml.v3
-   ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Driver 接口 + 统一重投内核 + 内存驱动
-   ├─ kafka/           独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka），不依赖 messaging-go
+   ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + PublisherManager/SubscriberManager + 子包 memory
+   ├─ kafka/           独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Client + 连续前缀同步提交），不依赖私有 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 clock 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 clock 模块（零第三方）
@@ -504,7 +504,7 @@ func WithEvents(sinks ...func(Event)) Option
 1. **同步且串行调用**：框架 emitter 内部持同一把互斥锁依次执行日志输出与各个 sink，**绝不会并发调用用户 sink**（用户 sink 里直接 append 自己的 slice 不加锁也没有 data race）。事件发出顺序即进入 emitter 锁的顺序，确定性部分见下方列表。
 2. **sink 不得阻塞**；需要慢操作（发网络请求）自己起 goroutine。因为框架在锁内同步调用 sink，一个慢 sink 会直接拖慢后续事件发出与关停推进；框架不重试、不设超时。
 3. 框架 `recover` sink 的 panic 并记日志（直接写 logger，不重入锁），不影响关停和其他 sink。
-4. **不保证投递到任何总线**。需要跨进程或业务联动就在 sink 里显式 `messaging.Publish`（3 行），总线存活与否由你负责 —— 不存在"事件发到已停的总线"这种静默丢失。
+4. **不保证投递到任何消息后端**。需要跨进程或业务联动就在 sink 里显式调用装配期注入的 `*messaging.Publisher`（几行代码），Publisher 存活与否由你负责 —— 不存在"框架替你发到已停连接上"这种隐式耦合。
 5. **`AppExited` 后封口**：`EventAppExited` 是 sink 能收到的最后一个事件；发出后 emitter 关闭，超时放弃的 unit 之后即使返回，其迟到的 `UnitExit` / `UnitShutdownDone` 也一律丢弃，不会在 `Run` 返回后触碰用户的 sink 或 logger。
 
 **事件顺序保证（确定性部分）**：
@@ -532,8 +532,8 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
 | `contrib/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
-| `contrib/messaging`（独立 module） | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`New(driver, opts...) *Bus`、`NewMemory()`、`Publisher[T]`、`Driver`、`SubscriptionUnit` | **机制自建（彻底脱离 `messaging-go`）**：见 [MESSAGING.md](./MESSAGING.md)。`Driver` 只做纯 I/O（Publish/Consume/Close，串行 deliver + bool ack），不含任何重投循环；`Bus` 按 `(逻辑topic, Group)` 共享流扇出（Group 默认 `"default"` 绝不自动拼 handler 名，流级参数不一致返回 `ErrStreamConfigConflict`），运行**唯一一层重投循环**（只重跑未成功 handler、不连坐、统一 panic/超时处理、`WithMaxRedeliveries` + 指数退避、`WithDLQ` 死信钩子失败不确认），内存与 Kafka 行为完全一致。砍掉 `Transport`/`<-chan Delivery`/`Invoke` 内层 `Retry` 与 `AutoAck`/`ContinueOnError` 开关、`lynx.*` 总线事件、全局三级查找 |
-| `contrib/kafka`（独立 module） | `ignitekafka.New(cfg, opts...) (*kafka.Driver, error)`（`package kafka`）、`Ping(ctx)`、`kafka.Config`（SASL/TLS/Producer/Consumer） | 基于公开 `segmentio/kafka-go v0.4.51` 自建，不经 `messaging-go`。每个消费成员 = 一个 Reader 严格串行 Fetch → deliver → 同步 `CommitMessages`（`CommitInterval=0`），单在途位移天然连续无 offset tracker；`Consume` 前先 `waitTopicReady` 避免空分区黑洞，SASL/TLS/CA 在 `New` 同步校验，底层拉取错误指数退避重建 Reader；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
+| `contrib/messaging`（独立 module，含子包 `memory`） | `Topic`（`NewTopic(logical, physical...)`）、`PublisherManager`（`Close(ctx)`）/`Publisher`（`Publish`/`MarshalAndPublish`）、`SubscriberManager`（`Run`/`Shutdown`，`Subscribe` 返回只读 `*Subscriber`）、`Sender`/`Receiver` 泵 SPI、`SubscribeTyped`/`HandleTyped`、`Retry`/`DLQErrorHandler` | **分层契约自建（不 import 也不依赖私有 `messaging-go`）**：详见 [MESSAGING.md](./MESSAGING.md)。`Group` 在 `Receiver` 配置固定（无 `WithGroup`/跨调用合并 fanout），一个逻辑 topic 一条订阅；引擎只产出无缓冲单流并绑 `Acknowledger`；核心 runner 负责 `WithConcurrency`/`OrderAuto/Key/Partition` 派发、先排空后关 `Receiver`、`AckAuto/AckManual` + `Retry` 中间件 + `ErrorHandler`（默认失败不 Ack 停订阅保至少一次）；零第三方、零根包 require（结构化满足 `Unit`/`Closer`），默认不写额外 header、不写 `slog.Default`；`memory` 子包实现与 Kafka 同构的组位点/连续确认/重投语义 |
+| `contrib/kafka`（独立 module） | `kafka.NewClient(Config, ...)`（`Client.Close(ctx)`/`Ping(ctx)`）、`client.NewSender(ProducerConfig)`、`client.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`）。显式 `Client` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；`Tracker` 连续已确认前缀 + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
 | `contrib/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
 | `contrib/grpc`（独立 module） | `ignitegrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Run` 调 `Serve`（归一化 `ErrServerStopped`）；`Shutdown` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Shutdown` 的 ctx 决定优雅预算，重复/并发幂等 |
