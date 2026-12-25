@@ -13,7 +13,7 @@ use (
 	./contrib/config
 	./contrib/messaging
 	./contrib/grpc
-	./contrib/kafka
+	./contrib/messaging-kafka
 	./contrib/registry
 	./contrib/schedule
 )
