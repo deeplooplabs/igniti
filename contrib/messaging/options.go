@@ -1,7 +1,6 @@
 package messaging
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -21,7 +20,7 @@ const (
 	// OrderByKey：只按 Key 哈希落槽；无 Key 消息一律轮询，忽略分区。
 	OrderByKey
 	// OrderByPartition：只按分区/分片落槽，忽略 Key。只能用于实现 PartitionedReceiver 且 Partitioned()
-	// 返回 true 的引擎，否则 Subscribe 装配期立即返回 ErrPartitionOrderingUnsupported。
+	// 返回 true 的引擎，否则 Subscribe 装配期立即报错。
 	OrderByPartition
 )
 
@@ -39,29 +38,6 @@ func (m OrderingMode) String() string {
 	}
 }
 
-// OverflowPolicy 决定 worker 槽位缓冲也满了之后，核心如何处理新到的消息（见 WithBuffer / WithOverflow）。
-type OverflowPolicy int
-
-const (
-	// OverflowBlock（默认）：核心停止从 Receiver 接收新消息，由引擎背压（不丢消息）。
-	OverflowBlock OverflowPolicy = iota
-	// OverflowDrop：丢弃新到的那条消息并按"已处理"确认（推进位点，不卡分区），计入 Stats.Dropped 并回调
-	// WithOverflowHandler。必须配合 WithBuffer(n>0) 使用。
-	OverflowDrop
-)
-
-// String 返回溢出策略名称。
-func (p OverflowPolicy) String() string {
-	switch p {
-	case OverflowBlock:
-		return "block"
-	case OverflowDrop:
-		return "drop"
-	default:
-		return "unknown"
-	}
-}
-
 // ---------------------------------------------------------------------------
 // 发送侧选项
 // ---------------------------------------------------------------------------
@@ -72,8 +48,6 @@ type publisherOptions struct {
 	topicMarshalers map[string]Marshaler
 	publishMws      []PublishMiddleware
 	topicPublishMws map[string][]PublishMiddleware
-	newID           func() string
-	standardHeaders bool
 }
 
 // PublisherManagerOption 配置 PublisherManager。内部参数结构未导出，误传其他类型选项编译期报错。
@@ -81,9 +55,7 @@ type PublisherManagerOption func(*publisherOptions)
 
 func newPublisherOptions(opts []PublisherManagerOption) publisherOptions {
 	s := publisherOptions{
-		marshaler:       JSONMarshaler{},
-		newID:           newMessageID,
-		standardHeaders: false, // 默认不自动写入任何标准消息头（守 ignite 显式原则）
+		marshaler: JSONMarshaler{},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -92,9 +64,6 @@ func newPublisherOptions(opts []PublisherManagerOption) publisherOptions {
 	}
 	if s.marshaler == nil {
 		s.marshaler = JSONMarshaler{}
-	}
-	if s.newID == nil {
-		s.newID = newMessageID
 	}
 	return s
 }
@@ -114,7 +83,7 @@ func WithPublisherMarshaler(m Marshaler) PublisherManagerOption {
 }
 
 // WithTopicMarshaler 为单个已注册的逻辑 topic 设置编码器（覆盖 Manager 级默认）。
-// logical 未在 Manager 注册时，NewPublisherManager 返回 ErrUnknownTopic。m 为 nil 时忽略。
+// logical 未在 Manager 注册时，NewPublisherManager 返回包装 ErrUnknownTopic 的错误。m 为 nil 时忽略。
 func WithTopicMarshaler(logical string, m Marshaler) PublisherManagerOption {
 	return func(s *publisherOptions) {
 		if m == nil {
@@ -134,7 +103,7 @@ func WithPublishMiddleware(mws ...PublishMiddleware) PublisherManagerOption {
 
 // WithTopicPublishMiddleware 为单个已注册的逻辑 topic 追加发布中间件。
 // 链顺序：Manager 级中间件 → Topic 级中间件 → Sender.Send。
-// logical 未在 Manager 注册时，NewPublisherManager 返回 ErrUnknownTopic。
+// logical 未在 Manager 注册时，NewPublisherManager 返回包装 ErrUnknownTopic 的错误。
 func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) PublisherManagerOption {
 	return func(s *publisherOptions) {
 		if s.topicPublishMws == nil {
@@ -142,22 +111,6 @@ func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) Publis
 		}
 		s.topicPublishMws[logical] = append(s.topicPublishMws[logical], mws...)
 	}
-}
-
-// WithIDGenerator 自定义消息 ID 生成器（仅在 WithStandardHeaders(true) 开启时用于补全 id 头）。
-func WithIDGenerator(fn func() string) PublisherManagerOption {
-	return func(s *publisherOptions) {
-		if fn != nil {
-			s.newID = fn
-		}
-	}
-}
-
-// WithStandardHeaders 控制是否自动补全标准消息头，默认 false（完全不自动写任何 header）。
-// 开启后：Publisher 在发送前补全缺失的 id、timestamp，MarshalAndPublish 补全缺失的 content-type；
-// 调用方显式设置的同名 header 永不覆盖。
-func WithStandardHeaders(enabled bool) PublisherManagerOption {
-	return func(s *publisherOptions) { s.standardHeaders = enabled }
 }
 
 // ---------------------------------------------------------------------------
@@ -194,21 +147,14 @@ func newSubscriberOptions(opts []SubscriberManagerOption) subscriberOptions {
 	if s.marshaler == nil {
 		s.marshaler = JSONMarshaler{}
 	}
-	if s.closeTimeout <= 0 {
-		s.closeTimeout = DefaultReceiverCloseTimeout
-	}
 	return s
 }
 
 // WithReceiverCloseTimeout 设置单条订阅在排空结束后关闭 Receiver（停止会话、最后一次提交位点、关闭 Reader）
-// 的最长等待预算，默认 DefaultReceiverCloseTimeout（10s）。引擎关闭期间实际使用的 ctx 若带更早的预算，
-// 以更早者为准。d <= 0 时忽略（保持默认）。
+// 的最长等待预算，未传时默认 DefaultReceiverCloseTimeout（10s）。显式传 0 表示零预算（立即到期）；
+// 负数在 NewSubscriberManager 时返回错误。引擎关闭期间实际使用的 ctx 若带更早的预算，以更早者为准。
 func WithReceiverCloseTimeout(d time.Duration) SubscriberManagerOption {
-	return func(s *subscriberOptions) {
-		if d > 0 {
-			s.closeTimeout = d
-		}
-	}
+	return func(s *subscriberOptions) { s.closeTimeout = d }
 }
 
 // WithSubscriberLogger 设置消费侧日志记录器。不传或传 nil 时框架不写日志（绝不读取或修改 slog.Default）。
@@ -217,7 +163,7 @@ func WithSubscriberLogger(l *slog.Logger) SubscriberManagerOption {
 }
 
 // WithSubscriberMarshaler 设置消费侧默认解码器（供 SubscribeTyped 使用，默认 JSONMarshaler）。
-// 普通 Subscribe 不在框架层解码；某个订阅需要别的解码器时用 SubscribeTyped 或 HandleTyped 显式指定。
+// 普通 Subscribe 不在框架层解码；某个订阅需要别的解码器时用 Subscribe 配合 HandleTyped 显式指定。
 func WithSubscriberMarshaler(m Marshaler) SubscriberManagerOption {
 	return func(s *subscriberOptions) {
 		if m != nil {
@@ -239,8 +185,8 @@ func WithErrorHandler(eh ErrorHandler) SubscriberManagerOption {
 }
 
 // WithErrorIsolation 开启订阅错误隔离：某条订阅失败时调用 handler（并写 Error 日志），其他订阅继续运行。
-// 失败的订阅不会自动重启。handler 必须非 nil——传 nil 会在 NewSubscriberManager 返回
-// ErrIsolationHandlerRequired，不允许静默吞掉订阅失败。不传该选项时默认 fail-fast。
+// 失败的订阅不会自动重启。handler 必须非 nil——传 nil 会在 NewSubscriberManager 返回错误，不允许静默吞掉订阅失败。
+// 不传该选项时默认 fail-fast。
 func WithErrorIsolation(handler SubscriptionErrorHandler) SubscriberManagerOption {
 	return func(s *subscriberOptions) {
 		s.isolation = handler
@@ -259,15 +205,13 @@ type subscribeOptions struct {
 	concurrency  int
 	drainTimeout time.Duration
 	buffer       int
-	overflow     OverflowPolicy
-	onOverflow   func(ctx context.Context, msg *Message)
 	partitioned  bool
 }
 
 // SubscribeOption 配置一次 Subscribe。默认值在应用选项前填好，因此"未传"与"显式传 0"可精确区分。
 type SubscribeOption func(*subscribeOptions)
 
-// WithAckMode 设置确认模式（默认 AckAuto）。非法枚举值在 Subscribe 时报 ErrInvalidAckMode。
+// WithAckMode 设置确认模式（默认 AckAuto）。非法枚举值在 Subscribe 时报错。
 func WithAckMode(mode AckMode) SubscribeOption {
 	return func(s *subscribeOptions) { s.ackMode = mode }
 }
@@ -282,67 +226,49 @@ func WithOrdering(mode OrderingMode) SubscribeOption {
 	return func(s *subscribeOptions) { s.ordering = mode }
 }
 
-// WithConcurrency 设置并发 worker 数（未传时默认 1）。显式传 <= 0 在 Subscribe 时报 ErrInvalidConcurrency。
+// WithConcurrency 设置并发 worker 数（未传时默认 1）。显式传 <= 0 在 Subscribe 时报错。
 func WithConcurrency(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.concurrency = n }
 }
 
 // WithDrainTimeout 设置停止时的排空窗口（未传时默认 DefaultDrainTimeout = 30s）。
-// 显式传 0 表示零等待：停止时立即取消在途 handler 的 ctx；负数在 Subscribe 时报 ErrInvalidDrainTimeout。
+// 显式传 0 表示零预算：停止时立即取消未完成的在途 handler 的 ctx；负数在 Subscribe 时报错。
 func WithDrainTimeout(d time.Duration) SubscribeOption {
 	return func(s *subscribeOptions) { s.drainTimeout = d }
 }
 
-// WithBuffer 设置每个 worker 的排队缓冲条数（默认 0：worker 忙时直接背压到引擎，不预取积压在核心）。
-// 停止时缓冲里尚未开始的消息一律不处理、不确认（至少一次引擎在重启后重投）。负数报错。
+// WithBuffer 设置每个 worker 的额外排队缓冲条数（默认 0：worker 忙时直接背压到引擎，不预取积压在核心）。
+// 满了以后停止向引擎拉取（纯背压，绝不丢弃消息）。停止时缓冲里尚未开始的消息一律不处理、不确认。
+// 负数在 Subscribe 时报错。
 func WithBuffer(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.buffer = n }
-}
-
-// WithOverflow 设置缓冲满时的策略（默认 OverflowBlock 背压）。OverflowDrop 必须配合 WithBuffer(n>0)。
-func WithOverflow(policy OverflowPolicy) SubscribeOption {
-	return func(s *subscribeOptions) { s.overflow = policy }
-}
-
-// WithOverflowHandler 设置因缓冲满丢弃消息时的同步回调（用于指标、计数等）。
-// 回调在核心派发 goroutine 上同步执行，必须短暂、不得阻塞；回调 panic 会被核心捕获并记日志，不影响派发。
-func WithOverflowHandler(fn func(ctx context.Context, msg *Message)) SubscribeOption {
-	return func(s *subscribeOptions) { s.onOverflow = fn }
 }
 
 func (s *subscribeOptions) validate(topic Topic, recv Receiver) error {
 	switch s.ackMode {
 	case AckAuto, AckManual:
 	default:
-		return fmt.Errorf("%w: %d", ErrInvalidAckMode, s.ackMode)
+		return fmt.Errorf("messaging: invalid ack mode %d for topic %s", s.ackMode, topic)
 	}
 	switch s.ordering {
 	case OrderAuto, OrderByKey, OrderByPartition:
 	default:
-		return fmt.Errorf("%w: %d", ErrInvalidOrderingMode, s.ordering)
+		return fmt.Errorf("messaging: invalid ordering mode %d for topic %s", s.ordering, topic)
 	}
 	if s.concurrency <= 0 {
-		return fmt.Errorf("%w: topic %s got %d", ErrInvalidConcurrency, topic, s.concurrency)
+		return fmt.Errorf("messaging: concurrency must be greater than zero for topic %s, got %d", topic, s.concurrency)
 	}
 	if s.drainTimeout < 0 {
-		return fmt.Errorf("%w: topic %s got %s", ErrInvalidDrainTimeout, topic, s.drainTimeout)
+		return fmt.Errorf("messaging: drain timeout must not be negative for topic %s, got %s", topic, s.drainTimeout)
 	}
 	if s.buffer < 0 {
-		return fmt.Errorf("%w: topic %s got %d", ErrInvalidBuffer, topic, s.buffer)
-	}
-	switch s.overflow {
-	case OverflowBlock, OverflowDrop:
-	default:
-		return fmt.Errorf("%w: %d", ErrInvalidOverflow, s.overflow)
-	}
-	if s.overflow == OverflowDrop && s.buffer == 0 {
-		return fmt.Errorf("%w: topic %s", ErrOverflowDropRequiresBuffer, topic)
+		return fmt.Errorf("messaging: buffer size must not be negative for topic %s, got %d", topic, s.buffer)
 	}
 	if p, ok := recv.(PartitionedReceiver); ok {
 		s.partitioned = p.Partitioned()
 	}
 	if s.ordering == OrderByPartition && !s.partitioned {
-		return fmt.Errorf("%w: topic %s", ErrPartitionOrderingUnsupported, topic)
+		return fmt.Errorf("messaging: ordering by partition requires a partitioned receiver (topic %s)", topic)
 	}
 	return nil
 }

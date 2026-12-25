@@ -105,7 +105,7 @@ func run(ctx context.Context) error {
 	memBroker := memory.NewBroker()
 	defer memBroker.Close(context.WithoutCancel(ctx))
 
-	topic := messaging.NewTopic("order.created") // 逻辑名 = 物理名；生产可 NewTopic("order.created", "order-created-v1")
+	topic := messaging.NewTopic("order.created", "order.created") // 固定双参：逻辑名、物理名（相同就写两遍）
 	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
 		topic: memBroker.NewSender(topic.Physical()),
 	})
@@ -164,7 +164,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = messaging.SubscribeTyped(sm, topic.Logical(),
+	err = messaging.SubscribeTyped(sm, topic.Logical(),
 		func(ctx context.Context, tm *messaging.TypedMessage[OrderCreated]) error {
 			return saveOrder(ctx, db, tm.Payload)
 		},
@@ -341,4 +341,22 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 | `WithDLQ(...)` / DLQ 钩子 | `messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, ""))`（死信 topic 需预先注册在 `pm`） | 死信投递失败原消息不 Ack、订阅失败退出；内置 `kafka.Sender` 默认同步确认保证死信落盘 |
 | `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`SubscriberManager`）直接放进 `units`；`pm` / `kc` 放进 `WithClosers` | `SubscriberManager` 原生 `Run`/`Shutdown`；`WithClosers(kc, pm)` LIFO 先关 `pm` 后关 `kc` |
 | `WithMarshaler(...)` 每次必填；`TypedMessage` 含 `Payload T` + `PayloadBytes []byte` | 默认 `JSONMarshaler`（Manager 级 `WithPublisherMarshaler`/`WithSubscriberMarshaler` 或 Topic 级 `WithTopicMarshaler` 配置）；`TypedMessage[T]` 内嵌 `*Message` 加 `Payload T` | 原始字节直接读 `tm.Message.Payload`（不再有 `PayloadBytes`）；需要非 JSON 解码用 `HandleTyped(m, h)` 或 `WithSubscriberMarshaler` |
-| 默认或手动注入 UUID `id` header / 自动建 topic | 默认**都不自动做**（`WithStandardHeaders(true)` 显式开启补头；`ProducerConfig.AllowAutoTopicCreation` 默认 `false`） | 需要标准头/自动建 topic 时显式打开 |
+| 默认或手动注入 UUID `id` header / 自动建 topic | **都不自动做**（框架不提供自动写 header 开关，需要时自己 `WithHeader`；`ProducerConfig.AllowAutoTopicCreation` 为普通 `bool` 默认 `false`，消费者绝不主动建 topic） | 需要自定义 header 时显式 `WithHeader`；topic 由运维/迁移流程预建 |
+
+### 7.3 从 v0.3 初版（`58ba3c4`）升级到精简收敛版（`refine/messaging-slim`）
+
+v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、ErrorHandler/DLQ、连续前缀位点、先 drain 后 Close 原样保留），只收敛了向 `messaging-go` 照搬的偶然复杂度（用户拍板 A 组全做、B 组不做）：
+
+| 已移除的初版 API / 行为 | 精简收敛后的替代写法 | 说明 |
+|---|---|---|
+| `messaging.NewTopic("orders")`（单参省略物理名） | `messaging.NewTopic("orders", "orders")` | 固定双参 `(logical, physical string)`，禁止可变参数静默丢参；`Topic.IsZero()` 删除（用 `t == messaging.Topic{}`） |
+| `p.PublishBatch(ctx, slice)` | `p.Publish(ctx, slice...)` | `Publish` 本身是可变参数；`Publish` 只留 `Publish` / `MarshalAndPublish` / `Topic` 三个方法 |
+| `p.Message(payload, opts...)`（只编码不发） | 自己 `json.Marshal` 后 `messaging.NewMessage(data, opts...)`（或先 `MarshalAndPublish` 不需要预编码） | 去掉提前跑一遍 `prepare` 的冗余组装路径 |
+| `sm.Subscribe(...)` / `messaging.SubscribeTyped(...)` 返回 `(*Subscriber, error)` | `err := sm.Subscribe(...)` / `err := messaging.SubscribeTyped(...)`（只返回 `error`） | 删除 `Subscriber`、`SubscriberStats`、`Subscribers()`、`Stats()`、`AckMode()`（订阅侧句柄） |
+| `sm.Marshaler()`、`pm.Topics()` | 删除（`SubscribeTyped` 内部直接读私有 `m.marshaler`） | 纯内省/给包内函数开 getter 的多余公开面 |
+| `WithStandardHeaders`、`WithIDGenerator`、`Marshaler.ContentType()`、`ContentTypeJSON`/`ContentTypeOctetStream`、`HeaderID`/`HeaderTimestamp`/`HeaderContentType` | 删除；需要 header 自己 `WithHeader("id", ...)` | 框架**从不自动写 header**；`Marshaler` 只剩 `Marshal`/`Unmarshal` |
+| `WithOverflow`、`OverflowPolicy`、`OverflowBlock`/`OverflowDrop`、`WithOverflowHandler` | 删除；只保留纯背压（`WithBuffer(n)` 槽满即停拉，不丢消息） | 至少一次底座不允许框架替业务丢弃并 Ack 消息 |
+| `msg.Nack(ctx)`、`Acknowledger.Nack`、`ErrNacked` | 表达"没处理好"直接 `return err`（走同一 `ErrorHandler` 路径） | `Acknowledger` 收敛为单方法 `Ack(ctx) error`；`AckManual` 下只需显式 `msg.Ack` |
+| 29 个公开哨兵（`ErrInvalidTopic`、`ErrNil*`、`ErrPublisherClosed`、`ErrSubscriberRunning`、`ErrSubscriberClosed`、`ErrAlreadyStarted`、`ErrDuplicateTopic`、`ErrDuplicateHandle`、`ErrIsolationHandlerRequired`、`ErrNacked`、`ErrSubscriptionStopped`、`ErrInvalidReceiverStream`、`ErrPartitionOrderingUnsupported`、`ErrInvalid*`、`ErrOverflow*` 等） | 收敛为 **6 个**：`ErrClosed`、`ErrUnknownTopic`、`ErrDuplicateSubscription`、`ErrNoSubscriptions`、`ErrNotAcknowledged`、`ErrDrainTimeout`；其余返回带上下文的普通 error | 关闭类统一判断 `errors.Is(err, messaging.ErrClosed)`；参数校验错误看具体消息中的 topic 与实收参数值，不做 `errors.Is` |
+| `WithReceiverCloseTimeout(0)` 静默取默认 10s | `WithReceiverCloseTimeout(0)` 表示零预算（立即到期）；负数报错并清理句柄 | 与 ignite「显式 0 生效、不静默折叠」规则一致 |
+| `ConsumerConfig.AllowAutoTopicCreation`（消费端主动 `CreateTopics`） | 删除字段（消费者只探测等待，绝不主动建 topic） | 防止 topic 拼错时消费者用默认分区/副本参数建出空 topic；`ProducerConfig.AllowAutoTopicCreation` 改为普通 `bool`（去掉 `*bool` 解引用） |

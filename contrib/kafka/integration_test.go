@@ -115,7 +115,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	}
 	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
 		messaging.NewTopic(logical, physical): sender,
-	}, messaging.WithStandardHeaders(true), messaging.WithPublisherLogger(itLogger()))
+	}, messaging.WithPublisherLogger(itLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	var closeOnce sync.Once
 	const total = 60
 
-	_, err = sm.Subscribe(logical, func(_ context.Context, m *messaging.Message) error {
+	err = sm.Subscribe(logical, func(_ context.Context, m *messaging.Message) error {
 		// 验证逻辑名与物理名严格分离
 		if m.Destination != logical {
 			return fmt.Errorf("Destination should be logical %q, got %q", logical, m.Destination)
@@ -193,8 +193,8 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	if err := pm.Close(ctx); err != nil {
 		t.Fatalf("pm.Close failed: %v", err)
 	}
-	if err := p.MarshalAndPublish(ctx, "after-close"); !errors.Is(err, messaging.ErrPublisherClosed) {
-		t.Fatalf("after pm.Close Publish should return ErrPublisherClosed, got %v", err)
+	if err := p.MarshalAndPublish(ctx, "after-close"); !errors.Is(err, messaging.ErrClosed) {
+		t.Fatalf("after pm.Close Publish should return ErrClosed, got %v", err)
 	}
 
 	mu.Lock()
@@ -214,7 +214,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 		messaging.NewTopic(logical, physical): recv2,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	redelivered := make(chan string, 10)
-	_, _ = sm2.Subscribe(logical, func(_ context.Context, m *messaging.Message) error {
+	_ = sm2.Subscribe(logical, func(_ context.Context, m *messaging.Message) error {
 		redelivered <- string(m.Payload)
 		return nil
 	})
@@ -257,10 +257,10 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	sm1, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic(physical): r1,
+		messaging.NewTopic(physical, physical): r1,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	var run1 []string
-	_, _ = sm1.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
+	_ = sm1.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
 		run1 = append(run1, string(m.Payload))
 		if string(m.Payload) == "m1" {
 			return errors.New("transient downstream failure")
@@ -286,12 +286,12 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	// 第二轮：同组重启，应从 m1 开始拿到 m1..m7（m0 不重复、m1 不丢、后面的不跳过）
 	r2, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic(physical): r2,
+		messaging.NewTopic(physical, physical): r2,
 	}, messaging.WithSubscriberLogger(itLogger()))
 	var mu sync.Mutex
 	var run2 []string
 	done2 := make(chan struct{})
-	_, _ = sm2.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
+	_ = sm2.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		run2 = append(run2, string(m.Payload))
 		if len(run2) == 7 {
@@ -348,7 +348,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	)
 	var afterDLQ []string
 	dlqOK := make(chan struct{}, 1)
-	_, _ = sm3.Subscribe("redeliver.logical", func(_ context.Context, m *messaging.Message) error {
+	_ = sm3.Subscribe("redeliver.logical", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		afterDLQ = append(afterDLQ, string(m.Payload))
 		mu.Unlock()
@@ -398,7 +398,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	}
 }
 
-func TestIntegrationOrderingAndOverflowAndUnsupported(t *testing.T) {
+func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -415,14 +415,14 @@ func TestIntegrationOrderingAndOverflowAndUnsupported(t *testing.T) {
 		}
 		r, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
 		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic(physical): r,
+			messaging.NewTopic(physical, physical): r,
 		}, messaging.WithSubscriberLogger(itLogger()))
 
 		var mu sync.Mutex
 		lastOffset := map[int32]int64{}
 		count := 0
 		allSeen := make(chan struct{})
-		_, err := sm.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
+		err := sm.Subscribe(physical, func(_ context.Context, m *messaging.Message) error {
 			mu.Lock()
 			defer mu.Unlock()
 			part := m.Partition
@@ -453,14 +453,14 @@ func TestIntegrationOrderingAndOverflowAndUnsupported(t *testing.T) {
 		sc()
 	})
 
-	t.Run("Kafka 空 Group 在 NewReceiver 装配期拒绝、非必要不自动建 topic、Client.Close 兜底清理", func(t *testing.T) {
+	t.Run("Kafka 空 Group 在 NewReceiver 装配期拒绝、缺失 topic 消费端绝不主动创建、Client.Close 兜底清理", func(t *testing.T) {
 		if _, err := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: ""}); !errors.Is(err, ignitekafka.ErrGroupRequired) {
 			t.Fatalf("empty group want ErrGroupRequired, got %v", err)
 		}
-		noAuto := false
+		missing := "nonexistent-topic-" + suffix
 		r, err := client.NewReceiver(ignitekafka.ConsumerConfig{
-			Topic: "nonexistent-topic-" + suffix, Group: "g-nonexist",
-			TopicReadyTimeout: 300 * time.Millisecond, AllowAutoTopicCreation: &noAuto,
+			Topic: missing, Group: "g-nonexist",
+			TopicReadyTimeout: 300 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -468,14 +468,27 @@ func TestIntegrationOrderingAndOverflowAndUnsupported(t *testing.T) {
 		start := time.Now()
 		_, _, err = r.Receive(ctx)
 		if err == nil || time.Since(start) > 5*time.Second {
-			t.Fatalf("missing physical topic with negative auto-create must fail within budget, took %s err=%v", time.Since(start), err)
+			t.Fatalf("missing physical topic must fail within budget, took %s err=%v", time.Since(start), err)
 		}
 		_ = r.Close(ctx)
 
-		// 生产者显式 AllowAutoTopicCreation=false 发往不存在 topic 也应在预算内报错而非死等
-		noProdAuto := false
+		// 用 Client.Metadata（不开启 AllowAutoTopicCreation）验证消费端探测与失败均未在 broker 上建出 topic
+		metaClient := &segkafka.Client{Addr: segkafka.TCP(itBrokers(t)...), Timeout: 5 * time.Second}
+		mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		res, merr := metaClient.Metadata(mctx, &segkafka.MetadataRequest{Topics: []string{missing}})
+		mcancel()
+		if merr != nil {
+			t.Fatalf("metadata probe failed: %v", merr)
+		}
+		for _, ti := range res.Topics {
+			if ti.Name == missing && len(ti.Partitions) > 0 {
+				t.Fatalf("consumer must never auto-create missing topic %q, but broker has %d partitions", missing, len(ti.Partitions))
+			}
+		}
+
+		// 生产者默认 AllowAutoTopicCreation=false 发往不存在 topic 也应在预算内报错而非死等
 		ps, _ := client.NewSender(ignitekafka.ProducerConfig{
-			Topic: "nonexistent-topic-" + suffix, TopicReadyTimeout: 300 * time.Millisecond, AllowAutoTopicCreation: &noProdAuto,
+			Topic: missing, TopicReadyTimeout: 300 * time.Millisecond,
 		})
 		err = ps.Send(ctx, messaging.NewMessage([]byte("x")))
 		if err == nil || !strings.Contains(err.Error(), "Topic") && !strings.Contains(err.Error(), "topic") {
@@ -511,21 +524,21 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 	set1 := map[string]bool{}
 	set2 := map[string]bool{}
 	doneC := make(chan struct{})
-	_, _ = smA.Subscribe("a", func(_ context.Context, m *messaging.Message) error {
+	_ = smA.Subscribe("a", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		set1[string(m.Payload)] = true
 		mu.Unlock()
 		m1.Add(1)
 		return nil
 	})
-	_, _ = smB.Subscribe("b", func(_ context.Context, m *messaging.Message) error {
+	_ = smB.Subscribe("b", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		set1[string(m.Payload)] = true
 		mu.Unlock()
 		m2.Add(1)
 		return nil
 	})
-	_, _ = smC.Subscribe("c", func(_ context.Context, m *messaging.Message) error {
+	_ = smC.Subscribe("c", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		set2[string(m.Payload)] = true
 		if len(set2) == 40 {

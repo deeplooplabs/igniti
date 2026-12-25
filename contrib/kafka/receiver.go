@@ -25,7 +25,7 @@ type Receiver struct {
 	client *Client
 	cfg    ConsumerConfig
 
-	// closing 是确认的失效边界：置位后的 Ack/Nack 为 no-op 且返回 nil。原子量供热路径读取。
+	// closing 是确认的失效边界：置位后的 Ack 为 no-op 且返回 nil。原子量供热路径读取。
 	closing atomic.Bool
 
 	mu         sync.Mutex
@@ -160,7 +160,7 @@ func (r *Receiver) Close(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("kafka: nil context")
 	}
-	r.closing.Store(true) // 第一步置 closing：此后 Ack/Nack 一律 no-op
+	r.closing.Store(true) // 第一步置 closing：此后 Ack 一律 no-op
 	r.client.removeReceiver(r)
 
 	r.mu.Lock()
@@ -301,9 +301,6 @@ func (a *recordAck) Ack(context.Context) error {
 	return nil
 }
 
-// Nack 不改变位点：Kafka 的重投由"不提交该条位点并结束会话（或重平衡）"表达，确认决策由核心 Ack 协议接管。
-func (a *recordAck) Nack(context.Context) error { return nil }
-
 func (r *Receiver) ensureTopic(ctx context.Context) error {
 	timeout := r.cfg.TopicReadyTimeout
 	if timeout < 0 {
@@ -312,8 +309,6 @@ func (r *Receiver) ensureTopic(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	start := time.Now()
-	triggeredCreate := false
 	delay := 80 * time.Millisecond
 	for {
 		if err := rctx.Err(); err != nil {
@@ -321,10 +316,6 @@ func (r *Receiver) ensureTopic(ctx context.Context) error {
 		}
 		if err := r.probeOnce(rctx); err == nil {
 			return nil
-		}
-		if !triggeredCreate && time.Since(start) >= 2*time.Second && *r.cfg.AllowAutoTopicCreation {
-			triggeredCreate = true
-			r.client.createTopic(rctx, r.cfg.Topic)
 		}
 		if !sleepCtx(rctx, delay) {
 			return rctx.Err()
@@ -384,24 +375,6 @@ func (c *Client) probePartitionsReal(ctx context.Context, topic string) ([]segka
 		lastErr = ErrNoBrokers
 	}
 	return nil, lastErr
-}
-
-func (c *Client) createTopicReal(ctx context.Context, topic string) error {
-	err := c.dialAny(ctx, 5*time.Second, func(conn *segkafka.Conn) error {
-		err := conn.CreateTopics(segkafka.TopicConfig{
-			Topic:             topic,
-			NumPartitions:     -1,
-			ReplicationFactor: -1,
-		})
-		if err != nil && !errors.Is(err, segkafka.TopicAlreadyExists) {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		c.logger.Warn("kafka: explicit CreateTopics failed, keep waiting for topic", "topic", topic, "err", err)
-	}
-	return err
 }
 
 func fromKafkaMessage(m segkafka.Message) *messaging.Message {

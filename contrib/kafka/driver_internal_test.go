@@ -185,7 +185,7 @@ func TestConfigValidation(t *testing.T) {
 	if _, err := c.NewSender(ProducerConfig{Topic: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if gotPCfg.AllowAutoTopicCreation == nil || *gotPCfg.AllowAutoTopicCreation {
+	if gotPCfg.AllowAutoTopicCreation {
 		t.Fatal("AllowAutoTopicCreation must default to false (no implicit broker side effect)")
 	}
 }
@@ -479,14 +479,14 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
 		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
 		sm, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("orders"): r,
+			messaging.NewTopic("orders", "orders"): r,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		gate0 := make(chan struct{})
 		entered0 := make(chan struct{})
-		if _, err := sm.Subscribe("orders", func(ctx context.Context, m *messaging.Message) error {
+		if err := sm.Subscribe("orders", func(ctx context.Context, m *messaging.Message) error {
 			// OrderByKey 下三条消息不同 Key 可分到不同 worker；这里用 Offset 区分：offset 0 卡住，offset 1、2 先完成
 			if Offset(m) == 0 {
 				close(entered0)
@@ -562,9 +562,9 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
 		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
 		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("orders"): r,
+			messaging.NewTopic("orders", "orders"): r,
 		})
-		if _, err := sm.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
+		if err := sm.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
 			if Offset(m) == 1 {
 				return errors.New("offset 1 failed")
 			}

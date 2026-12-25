@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,11 +28,11 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var inflight, maxInflight atomic.Int32
 		var mu sync.Mutex
 		var seq []int
-		mustSubscriber(t, sm, "t", func(_ context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(_ context.Context, m *messaging.Message) error {
 			cur := inflight.Add(1)
 			for {
 				old := maxInflight.Load()
@@ -78,10 +79,10 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		arrived := make(chan struct{}, 16)
 		release := make(chan struct{})
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			arrived <- struct{}{}
 			select {
 			case <-release:
@@ -91,7 +92,6 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		}, messaging.WithConcurrency(8))
 
 		runDone := startManager(context.Background(), sm)
-		// 必须至少有 2 个 handler 同时进入（如果不并发，只会有 1 个到达 arrived）
 		var count int
 		for count < 2 {
 			select {
@@ -109,10 +109,10 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 	})
 
 	t.Run("未声明分区能力的 Receiver 即使填 Partition=0 也按 NoPartition 轮询（OrderAuto）", func(t *testing.T) {
-		r := newFakeReceiver(false) // partitioned = false
+		r := newFakeReceiver(false)
 		r.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
 			for range 2 {
-				m := messaging.NewMessage([]byte("x")) // 故意留零值 Partition=0
+				m := messaging.NewMessage([]byte("x"))
 				select {
 				case msgCh <- m:
 				case <-pctx.Done():
@@ -121,10 +121,10 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		arrived := make(chan struct{}, 4)
 		release := make(chan struct{})
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			arrived <- struct{}{}
 			select {
 			case <-release:
@@ -134,7 +134,6 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		}, messaging.WithConcurrency(2), messaging.WithOrdering(messaging.OrderAuto))
 
 		runDone := startManager(context.Background(), sm)
-		// 两条 Partition=0 无 Key 消息必须落到不同 slot（轮询），从而同时到达 2 个 worker。
 		for i := 0; i < 2; i++ {
 			recvWithTimeout(t, arrived, 2*time.Second, fmt.Sprintf("parallel no-partition arrival %d", i))
 		}
@@ -150,7 +149,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		r.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
 			for range 20 {
 				m := messaging.NewMessage([]byte("x"))
-				m.Partition = 3 // 全部来自分区 3，无 Key
+				m.Partition = 3
 				select {
 				case msgCh <- m:
 				case <-pctx.Done():
@@ -159,20 +158,21 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
-		var inflight, maxInflight atomic.Int32
-		mustSubscriber(t, sm, "t", func(context.Context, *messaging.Message) error {
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		var inflight, maxInflight, processed atomic.Int32
+		mustSubscribe(t, sm, "t", func(context.Context, *messaging.Message) error {
 			c := inflight.Add(1)
 			if c > maxInflight.Load() {
 				maxInflight.Store(c)
 			}
 			time.Sleep(time.Millisecond)
 			inflight.Add(-1)
+			processed.Add(1)
 			return nil
 		}, messaging.WithConcurrency(8), messaging.WithOrdering(messaging.OrderAuto))
 
 		runDone := startManager(context.Background(), sm)
-		waitCond(t, 2*time.Second, func() bool { return maxInflight.Load() >= 1 && inflight.Load() == 0 && drainedOnce(sm) }, "partition processed")
+		waitCond(t, 2*time.Second, func() bool { return processed.Load() == 20 }, "all 20 partition messages processed")
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = sm.Shutdown(sctx)
@@ -188,7 +188,6 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			for i := range 20 {
 				m := messaging.NewMessage([]byte(fmt.Sprintf("%d", i)), messaging.WithKey("ignored-key"))
 				m.Partition = int32(i % 2)
-				// 保持分区 0 顺序：i=0,2,4...；只收集分区 0 验证顺序
 				if i%2 != 0 {
 					continue
 				}
@@ -200,10 +199,10 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var seq []string
 		var mu sync.Mutex
-		mustSubscriber(t, sm, "t", func(_ context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(_ context.Context, m *messaging.Message) error {
 			mu.Lock()
 			seq = append(seq, string(m.Payload))
 			mu.Unlock()
@@ -222,7 +221,6 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 		}
 
-		// 违反契约产出负分区的分区引擎
 		bad := newFakeReceiver(true)
 		bad.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
 			m := messaging.NewMessage([]byte("x"))
@@ -233,18 +231,14 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b"): bad})
-		mustSubscriber(t, sm2, "b", func(context.Context, *messaging.Message) error { return nil },
+		sm2, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): bad})
+		mustSubscribe(t, sm2, "b", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
 		err := recvWithTimeout(t, startManager(context.Background(), sm2), 2*time.Second, "bad partition Run")
-		if !errors.Is(err, messaging.ErrPartitionOrderingUnsupported) {
-			t.Fatalf("want ErrPartitionOrderingUnsupported, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "partition") {
+			t.Fatalf("want partition ordering error, got %v", err)
 		}
 	})
-}
-
-func drainedOnce(sm *messaging.SubscriberManager) bool {
-	return sm.Subscribers()[0].Stats().Received >= 10
 }
 
 func TestDrainStopOrderingAndBudgets(t *testing.T) {
@@ -267,14 +261,14 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			select {
 			case <-release:
 				return nil
 			case <-ctx.Done():
-				return errors.New("interrupted unexpectedly") // 正常排空期间 ctx 不应被取消
+				return errors.New("interrupted unexpectedly")
 			}
 		}, messaging.WithDrainTimeout(2*time.Second))
 
@@ -282,7 +276,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 		runDone := startManager(runCtx, sm)
 		recvWithTimeout(t, entered, 2*time.Second, "handler entered")
 
-		cancelRun() // 外部取消（与 ignite cancelWork 等价）
+		cancelRun()
 		time.Sleep(40 * time.Millisecond)
 		if r.closeCount() != 0 {
 			t.Fatal("Receiver.Close must NOT be called while in-flight handler is still draining")
@@ -316,8 +310,8 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			<-ctx.Done()
 			close(sawCancel)
@@ -351,8 +345,8 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			close(entered)
 			<-ctx.Done()
 			close(sawCancel)
@@ -368,11 +362,9 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Shutdown with tiny budget should return DeadlineExceeded, got %v", err)
 		}
-		// forceCtx 取消后 handlerCtx 立即被取消，handler 很快退出
 		recvWithTimeout(t, sawCancel, 2*time.Second, "force cancel handler ctx")
 		recvWithTimeout(t, runDone, 3*time.Second, "background cleanup complete")
 
-		// 再次调用 Shutdown（新预算）应等到清理完成并返回 nil
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel2()
 		if err := sm.Shutdown(ctx2); err != nil {
@@ -397,9 +389,9 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
 		var handled atomic.Int32
-		mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			n := handled.Add(1)
 			if n == 1 {
 				close(entered1)
@@ -414,10 +406,9 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 		runCtx, cancelRun := context.WithCancel(context.Background())
 		runDone := startManager(runCtx, sm)
 		recvWithTimeout(t, entered1, 2*time.Second, "handler 1 entered")
-		// 给 dispatcher 一点时间把 m1/m2 放进容量为 3 的 slot
 		time.Sleep(30 * time.Millisecond)
 		cancelRun()
-		time.Sleep(30 * time.Millisecond) // 确认 dispatcher 已退出、slot 已关闭
+		time.Sleep(30 * time.Millisecond)
 		close(release1)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 
@@ -430,70 +421,94 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 	})
 }
 
-func TestOverflowDropIsolationAndEngineErrors(t *testing.T) {
-	t.Run("OverflowDrop：缓冲满时丢弃新到消息但确认推进位点，缓冲内保持 FIFO", func(t *testing.T) {
+func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
+	t.Run("纯背压不丢弃：槽位满时停止从 Receiver 拉取，停机只处理在途且不提前 Ack 排队消息", func(t *testing.T) {
 		r := newFakeReceiver(false)
-		release := make(chan struct{})
+		sent := make(chan string, 8)
+		release0 := make(chan struct{})
+		var mu sync.Mutex
+		var handled []string
+		var acks atomic.Int32
 		r.pumpFn = func(pctx context.Context, msgCh chan<- *messaging.Message, _ chan<- error) {
-			for i := range 5 {
+			for i := range 6 {
+				idx := i
 				m := messaging.NewMessage([]byte(fmt.Sprintf("%d", i)))
-				m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error { return nil }))
+				m.SetAcknowledger(messaging.AcknowledgerFunc(func(context.Context) error {
+					// 用 key 记录具体哪条被确认，验证被排队跳过的 m1/m2 绝不被确认
+					r.recordEvent(fmt.Sprintf("ack:%d", idx))
+					acks.Add(1)
+					return nil
+				}))
 				select {
 				case msgCh <- m:
+					sent <- string(m.Payload)
 				case <-pctx.Done():
 					return
 				}
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t"): r})
-		var mu sync.Mutex
-		var handled []string
-		overflowed := make(chan struct{}, 10)
-		sub := mustSubscriber(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
+		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r})
+		// 并发 1 + buffer 1 → slot 容量 2：m0 在处理，m1、m2 进 slot 缓冲（满），m3 必须卡在泵上背压
+		mustSubscribe(t, sm, "t", func(ctx context.Context, m *messaging.Message) error {
 			mu.Lock()
 			handled = append(handled, string(m.Payload))
 			mu.Unlock()
 			if string(m.Payload) == "0" {
 				select {
-				case <-release:
+				case <-release0:
 				case <-ctx.Done():
+					return ctx.Err()
 				}
 			}
 			return nil
-		},
-			messaging.WithConcurrency(1),
-			messaging.WithBuffer(1), // slot 容量 = 1 + 1 = 2；m1 在处理，slot 里能放 m2/m3，m4/m5 触发丢弃？需 push 到满
-			messaging.WithOverflow(messaging.OverflowDrop),
-			messaging.WithOverflowHandler(func(_ context.Context, m *messaging.Message) {
-				_ = m
-				overflowed <- struct{}{}
-			}))
+		}, messaging.WithConcurrency(1), messaging.WithBuffer(1))
 
 		runDone := startManager(context.Background(), sm)
-		// 至少收到 1 次溢出回调后统计并释放（5 条消息下槽位最多装 m1(处理中)+m2,m3(槽位 2 格)，m4/m5 恰好溢出 2 条）
-		recvWithTimeout(t, overflowed, 2*time.Second, "first overflow")
-		recvWithTimeout(t, overflowed, 2*time.Second, "second overflow")
-		close(release)
-		waitCond(t, 2*time.Second, func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			return len(handled) == 3
-		}, "buffered messages drained")
-		st := sub.Stats()
-		if st.Dropped != 2 || st.Received != 5 {
-			t.Fatalf("Stats = %+v, want Dropped=2 Received=5", st)
+		// 流水线在途上界 = 1（handler 中的 m0）+ buffer（slot 缓冲里的 m1、m2）+ 1（dispatcher 手中阻塞在 slot 写入的 m3）= 4 条。
+		// 第 5 条 m4 必须卡在泵的 msgCh 发送上（背压传导到引擎），绝不丢弃也不无限预取。
+		for _, want := range []string{"0", "1", "2", "3"} {
+			if got := recvWithTimeout(t, sent, 2*time.Second, "pump send "+want); got != want {
+				t.Fatalf("expected pump sent %s, got %s", want, got)
+			}
 		}
+		select {
+		case extra := <-sent:
+			t.Fatalf("backpressure violated: pump delivered extra message %s beyond pipeline capacity", extra)
+		case <-time.After(60 * time.Millisecond):
+		}
+		if acks.Load() != 0 {
+			t.Fatalf("no message finished yet, acks must be 0, got %d", acks.Load())
+		}
+
+		// 在 m0 仍在处理、m1/m2 仍在缓冲、m3 卡在拉取时停机：
+		// 用 Shutdown 发停机信号（取消内部 subCtx 停止派发，同时让 handler 在 handlerCtx 上完成排空）。
+		sctx, cancelS := context.WithTimeout(context.Background(), 2*time.Second)
+		shDone := make(chan error, 1)
+		go func() { shDone <- sm.Shutdown(sctx) }()
+		time.Sleep(40 * time.Millisecond) // 等 runner 进入 drain 窗口（停止向 slot 投递新消息）
+		close(release0)
+		if err := recvWithTimeout(t, shDone, 2*time.Second, "Shutdown complete"); err != nil {
+			t.Fatalf("Shutdown returned %v", err)
+		}
+		cancelS()
+		if err := recvWithTimeout(t, runDone, 2*time.Second, "Run exit"); err != nil {
+			t.Fatalf("graceful Run exit returned %v", err)
+		}
+
 		mu.Lock()
-		got := fmt.Sprint(handled)
+		gotHandled := strings.Join(handled, ",")
 		mu.Unlock()
-		if got != "[0 1 2]" {
-			t.Fatalf("buffered FIFO order violated: %s", got)
+		if gotHandled != "0" {
+			t.Fatalf("only in-flight message 0 should run on stop, handled=[%s]", gotHandled)
 		}
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = sm.Shutdown(sctx)
-		recvWithTimeout(t, runDone, 2*time.Second, "Run")
+		if acks.Load() != 1 {
+			t.Fatalf("only message 0 should be acked (m1/m2 never acked), acks=%d events=%v", acks.Load(), r.eventLog())
+		}
+		events := r.eventLog()
+		if len(events) == 0 || events[len(events)-1] != "close" {
+			t.Fatalf("receiver close must come after final ack, events=%v", events)
+		}
 	})
 
 	t.Run("WithErrorIsolation：单条订阅失败不影响其他订阅，失败实时回调且停机 Run 返回 nil", func(t *testing.T) {
@@ -518,15 +533,15 @@ func TestOverflowDropIsolationAndEngineErrors(t *testing.T) {
 		}
 		failures := make(chan string, 4)
 		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a"): ra,
-			messaging.NewTopic("b"): rb,
+			messaging.NewTopic("a", "a"): ra,
+			messaging.NewTopic("b", "b"): rb,
 		}, messaging.WithErrorIsolation(func(topic string, err error) {
 			failures <- topic + ":" + err.Error()
 		}))
-		mustSubscriber(t, sm, "a", func(context.Context, *messaging.Message) error { return errors.New("a failed") })
+		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return errors.New("a failed") })
 		var bCount atomic.Int32
 		bDone := make(chan struct{}, 4)
-		mustSubscriber(t, sm, "b", func(context.Context, *messaging.Message) error {
+		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error {
 			if bCount.Add(1) == 3 {
 				close(bDone)
 			}
@@ -562,11 +577,11 @@ func TestOverflowDropIsolationAndEngineErrors(t *testing.T) {
 		r1.startErr = startBoom
 		r2 := newFakeReceiver(false)
 		sm, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a"): r1,
-			messaging.NewTopic("b"): r2,
+			messaging.NewTopic("a", "a"): r1,
+			messaging.NewTopic("b", "b"): r2,
 		})
-		mustSubscriber(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
-		mustSubscriber(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
+		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
 		err := recvWithTimeout(t, startManager(context.Background(), sm), 2*time.Second, "startup fail-fast")
 		if !errors.Is(err, startBoom) {
 			t.Fatalf("want start error propagated, got %v", err)
@@ -575,37 +590,34 @@ func TestOverflowDropIsolationAndEngineErrors(t *testing.T) {
 			t.Fatalf("both receivers closed once after startup failure: r1=%d r2=%d", r1.closeCount(), r2.closeCount())
 		}
 
-		// errCh 运行期不可恢复错误
 		r3 := newFakeReceiver(false)
 		engineErr := errors.New("reader died unexpectedly")
 		r3.pumpFn = func(_ context.Context, _ chan<- *messaging.Message, errCh chan<- error) {
 			errCh <- engineErr
 		}
-		sm3, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c"): r3})
-		mustSubscriber(t, sm3, "c", func(context.Context, *messaging.Message) error { return nil })
+		sm3, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", "c"): r3})
+		mustSubscribe(t, sm3, "c", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm3), 2*time.Second, "errCh failure")
 		if !errors.Is(err, engineErr) || r3.closeCount() != 1 {
 			t.Fatalf("want engineErr from errCh and single close, err=%v closes=%d", err, r3.closeCount())
 		}
 
-		// 消息流意外关闭（未报错且未要求停止）
 		r4 := newFakeReceiver(false)
-		r4.pumpFn = func(context.Context, chan<- *messaging.Message, chan<- error) {} // 立即 return → 关流
-		sm4, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d"): r4})
-		mustSubscriber(t, sm4, "d", func(context.Context, *messaging.Message) error { return nil })
+		r4.pumpFn = func(context.Context, chan<- *messaging.Message, chan<- error) {}
+		sm4, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d", "d"): r4})
+		mustSubscribe(t, sm4, "d", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm4), 2*time.Second, "unexpected close")
-		if !errors.Is(err, messaging.ErrSubscriptionStopped) {
-			t.Fatalf("want ErrSubscriptionStopped, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "subscription stopped unexpectedly") {
+			t.Fatalf("want unexpected stop error, got %v", err)
 		}
 
-		// nil 通道且未报错
 		r5 := newFakeReceiver(false)
 		r5.nilStream = true
-		sm5, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e"): r5})
-		mustSubscriber(t, sm5, "e", func(context.Context, *messaging.Message) error { return nil })
+		sm5, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e", "e"): r5})
+		mustSubscribe(t, sm5, "e", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm5), 2*time.Second, "nil stream")
-		if !errors.Is(err, messaging.ErrInvalidReceiverStream) {
-			t.Fatalf("want ErrInvalidReceiverStream, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "nil message or error channel") {
+			t.Fatalf("want nil stream contract error, got %v", err)
 		}
 	})
 }

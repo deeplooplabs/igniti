@@ -11,9 +11,9 @@ import (
 )
 
 func TestTopicAndPublisherManagerValidation(t *testing.T) {
-	t.Run("Topic 值对象", func(t *testing.T) {
-		t1 := messaging.NewTopic("orders")
-		if t1.Logical() != "orders" || t1.Physical() != "orders" || t1.String() != "orders" || t1.IsZero() {
+	t.Run("Topic 值对象固定双参", func(t *testing.T) {
+		t1 := messaging.NewTopic("orders", "orders")
+		if t1.Logical() != "orders" || t1.Physical() != "orders" || t1.String() != "orders" || (t1 == messaging.Topic{}) {
 			t.Fatalf("unexpected topic: %+v", t1)
 		}
 		t2 := messaging.NewTopic("orders", "orders-v1")
@@ -22,51 +22,53 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("非法 Topic、重复逻辑名、空句柄", func(t *testing.T) {
+	t.Run("非法 Topic、重复逻辑名、空句柄报错且构造失败清理句柄", func(t *testing.T) {
 		if _, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("", "p"): &fakeSender{},
-		}); !errors.Is(err, messaging.ErrInvalidTopic) {
-			t.Fatalf("want ErrInvalidTopic, got %v", err)
+		}); err == nil {
+			t.Fatal("empty logical topic must fail")
 		}
 		if _, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("a", ""): &fakeSender{},
-		}); !errors.Is(err, messaging.ErrInvalidTopic) {
-			t.Fatalf("explicit empty physical must fail, got %v", err)
+		}); err == nil {
+			t.Fatal("explicit empty physical must fail")
 		}
 		s1, s2 := &fakeSender{}, &fakeSender{}
 		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
 			messaging.NewTopic("same", "p1"): s1,
 			messaging.NewTopic("same", "p2"): s2,
 		})
-		if !errors.Is(err, messaging.ErrDuplicateTopic) {
-			t.Fatalf("want ErrDuplicateTopic, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "duplicate logical topic") {
+			t.Fatalf("want duplicate logical topic error, got %v", err)
 		}
 		if s1.closeCount() != 1 || s2.closeCount() != 1 {
 			t.Fatalf("construction failure must close all non-nil senders exactly once: s1=%d s2=%d", s1.closeCount(), s2.closeCount())
 		}
 
-		_, err = messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a"): nil,
-		})
-		if !errors.Is(err, messaging.ErrNilSender) {
-			t.Fatalf("want ErrNilSender, got %v", err)
+		if _, err = messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
+			messaging.NewTopic("a", "a"): nil,
+		}); err == nil {
+			t.Fatal("nil sender must fail")
 		}
 	})
 
-	t.Run("同一 Sender 实例重复注册报 ErrDuplicateHandle 且只关闭一次", func(t *testing.T) {
+	t.Run("同一 Sender 实例重复注册报错且只关闭一次", func(t *testing.T) {
 		shared := &fakeSender{}
 		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a"): shared,
-			messaging.NewTopic("b"): shared,
+			messaging.NewTopic("a", "a"): shared,
+			messaging.NewTopic("b", "b"): shared,
 		})
-		if !errors.Is(err, messaging.ErrDuplicateHandle) {
-			t.Fatalf("want ErrDuplicateHandle, got %v", err)
+		if err == nil {
+			t.Fatal("duplicate sender instance must fail")
+		}
+		if shared.closeCount() != 1 {
+			t.Fatalf("shared sender closed %d times, want 1", shared.closeCount())
 		}
 	})
 
-	t.Run("Topic 级选项引用未注册 topic 报错", func(t *testing.T) {
+	t.Run("Topic 级选项引用未注册 topic 报 ErrUnknownTopic", func(t *testing.T) {
 		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a"): &fakeSender{},
+			messaging.NewTopic("a", "a"): &fakeSender{},
 		}, messaging.WithTopicMarshaler("missing", messaging.JSONMarshaler{}))
 		if !errors.Is(err, messaging.ErrUnknownTopic) {
 			t.Fatalf("want ErrUnknownTopic, got %v", err)
@@ -76,9 +78,9 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 	t.Run("构造失败把关闭错误 join 进返回错误", func(t *testing.T) {
 		closeErr := errors.New("close failed")
 		_, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic(""): &fakeSender{closeErr: closeErr},
+			messaging.NewTopic("", ""): &fakeSender{closeErr: closeErr},
 		})
-		if !errors.Is(err, messaging.ErrInvalidTopic) || !errors.Is(err, closeErr) {
+		if err == nil || !strings.Contains(err.Error(), "must not be empty") || !errors.Is(err, closeErr) {
 			t.Fatalf("want both validation and close error, got %v", err)
 		}
 	})
@@ -87,7 +89,7 @@ func TestTopicAndPublisherManagerValidation(t *testing.T) {
 func TestPublisherBehavior(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("默认不注入任何标准 header，补逻辑 Destination，不改物理映射", func(t *testing.T) {
+	t.Run("永不自动写任何 header（无 id/timestamp/content-type 注入），补逻辑 Destination", func(t *testing.T) {
 		s := &fakeSender{}
 		topic := messaging.NewTopic("order.created", "order-created-v1")
 		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{topic: s})
@@ -97,8 +99,8 @@ func TestPublisherBehavior(t *testing.T) {
 		defer pm.Close(ctx)
 
 		p, ok := pm.Publisher("order.created")
-		if !ok || p == nil {
-			t.Fatal("publisher not found")
+		if !ok || p == nil || p.Topic() != topic {
+			t.Fatal("publisher not found or wrong topic")
 		}
 		if _, ok := pm.Publisher("missing"); ok {
 			t.Fatal("unexpected publisher for unknown topic")
@@ -117,41 +119,8 @@ func TestPublisherBehavior(t *testing.T) {
 		if m.Key != "o-1" || m.Header("trace") != "t-1" {
 			t.Fatalf("key/header lost: %+v", m)
 		}
-		for _, k := range []string{messaging.HeaderID, messaging.HeaderTimestamp, messaging.HeaderContentType} {
-			if _, ok := m.Headers[k]; ok {
-				t.Fatalf("header %q must NOT be auto-injected by default", k)
-			}
-		}
-	})
-
-	t.Run("显式开启 WithStandardHeaders 才补全且不覆盖已有值", func(t *testing.T) {
-		s := &fakeSender{}
-		topic := messaging.NewTopic("orders")
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{topic: s},
-			messaging.WithStandardHeaders(true), messaging.WithIDGenerator(func() string { return "fixed-id" }))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pm.Close(ctx)
-		p, _ := pm.Publisher("orders")
-
-		if err := p.MarshalAndPublish(ctx, "hi"); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.Publish(ctx, messaging.NewMessage([]byte("raw"),
-			messaging.WithHeader(messaging.HeaderID, "my-id"),
-			messaging.WithHeader(messaging.HeaderContentType, "application/custom"))); err != nil {
-			t.Fatal(err)
-		}
-		sent := s.allSent()
-		if sent[0].Header(messaging.HeaderID) != "fixed-id" || sent[0].Header(messaging.HeaderContentType) != messaging.ContentTypeJSON {
-			t.Fatalf("standard headers missing: %+v", sent[0].Headers)
-		}
-		if sent[0].Header(messaging.HeaderTimestamp) == "" {
-			t.Fatal("timestamp should be filled when standard headers enabled")
-		}
-		if sent[1].Header(messaging.HeaderID) != "my-id" || sent[1].Header(messaging.HeaderContentType) != "application/custom" {
-			t.Fatalf("explicit headers must be preserved: %+v", sent[1].Headers)
+		if len(m.Headers) != 1 {
+			t.Fatalf("framework must NOT auto-inject any headers (id/timestamp/content-type), got %v", m.Headers)
 		}
 	})
 
@@ -167,8 +136,8 @@ func TestPublisherBehavior(t *testing.T) {
 			}
 		}
 		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a"): s1,
-			messaging.NewTopic("b"): s2,
+			messaging.NewTopic("a", "a"): s1,
+			messaging.NewTopic("b", "b"): s2,
 		},
 			messaging.WithPublishMiddleware(mw("mgr")),
 			messaging.WithTopicPublishMiddleware("a", mw("topic-a-1"), mw("topic-a-2")),
@@ -193,16 +162,15 @@ func TestPublisherBehavior(t *testing.T) {
 		if !strings.Contains(string(s2.allSent()[0].Payload), `"x":"1"`) {
 			t.Fatalf("manager default JSON marshaler not applied on b: %s", s2.allSent()[0].Payload)
 		}
-		// 注意 order 两个 publisher 各跑一次：顺序是 mgr→topic-a-1→topic-a-2 然后 mgr
 		want := []string{"mgr", "topic-a-1", "topic-a-2", "mgr"}
 		if strings.Join(order, ",") != strings.Join(want, ",") {
 			t.Fatalf("middleware order mismatch: got %v want %v", order, want)
 		}
 	})
 
-	t.Run("空批次、nil 消息整批拒绝且不做部分修改、关闭后拒绝发送", func(t *testing.T) {
+	t.Run("空批次、nil 消息整批拒绝且不做部分修改、关闭后报 ErrClosed", func(t *testing.T) {
 		s := &fakeSender{}
-		topic := messaging.NewTopic("orders")
+		topic := messaging.NewTopic("orders", "orders")
 		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{topic: s})
 		if err != nil {
 			t.Fatal(err)
@@ -213,8 +181,8 @@ func TestPublisherBehavior(t *testing.T) {
 			t.Fatalf("empty publish must be no-op nil, got %v", err)
 		}
 		m1 := messaging.NewMessage([]byte("1"))
-		if err := p.Publish(ctx, m1, nil); !errors.Is(err, messaging.ErrNilMessage) {
-			t.Fatalf("want ErrNilMessage, got %v", err)
+		if err := p.Publish(ctx, m1, nil); err == nil {
+			t.Fatal("batch containing nil message must fail")
 		}
 		if m1.Destination != "" {
 			t.Fatal("m1.Destination must not be modified when batch rejected")
@@ -223,7 +191,6 @@ func TestPublisherBehavior(t *testing.T) {
 			t.Fatal("rejected batch must not be sent")
 		}
 
-		// 并发 Close 幂等：8 个 goroutine 同时 Close，Sender 只被关一次。
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
 			wg.Add(1)
@@ -236,34 +203,27 @@ func TestPublisherBehavior(t *testing.T) {
 		if s.closeCount() != 1 {
 			t.Fatalf("Sender closed %d times, want 1", s.closeCount())
 		}
-		if err := p.Publish(ctx, messaging.NewMessage([]byte("x"))); !errors.Is(err, messaging.ErrPublisherClosed) {
-			t.Fatalf("want ErrPublisherClosed, got %v", err)
+		if err := p.Publish(ctx, messaging.NewMessage([]byte("x"))); !errors.Is(err, messaging.ErrClosed) {
+			t.Fatalf("want ErrClosed after close, got %v", err)
 		}
 	})
 
-	t.Run("Message 只编码不发送、PublishBatch 与 Publish 等价", func(t *testing.T) {
+	t.Run("Publish 可变参数批量发送：一次发多条按序到达 Sender", func(t *testing.T) {
 		s := &fakeSender{}
-		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{messaging.NewTopic("t"): s})
+		pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{messaging.NewTopic("t", "t"): s})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer pm.Close(ctx)
 		p, _ := pm.Publisher("t")
-		msg, err := p.Message([]byte("abc"), messaging.WithKey("k")) // 默认 JSON 编码 []byte 会 base64
-		if err != nil {
+		m1 := messaging.NewMessage([]byte("a"), messaging.WithKey("k1"))
+		m2 := messaging.NewMessage([]byte("b"), messaging.WithKey("k2"))
+		if err := p.Publish(ctx, m1, m2); err != nil {
 			t.Fatal(err)
 		}
-		if len(s.allSent()) != 0 {
-			t.Fatal("Message must not send")
-		}
-		if msg.Destination != "t" || msg.Key != "k" {
-			t.Fatalf("Message must set Destination: %+v", msg)
-		}
-		if err := p.PublishBatch(ctx, []*messaging.Message{msg}); err != nil {
-			t.Fatal(err)
-		}
-		if len(s.allSent()) != 1 {
-			t.Fatal("PublishBatch should send")
+		sent := s.allSent()
+		if len(sent) != 2 || string(sent[0].Payload) != "a" || string(sent[1].Payload) != "b" || sent[0].Destination != "t" {
+			t.Fatalf("batch publish mismatch: %+v", sent)
 		}
 	})
 }

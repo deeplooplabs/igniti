@@ -3,6 +3,7 @@
 > 日期：2026-12-25
 > 状态：**已实现并验证**（分支 `refine/messaging-v3`，从最新 `origin/main` 拉出；替代未合并即废弃的 `refine/messaging-v2`）。
 > 面向使用者的契约说明见 [`MESSAGING.md`](./MESSAGING.md)。本文记录为什么推翻旧方案、参考了什么、用户拍板了什么，以及哪些地方刻意没有照搬参考库。
+> **注意（后续精简）**：§3–§6 记录了 v0.3 初版（`34abde8`/`58ba3c4`）落地时的状态；随后用户拍板了 **A 组精简收敛**（见文末 §7，分支 `refine/messaging-slim`），初版中的自动标准头开关、`OverflowDrop`、`Nack`、29 个公开哨兵、`Subscriber` 返回值、消费端自动建 topic 等已被移除——**现行契约一律以 `MESSAGING.md` 和 §7 为准**。
 
 ---
 
@@ -63,7 +64,7 @@
 | 5 | 用户必须手动挂 `Recover()` 中间件防 panic，否则 worker goroutine panic 直接崩整个进程；`Recover` 内写死 `slog.Default()` | **panic 捕获内建且分三层**（最内层包业务 handler 使 `Retry` 可重试 panic、中间层包中间件进 `ErrorHandler`、worker 外层兜底 `ErrorHandler` panic），无需导出 `Recover` 中间件，不会忘挂就崩进程，DLQ 错误串始终精简不带堆栈 |
 
 另外两处针对 ignite 具体库的细节收敛：
-- **Timeout/并发零值语义统一**：`concurrency`、`drainTimeout` 默认值在选项前预填，因此 `WithConcurrency(0)` 明确报 `ErrInvalidConcurrency`（而不是悄悄当 1），`WithDrainTimeout(0)` 明确表示"零排空预算"（而不是偷偷折成 30s），负数值报错不忽略。这与核心"显式 0 生效"精神一致且更严格防呆。
+- **Timeout/并发零值语义统一**：`concurrency`、`drainTimeout` 默认值在选项前预填，因此 `WithConcurrency(0)` 明确报错（而不是悄悄当 1；初版曾用哨兵 `ErrInvalidConcurrency`，已在 §7 收敛为普通错误），`WithDrainTimeout(0)` 明确表示"零排空预算"（而不是偷偷折成 30s），负数值报错不忽略。这与核心"显式 0 生效"精神一致且更严格防呆。
 - **Kafka 位点提交确认**：保留 `ReaderConfig.CommitInterval = 0` 强制同步提交（`CommitMessages` 等 broker 应答），由我们自己的 `offsetCommitter` 控制节奏（默认推进即提交合并并发唤醒，`CommitInterval > 0` 周期攒批），失败位点保留重试并在 `Close` 里 `Flush` 后返回错误 —— 不依赖 kafka-go 异步提交队列在 `Close` 时"失败不返回"的黑盒。
 - **Kafka `Close` 预算与 Pump 停止**：`Close(ctx)` 调用方按 `ctx` 预算等待（超时返回 `ctx.Err()`），后台 `shutdown()` 按内部独立有界预算（`CommitTimeout`）完成停泵、停 committer、Flush、关 Reader，顺序固定不可颠倒。
 
@@ -90,3 +91,43 @@
    - `OrderByPartition` 200 条 4 分区 offset 严格递增、空 Group 装配期报错、不自动建 topic 时生产/消费有界报错；
    - 不同 Group 各自全量 + 同 Group 两个独立消费实例竞争全量覆盖不丢。
 5. **真实 `ignite.Run` 端到端冒烟（`.workbuddy/e2e`，gitignored，`GOWORK=off -race`）**：连接真实 Docker Kafka 跑通三场景 —— `contrib/config` 加载三类 Kafka yaml 配置；`ignite.Run` + `SubscribeTyped` + `WithStandardHeaders(true)` 100 条跨 3 分区消费后外部带因优雅取消返回干净、`WithClosers(kc, pm)` LIFO 关闭顺序正确；单条坏消息触发 fail-fast → 旁路 unit 收到 Shutdown、全应用带原始错误退出。
+
+---
+
+## 7. 精简收敛记录（用户拍板：A 组全做，B 组不做；分支 `refine/messaging-slim`）
+
+### 7.1 为什么 v0.3 初版还需要再收敛一轮
+
+v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ack 内 `Retry`、连续前缀位点、先排空后关 Receiver 都正确），但为了对齐 `messaging-go` 蓝本，仍带进了一批**为"多引擎、多范式通用消息库"设计的偶然复杂度**：
+- **错误目录水土不服**：导出 **29 个哨兵**（ignite 根包只有 `ErrNoUnits` 1 个，其余模块加起来共 6 个）；关闭错误还分 `ErrClosed`/`ErrPublisherClosed`/`ErrSubscriberClosed` 三个。
+- **死代码链**：`Marshaler.ContentType()` 在全仓库唯一调用点是默认 `false` 的 `if p.standardHeaders` 分支——为了一个关着的开关逼所有自定义编码器实现一个方法，还附带一个 `rand.Read` 失败退化成非 UUID 字符串的 `newMessageID`。
+- **与至少一次自相矛盾**：`OverflowDrop` 在缓冲满时把消息 Ack 掉再丢弃，还被迫附带"不 Ack 会卡死连续前缀"的补丁说明、丢弃回调和 `Stats.Dropped`。
+- **底层空转的状态机**：Kafka 与 memory 都用 `AcknowledgerFunc`（其 `Nack` 是空函数）绑定确认，`msg.Nack()` 从未到达引擎，只是本地置 `ackNacked` → 核心造 `ErrNacked` → ErrorHandler 成功后再 `resetNackForAck` 改回来 Ack。直接 `return err` 效果完全一样。
+- **没被使用的公开壳**：全仓库与文档所有 `Subscribe` 调用都写 `_, err :=` 丢弃返回的 `*Subscriber`；`Marshaler()` getter 只被同包 `SubscribeTyped` 调用；`Topics()` 零调用；`PublishBatch` 是一行别名。
+- **"先制造陷阱再写代码告警"**：`partitionUsage`（约 62 行采样/冷却/`seen` map，仅在配 logger 时启用）用于告警空闲 worker；`WithReceiverCloseTimeout(0)` 静默折叠成默认 10s 违背显式 0 规则；消费端 `AllowAutoTopicCreation` 用 `-1` 分区/副本参数主动建 topic 属于基础设施暗管。
+
+### 7.2 拍板边界
+
+- **A 组（1–8）全做**：删自动标准头与 `Marshaler.ContentType()`；删 `OverflowDrop` 只留纯背压；`Subscribe`/`SubscribeTyped` 只返回 `error`（内部改未导出 `subscriber`）；砍 `Nack`（`Acknowledger` 变单方法，保留 `AckManual` 与 `Ack` 幂等/失败重试）；删 `Marshaler()`/`Topics()`/`PublishBatch`/`Message()`/`IsZero()`；公开哨兵收敛到 **6 个**并统一超时/数值零值规则、`NewTopic(logical, physical string)` 固定双参；删 `partitionUsage` 空闲 worker 观测；kafka 删消费端主动建 topic 并把生产端 `AllowAutoTopicCreation` 改普通 `bool`。
+- **B 组不做（明确保留）**：
+  - 保留 `OrderAuto`（默认）/`OrderByKey`/`OrderByPartition` 与 `PartitionedReceiver` 能力声明（覆盖跨 Key 的分区严格顺序需求）；
+  - 保留 `PublishMiddleware`、`WithPublishMiddleware`、`WithTopicPublishMiddleware`、`WithTopicMarshaler` 发送侧扩展能力；
+  - 保留 `SubscribeTyped` 与 `WithSubscriberMarshaler`（仅把 `SubscribeTyped` 内部改为直接读私有 `m.marshaler`，去掉多余的公开 `Marshaler()` getter）。
+
+### 7.3 收敛效果与验证
+
+| 指标 | v0.3 初版 | 精简收敛后 |
+|---|---|---|
+| 核心包非测试代码行数（不含 memory） | 2,600 行 | 2,194 行 |
+| 公开哨兵错误 | 29 | **6**（`ErrClosed`/`ErrUnknownTopic`/`ErrDuplicateSubscription`/`ErrNoSubscriptions`/`ErrNotAcknowledged`/`ErrDrainTimeout`） |
+| 导出类型 | 32 | 29（去掉 `OverflowPolicy`、`Subscriber`、`SubscriberStats`） |
+| 导出方法 | 44 | 30 |
+| `With*` 选项函数 | 24 | 20 |
+| `Marshaler` / `Acknowledger` 接口方法数 | 3 / 2 | **2 / 1** |
+| `Publisher` 公开方法 | 5 | **3**（`Publish`/`MarshalAndPublish`/`Topic`） |
+| `Subscribe` 返回值 | `(*Subscriber, error)` | `error` |
+
+验证：
+- `bash hack/test.sh -race` 11 个 module 全部通过（`messaging` + `memory` 额外 `-race -count=3` 通过），6 个独立模块 `GOWORK=off go build ./...` 通过；`go.mod`/`go.work` 零改动。
+- `bash hack/kafka-it.sh -race -count=1`（Docker `apache/kafka:3.8.1`）4 组真实集成测试全部通过；其中新增硬断言：消费端在缺失 topic 上 `Receive` 预算超时失败后，用 `Client.Metadata` 复查 broker 确认该 topic **未被创建任何分区**。
+- 测试补强点：纯背压精确上界（`concurrency × (1+buffer) + 1` 之外的第 N+1 条卡在引擎侧，停机时不处理不 Ack）、`WithReceiverCloseTimeout(0)` 立即到期不折叠与负值构造失败清理、`Message.Ack` 底层失败可重试且幂等、`Retry` 的 `maxAttempts<=1` 与 `delay<=0` 边界语义。

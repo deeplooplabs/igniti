@@ -57,18 +57,18 @@ func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOptio
 			continue
 		}
 		if prev, ok := seen[e.topic.logical]; ok {
-			errs = append(errs, fmt.Errorf("%w: %q registered for both %s and %s",
-				ErrDuplicateTopic, e.topic.logical, prev, e.topic))
+			errs = append(errs, fmt.Errorf("messaging: duplicate logical topic %q registered for both %s and %s",
+				e.topic.logical, prev, e.topic))
 			continue
 		}
 		seen[e.topic.logical] = e.topic
 		if isTypedNil(e.sender) {
-			errs = append(errs, fmt.Errorf("%w: topic %s", ErrNilSender, e.topic))
+			errs = append(errs, fmt.Errorf("messaging: sender must not be nil for topic %s", e.topic))
 			continue
 		}
 		if id := instanceID(e.sender); id != 0 {
 			if prev, dup := seenHandles[id]; dup {
-				errs = append(errs, fmt.Errorf("%w: sender instance used for both %s and %s", ErrDuplicateHandle, prev, e.topic))
+				errs = append(errs, fmt.Errorf("messaging: sender instance used for multiple topics (%s and %s)", prev, e.topic))
 			} else {
 				seenHandles[id] = e.topic
 			}
@@ -82,7 +82,7 @@ func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOptio
 	} {
 		for _, logical := range keys {
 			if _, ok := seen[logical]; !ok {
-				errs = append(errs, fmt.Errorf("%w: topic option references unregistered topic %q", ErrUnknownTopic, logical))
+				errs = append(errs, fmt.Errorf("%w: topic option references %q", ErrUnknownTopic, logical))
 			}
 		}
 	}
@@ -105,13 +105,11 @@ func NewPublisherManager(senders map[Topic]Sender, opts ...PublisherManagerOptio
 			marshaler = tm
 		}
 		m.publishers[e.topic.logical] = &Publisher{
-			topic:           e.topic,
-			sender:          e.sender,
-			publishMws:      slices.Concat(options.publishMws, options.topicPublishMws[e.topic.logical]),
-			marshaler:       marshaler,
-			newID:           options.newID,
-			logger:          options.logger,
-			standardHeaders: options.standardHeaders,
+			topic:      e.topic,
+			sender:     e.sender,
+			publishMws: slices.Concat(options.publishMws, options.topicPublishMws[e.topic.logical]),
+			marshaler:  marshaler,
+			logger:     options.logger,
 		}
 		m.topics = append(m.topics, e.topic)
 		m.senders = append(m.senders, e.sender)
@@ -125,12 +123,7 @@ func (m *PublisherManager) Publisher(logical string) (*Publisher, bool) {
 	return p, ok
 }
 
-// Topics 返回全部注册的 Topic 副本，按 logical / physical 排序。
-func (m *PublisherManager) Topics() []Topic {
-	return slices.Clone(m.topics)
-}
-
-// Close 关闭全部 Sender 并把 Publisher 置为已关闭；之后 Publish 返回 ErrPublisherClosed。
+// Close 关闭全部 Sender 并把 Publisher 置为已关闭；之后 Publish 返回包装 ErrClosed 的错误。
 // 尊重调用方 ctx 预算（到期返回 ctx.Err()，后台关闭仍按原预算继续完成）。幂等且并发安全。
 func (m *PublisherManager) Close(ctx context.Context) error {
 	if m == nil {

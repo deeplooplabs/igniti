@@ -16,11 +16,11 @@ func TestRunnerAbandonsStuckHandlerAfterGrace(t *testing.T) {
 	never := make(chan struct{})
 	recv := &internalStuckReceiver{}
 
-	sm2, err := NewSubscriberManager(map[Topic]Receiver{NewTopic("t"): recv})
+	sm2, err := NewSubscriberManager(map[Topic]Receiver{NewTopic("t", "t"): recv})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sm2.Subscribe("t", func(ctx context.Context, m *Message) error {
+	if err := sm2.Subscribe("t", func(ctx context.Context, m *Message) error {
 		close(entered)
 		<-never // 故意完全忽略 ctx，模拟死循环 handler
 		return nil

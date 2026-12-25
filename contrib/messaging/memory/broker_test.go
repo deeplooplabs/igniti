@@ -273,7 +273,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	defer b.Close(context.Background())
 
 	pm, err := messaging.NewPublisherManager(map[messaging.Topic]messaging.Sender{
-		messaging.NewTopic("orders"): b.NewSender("orders"),
+		messaging.NewTopic("orders", "orders"): b.NewSender("orders"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -284,14 +284,14 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	// 1) 第一轮：m0 成功确认，m1 始终失败导致默认 fail-fast 停订阅
 	r1 := b.NewReceiver("orders", memory.ConsumerConfig{Group: "billing"})
 	sm1, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("orders"): r1,
+		messaging.NewTopic("orders", "orders"): r1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
 	var firstRun []string
-	_, err = sm1.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
+	err = sm1.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		firstRun = append(firstRun, string(m.Payload))
 		mu.Unlock()
@@ -335,14 +335,14 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	// 2) 第二轮：同组新订阅重启，m0 已确认绝不重投；从 m1 接着消费 m1,m2,m3 全部成功
 	r2 := b.NewReceiver("orders", memory.ConsumerConfig{Group: "billing"})
 	sm2, err := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("orders"): r2,
+		messaging.NewTopic("orders", "orders"): r2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var secondRun []string
 	allDone := make(chan struct{})
-	_, err = sm2.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
+	err = sm2.Subscribe("orders", func(_ context.Context, m *messaging.Message) error {
 		mu.Lock()
 		secondRun = append(secondRun, string(m.Payload))
 		if len(secondRun) == 3 {
@@ -386,11 +386,11 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 
 	// 3) OrderByPartition 在内存装配期直接拒绝
 	sm3, _ := messaging.NewSubscriberManager(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("t"): b.NewReceiver("t", memory.ConsumerConfig{Group: "g3"}),
+		messaging.NewTopic("t", "t"): b.NewReceiver("t", memory.ConsumerConfig{Group: "g3"}),
 	})
-	if _, err := sm3.Subscribe("t", func(context.Context, *messaging.Message) error { return nil },
-		messaging.WithOrdering(messaging.OrderByPartition)); !errors.Is(err, messaging.ErrPartitionOrderingUnsupported) {
-		t.Fatalf("OrderByPartition on memory must fail at assembly, got %v", err)
+	if err := sm3.Subscribe("t", func(context.Context, *messaging.Message) error { return nil },
+		messaging.WithOrdering(messaging.OrderByPartition)); err == nil {
+		t.Fatal("OrderByPartition on memory must fail at assembly")
 	}
 	_ = sm3.Shutdown(context.Background())
 }

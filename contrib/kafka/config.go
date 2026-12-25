@@ -84,7 +84,7 @@ type ProducerConfig struct {
 	TopicReadyTimeout time.Duration `yaml:"topic_ready_timeout" json:"topic_ready_timeout"`
 	// AllowAutoTopicCreation 允许发送方请求 broker 自动创建 topic，默认 false（不做隐式建 topic 副作用）；
 	// 开启后要求 broker 端开启 auto.create.topics.enable。
-	AllowAutoTopicCreation *bool `yaml:"allow_auto_topic_creation" json:"allow_auto_topic_creation"`
+	AllowAutoTopicCreation bool `yaml:"allow_auto_topic_creation" json:"allow_auto_topic_creation"`
 }
 
 // ConsumerConfig 是单个物理 topic + 消费组的消费者配置。
@@ -114,18 +114,14 @@ type ConsumerConfig struct {
 	// CommitTimeout 单次提交 RPC 超时与关闭时最终冲刷（Flush）的预算上限，默认 5s（仍受外层等待预算约束）。
 	CommitTimeout time.Duration `yaml:"commit_timeout" json:"commit_timeout"`
 	// TopicReadyTimeout 启动消费前等待物理 topic 可见（至少一个分区）的有界预算，默认 30s；
-	// 负数表示只探测一次不等待。预算耗尽仍不可见时 Receive 立即返回启动错误（不交给 kafka.Reader 空转卡死）。
+	// 负数表示只探测一次不等待。预算耗尽仍不可见时 Receive 立即返回启动错误（不交给 kafka.Reader 空转卡死，
+	// 消费者也绝不主动 CreateTopics，topic 必须由运维或显式迁移流程预先创建）。
 	TopicReadyTimeout time.Duration `yaml:"topic_ready_timeout" json:"topic_ready_timeout"`
-	// AllowAutoTopicCreation 消费侧在 topic 迟迟未出现时是否允许主动 CreateTopics（-1 取 broker 默认分区/副本参数），
-	// 默认 false（消费者不隐式建 topic；需要请显式开启或预建 topic）。
-	AllowAutoTopicCreation *bool `yaml:"allow_auto_topic_creation" json:"allow_auto_topic_creation"`
 	// ReconnectMinBackoff 可恢复拉取失败的最小退避，默认 100ms。
 	ReconnectMinBackoff time.Duration `yaml:"reconnect_min_backoff" json:"reconnect_min_backoff"`
 	// ReconnectMaxBackoff 可恢复拉取失败的最大退避，默认 5s。
 	ReconnectMaxBackoff time.Duration `yaml:"reconnect_max_backoff" json:"reconnect_max_backoff"`
 }
-
-func boolPtr(b bool) *bool { return &b }
 
 func (c Config) normalized() (Config, error) {
 	out := c
@@ -215,9 +211,6 @@ func resolveProducer(cfg ProducerConfig) (ProducerConfig, error) {
 	if p.TopicReadyTimeout == 0 {
 		p.TopicReadyTimeout = 8 * time.Second
 	}
-	if p.AllowAutoTopicCreation == nil {
-		p.AllowAutoTopicCreation = boolPtr(false)
-	}
 	return p, nil
 }
 
@@ -285,9 +278,6 @@ func resolveConsumer(cfg ConsumerConfig) (ConsumerConfig, error) {
 	}
 	if cu.TopicReadyTimeout == 0 {
 		cu.TopicReadyTimeout = 30 * time.Second
-	}
-	if cu.AllowAutoTopicCreation == nil {
-		cu.AllowAutoTopicCreation = boolPtr(false)
 	}
 	if cu.ReconnectMinBackoff < 0 || cu.ReconnectMaxBackoff < 0 {
 		return ConsumerConfig{}, errors.New("kafka: reconnect backoff must not be negative")
