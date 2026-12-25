@@ -80,9 +80,9 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 
 | lynx | ignite | 位置 |
 |---|---|---|
-| `server/http`：`Server`（Init/Start/Stop、`Addr`/`AdvertiseAddr`/`Ready`、`ListenerFunc`、Stop-before-Start 竞态守卫） | `contrib/httpx.Unit(srv, ln)`（15 行，提前 Listen） | contrib |
-| `server/http`：middleware / recovery / requestid / requestlog / ratelimit（+ keyed）/ errors（`StatusError` / `ErrorHandler` / `HandleFunc`） | 标准 `func(http.Handler) http.Handler` 组合；`contrib/httpx` 提供开箱集合 | contrib |
-| `server/grpc`：`Server` + interceptor（requestid） | `contrib/grpcx`（`Serve` / `GracefulStop`，预算到期 `Stop`） | contrib |
+| `server/http`：`Server`（Init/Start/Stop、`Addr`/`AdvertiseAddr`/`Ready`、`ListenerFunc`、Stop-before-Start 竞态守卫） | `contrib/http`（`package http`，`New(srv, ln) *Unit`；提前 Listen，15 行） | contrib（核心扩展 module） |
+| `server/http`：middleware / recovery / requestid / requestlog / ratelimit（+ keyed）/ errors（`StatusError` / `ErrorHandler` / `HandleFunc`） | 标准 `func(http.Handler) http.Handler` 组合；`contrib/http` 提供开箱集合 | contrib（核心扩展 module） |
+| `server/grpc`：`Server` + interceptor（requestid） | `contrib/grpc`（`package grpc`，`New(srv, ln)`：`Serve` / `GracefulStop`，预算到期 `Stop`） | contrib（独立 module） |
 | `client/http`（retry、circuitbreaker）、`client/grpc` | 与生命周期无关的纯库：直接用 gobreaker/backoff，或 `contrib/client`（可选） | contrib / 不做 |
 | `contrib/registry`：`Registry` / `Discovery` / `Watcher` / `Advertiser` / `Registrar` / `Resolver` / `Picker` / `KeyedPicker` / DNS / `grpc_resolver` / `http_transport` / `PullPolicy` | `contrib/registry` 整体保留；**Registrar 的注销 = `WithDrain` 动作**；endpoint 因提前 Listen 立即可知（`waitForEndpoints` 50ms 轮询消失） | contrib |
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
@@ -93,7 +93,7 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 | `contrib/zap`（`SyncableLogger`） | 直接用 zap 的 slog handler；`Sync` 用 `defer` | contrib / 不做 |
 | `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/wire`**：聚合结构 + provider 适配器 + `wire.Build` 模板；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | contrib |
 | `logging`（ctx 传 `[]slog.Attr` + `Logger(kwargs...)`） | 注入 `*slog.Logger`；可选小工具把 `*slog.Logger` 存进 ctx | 核心约定 + 可选 |
-| `debug`（pprof + `/healthz` + `/loglevel` + `/version`） | `contrib/debug`：普通 mux + `httpx`；`/loglevel` 用标准库 `slog.LevelVar`（比 lynx 靠 `AppContext.SetLogLevel` 更简单） | contrib |
+| `debug`（pprof + `/healthz` + `/loglevel` + `/version`） | `contrib/debug`：普通 mux + `contrib/http`；`/loglevel` 用标准库 `slog.LevelVar`（比 lynx 靠 `AppContext.SetLogLevel` 更简单） | contrib |
 | `lynxtest`（L2 `Run` + L1 `NewContext` + 测试 client） | **`ignitetest`**：`Run(t, fn)` + `Logger(t)` + `Events()` 记录器；L1 fake 不需要（无全局、无 `AppContext`、配置是普通 struct） | 根目录 |
 | `internal/serverkit`（共享生命周期 / 健康 / 传播状态机） | 不需要（无后门，外围与内核走同一公开契约） | — |
 | `internal/clock`、`internal/propagation` | `contrib/clock`、`contrib/telemetry` | contrib |
@@ -124,6 +124,8 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 
 ## 7. 结论
 
-核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 9 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `eventbus` / `health` / `httpx` / `grpcx` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging` / `telemetry` / `debug`）。
+核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 9 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `eventbus` / `health` / `http` / `grpc` / `ordered` / `clock` / `wire` / `registry` / `cluster` / `schedule` / `messaging` / `telemetry` / `debug`）。
+
+其中纯标准库的轻量适配（`http` / `health` / `clock` / `ordered`）合并进核心扩展 module `contrib`，其余各自独立 `go.mod`（module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
 需要新增的部件全部在 contrib 或测试配套层，**核心保持"监督 + 状态 + 事件"三件事，零第三方依赖、不 import `net/http`**。

@@ -61,7 +61,7 @@ import (
 	"github.com/lynxland/ignite/contrib/config"
 	"github.com/lynxland/ignite/contrib/eventbus"
 	"github.com/lynxland/ignite/contrib/health"
-	"github.com/lynxland/ignite/contrib/httpx"
+	ignitehttp "github.com/lynxland/ignite/contrib/http"
 	"github.com/lynxland/ignite/contrib/registry"
 )
 
@@ -132,7 +132,7 @@ func run(ctx context.Context) error {
 	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
 
 	units := append([]ignite.Unit{
-		ignite.Named("http", httpx.Unit(&http.Server{Handler: mux}, ln)),
+		ignite.Named("http", ignitehttp.New(&http.Server{Handler: mux}, ln)),
 		ignite.Named("registrar", reg), // Registrar 自身实现 Run/Shutdown
 	}, orderUnits...)
 
@@ -186,7 +186,7 @@ func orderModule(ctx context.Context, db *sql.DB, bus eventbus.Bus, logger *slog
 | `app.OnPreStop` | unit 的 `Shutdown` |
 | `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `ignite.WithClosers(c)` |
 | `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
-| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `httpx.Unit(srv, ln)` |
+| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
 | `eventbus.Default()` / `Topic.Publish(ctx, v)` | 显式 `bus` + `eventbus.Publish(ctx, bus, topic, v)` |
 | `EventHandler[T]` + `NewEventHandlerService` | 闭包 + `eventbus.SubscriptionUnit(sub)` |
@@ -218,7 +218,7 @@ func newUnits(
 	reg *registry.Registrar, sub *eventbus.Subscription,
 ) []ignite.Unit {
 	return []ignite.Unit{
-		ignite.Named("http", httpx.Unit(srv, ln)),
+		ignite.Named("http", ignitehttp.New(srv, ln)),
 		ignite.Named("registrar", reg),
 		ignite.Named("order-consumer", eventbus.SubscriptionUnit(sub)),
 	}

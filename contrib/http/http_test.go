@@ -1,42 +1,46 @@
-package httpx_test
+package http_test
 
 import (
 	"context"
 	"io"
 	"net"
-	"net/http"
+	nethttp "net/http"
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
-	"github.com/lynxland/ignite/contrib/httpx"
+	ignitehttp "github.com/lynxland/ignite/contrib/http"
 )
 
-// 编译期保证：httpx.Server 满足 ignite.Unit（结构化类型，不需要 import 核心）。
-var _ ignite.Unit = (*httpx.Server)(nil)
+// 不 import ignite：用结构化接口断言即可证明满足 Unit 形状。
+type unitShape interface {
+	Run(ctx context.Context) error
+	Shutdown(ctx context.Context) error
+}
 
-func TestUnit_ServeAndShutdown(t *testing.T) {
+var _ unitShape = (*ignitehttp.Unit)(nil)
+
+func TestNew_ServeAndShutdown(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("net.Listen() = %v", err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	mux := nethttp.NewServeMux()
+	mux.HandleFunc("GET /", func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		_, _ = w.Write([]byte("hello"))
 	})
-	unit := httpx.Unit(&http.Server{Handler: mux}, ln)
+	unit := ignitehttp.New(&nethttp.Server{Handler: mux}, ln)
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- unit.Run(context.Background()) }()
 
-	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	resp, err := nethttp.Get("http://" + ln.Addr().String() + "/")
 	if err != nil {
 		t.Fatalf("GET = %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "hello" {
+	if resp.StatusCode != nethttp.StatusOK || string(body) != "hello" {
 		t.Fatalf("GET = %d %q, want 200 hello", resp.StatusCode, body)
 	}
 
@@ -61,11 +65,11 @@ func TestUnit_ServeAndShutdown(t *testing.T) {
 	}
 }
 
-func TestUnit_RequiresServerAndListener(t *testing.T) {
-	if err := httpx.Unit(nil, nil).Run(context.Background()); err == nil {
+func TestNew_RequiresServerAndListener(t *testing.T) {
+	if err := ignitehttp.New(nil, nil).Run(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := httpx.Unit(nil, nil).Shutdown(context.Background()); err != nil {
+	if err := ignitehttp.New(nil, nil).Shutdown(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

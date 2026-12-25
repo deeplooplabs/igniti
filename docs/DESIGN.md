@@ -369,25 +369,43 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 
 `Health` 与 `Run` 通过 `WithHealth` 绑定；不传则 `Run` 不接触任何健康状态，应用也完全可以不要健康端点。
 
-## 7. 参考适配器：`contrib/httpx`
+## 7. 参考适配器：`contrib/http`
+
+**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitehttp "github.com/lynxland/ignite/contrib/http"`；包内实现用 `nethttp` 引用标准库）。
+
+类型命名与构造函数约定（`contrib/grpc` 未来同样遵守）：
+- 适配器类型叫 **`Unit`** 而不叫 `Server` —— 避免 `http.Server` / `grpc.Server` 被误认成标准库或官方包的类型；
+- 构造函数统一 **`New(srv, ln) *Unit`**（包名已表达技术栈，不需要 `NewServer`/`NewUnit` 之类重复词）。
 
 ```go
-package httpx
+package http // github.com/lynxland/ignite/contrib/http
 
-// Unit 返回一个满足 ignite.Unit 的 HTTP 服务单元（不 import ignite，结构化类型）。
-func Unit(srv *http.Server, ln net.Listener) *Server
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	nethttp "net/http"
+)
 
-// 内部实现（约 15 行）
-func (s *Server) Run(ctx context.Context) error {
-	if err := s.srv.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+type Unit struct {
+	srv *nethttp.Server
+	ln  net.Listener
+}
+
+// New 返回一个满足 ignite.Unit 的 HTTP 服务单元（不 import ignite，结构化类型）。
+func New(srv *nethttp.Server, ln net.Listener) *Unit { return &Unit{srv: srv, ln: ln} }
+
+func (u *Unit) Run(ctx context.Context) error {
+	if err := u.srv.Serve(u.ln); err != nil && !errors.Is(err, nethttp.ErrServerClosed) {
 		return fmt.Errorf("http serve: %w", err)
 	}
 	return nil
 }
 
-func (s *Server) Shutdown(ctx context.Context) error {
-	if err := s.srv.Shutdown(ctx); err != nil {
-		_ = s.srv.Close() // 预算耗尽，强制断开
+func (u *Unit) Shutdown(ctx context.Context) error {
+	if err := u.srv.Shutdown(ctx); err != nil {
+		_ = u.srv.Close() // 预算耗尽，强制断开
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	return nil
@@ -428,7 +446,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 | — | 入口签名 | `Run(ctx, units []Unit, opts ...Option)` —— 函数式选项能区分"未设置"与"显式 0"，避免 lynx `Timeout=0` 折叠成默认值的歧义 |
 | — | 预算模型 | 三段独立：`DrainTimeout`(0) / `ShutdownTimeout`(10s) / `CloseTimeout`(5s)，返回上界与 unit 数量无关 |
 | — | `Health` | 状态 + check 注册表留核心，`Liveness`/`Readiness` handler 移出 |
-| — | `HTTP` 适配器 | 移出核心 → `contrib/httpx` |
+| — | `HTTP` 适配器 | 移出核心 → `contrib/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
+| — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
+| — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
+| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配（`http`/`health`/`clock`/`ordered`）合并进核心扩展 module `contrib`；有第三方依赖（`config` 的 yaml）或需独立演进的（`eventbus`）各自独立 `go.mod`（见 §12） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
@@ -462,31 +483,56 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 按此标准反查现有内核，每一项都对得上具体故障：ctx 取消语义（防"两套停止信号"）、`Shutdown` 的独立预算 ctx（防关停卡死 / 在途被腰斩）、drain 窗口（防 SIGTERM 后 502）、`Closer` LIFO（防 `sql: database is closed`）、有界等待（防一个坏组件拖死关停）、`Health` 三态（防 readiness 抖动 / liveness 被业务依赖拖挂）、panic recover（防一个 panic 跳过其他 goroutine 的 `defer`）、错误聚合（防只看到第一个错误）、事件 sink（防"框架状态变化无法被观测/断言"，且时序正确、不丢）。
 
-**目录与依赖边界**：
+**目录与依赖边界**（每个 `go.mod` 行标注了模块归属；module path 一律等于目录路径）：
 
 ```
-ignite/              核心：Unit / Closer / Health / Event / Run / options（零第三方依赖）
-├─ ignitetest/       核心的测试配套（Run / Logger / Events 记录器）
-└─ contrib/          非核心扩展，统一在此
-   ├─ config/        强类型加载 + Store[T] 动态快照 + Source（见 CONFIG.md）
-   ├─ eventbus/      消息与投递模型（不 import ignite）
-   ├─ health/        Readiness / Liveness handler + 默认 JSON 与超时
-   ├─ httpx/         HTTP Unit 适配器
-   ├─ grpcx/         gRPC Unit 适配器
-   ├─ ordered/       顺序启动组合子（可选 Ready 接口）
-   ├─ clock/         时间接缝（Now/After）+ 公开 Fake
-   ├─ wire/          Wire 组装辅助（不接管生命周期）
-   ├─ registry/      注册/发现（Registrar 注销 = WithDrain 动作）
-   ├─ cluster/       租约 / Leader Election / Singleton（组合 Unit）
-   ├─ schedule/      cron（Scheduler 是一个 Unit）
-   ├─ messaging/     eventbus.Transport 实现（memory / kafka）
-   ├─ telemetry/     OTel 显式 middleware 与 provider
-   ├─ debug/         pprof / version / loglevel（slog.LevelVar）
-   └─ client/        可选：retry / circuitbreaker
+ignite/                module github.com/lynxland/ignite（核心 + ignitetest；require 为空）
+├─ *.go                核心：Unit / Closer / Health / Event / Run / options
+├─ ignitetest/         核心的测试配套（同属核心 module）
+├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
+├─ hack/test.sh        逐 module 跑测试的脚本（./... 不跨 module，单跑根目录会漏测）
+└─ contrib/
+   ├─ go.mod           module github.com/lynxland/ignite/contrib（核心扩展 module）
+   │                   require：仅 github.com/lynxland/ignite（零第三方）
+   ├─ http/            *http.Server → Unit 适配器（package http）     ┐
+   ├─ health/          Readiness / Liveness handler（import 核心）     ├ 同属核心扩展 module
+   ├─ clock/           时间接缝 + 公开 Fake（不 import 核心）           │
+   ├─ ordered/         顺序启动组合子（不 import 核心）                ┘
+   ├─ config/          module .../ignite/contrib/config（独立 go.mod）require yaml.v3
+   ├─ eventbus/        module .../ignite/contrib/eventbus（独立 go.mod）require 为空（不 import 核心）
+   └─ <未来按需新建>    有第三方依赖的适配器一律独立 module 目录：
+                       grpc/（grpc）、wire/、registry/、cluster/、schedule/、
+                       messaging-kafka/（kafka 驱动）、telemetry/（OTel）、debug/（若引第三方）、client/
 ```
 
-- **依赖图是平的**：子包不需要 import 核心（结构化类型，`httpx.Unit` 直接返回带 `Run`/`Shutdown` 方法的具体类型），核心也不 import 任何子包。这正是"外围模块只能用公开接口接入、无特权"的自证。
-- 子包与核心同一个 `go.mod`，不搞 lynx 式 11 模块锁步发版；只有引入重型第三方依赖的适配器（kafka、otel、consul、redis）才拆独立模块。
+**module 切分规则（4 条硬规矩）**：
+
+1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
+   - 纯标准库、API 面极小、与核心契约一一对应的薄适配（`http`/`health`/`clock`/`ordered`）→ 合并进 `contrib` 扩展 module：用户一次 `go get .../contrib` 拿到全部薄适配，**只多一个 require 且零第三方**，发版只需打一组 tag。
+   - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`eventbus`）→ 各自独立 `go.mod`，按需 `go get`。
+2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/http` 属于 module `.../ignite/contrib`，import path 就是 `.../ignite/contrib/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
+3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
+   - 实测教训：只写 `use` 不够 —— `use` 声明主模块，但 MVS 在模块图里仍会按 `require` 的版本号去远端拉 `go.mod`（未发布版本直接失败）；而不带版本号的 `replace` 在 `go.work` 里也不合法（Go 会拒绝"对 workspace 模块的所有版本替换"）。
+4. **`go` 指令只写主.次版本**（`go 1.25`），不写 patch 版本（避免 lynx 全部 `go 1.26.5` 那种"强制所有用户升级工具链"的效果）。
+
+**tag 与发布规则**：
+
+- **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib` 扩展打 `contrib/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/eventbus` 打 `contrib/eventbus/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
+- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `eventbus`（零依赖）不依赖核心 tag，可随时独立发版。
+- **`require` 是最低版本，不是锁定**：子模块 `require ignite v0.1.0` 不会阻止用户用 `ignite v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 ignite 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered` 的源码与测试都不 import 核心）。
+
+**测试纪律（多 module 最容易踩的坑）**：
+
+`./...` **不会跨 module 边界**。在仓库根跑 `go test ./...` 只会测核心 module，`contrib/config`、`contrib/eventbus` 会被**静默跳过**。所以：
+- 本地与 CI 统一用 **`bash hack/test.sh`**（自动遍历所有 `go.mod` 逐 module 跑 `go test`，并对不依赖核心的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。
+- 新增独立 `go.mod` 时同步把它加进 `hack/test.sh` 的列表与 `go.work` 的 `use`。
+
+**为什么这么做（lynx 实测对照，非空谈）**：
+
+- lynx 有 11 个 `go.mod`，子模块 `require` 全部锁在根 `v1.22.0`，且 10 个模块 `go.mod` 里写了 `replace => ../../`（下游忽略 → 本地源码与下游依赖版本可能不一致）；`contrib/schedule` 只因 import 根包，`go.mod` 就带进了 **33 个 indirect 依赖**（viper/otel/grpc 全套）。
+- lynx 的子模块 tag 各自为政且不齐：`contrib/schedule` 有 42 个 tag 到 `v1.22.0`，`contrib/messaging` **只有 `v1.22.0` 一个 tag**，`contrib/log/zap` 停在 `v0.4.0` 自成一系 → 按根版本号 pin 子模块不可行。
+- 结论：lynx 的"多模块"既没有换来依赖隔离（核心太重），又付上了版本/tag 碎片化成本。ignite 用"**轻的无依赖包合并 + 重的按依赖边界独立 + 零 replace + 统一测试脚本**"同时拿到两头。
+- 另外：`yaml.v3` 自身 `go.mod` 没有 `go` 指令（非裁剪模块），会把它测试用的 `gopkg.in/check.v1` 也带进模块图（体现在 `contrib/config/go.sum` 里）——这正是把 `config` 独立成 module 的理由：不让不用配置模块的人承担这点噪音。
 
 ## 13. 生命周期事件
 
@@ -529,7 +575,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
 | `contrib/eventbus` | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`Bus` / `Transport` / `Topic[T]` / `Event[T]` / `RawEvent` / `Invoke` | 继承 lynx 内核，剥离三级隐式 Bus 解析、`lynx.*` 内建 topic、`EventHandler` 四方法 + `Init` 壳。**骨架阶段的取舍**：扇出是并发的（一个 handler 失败不影响其他），因此没有 lynx 的 `ContinueOnError`；`WithMaxInFlight` / `WithAutoAck` / `WithRetry` / `WithHandlerTimeout` 已实现；内存 transport 没有 ack 语义（失败不重投，重试只在 `Invoke` 内）；`transport.Subscribe` 在持有 bus 锁时调用以避免并发重复建订阅。尚未实现：配置路由（`Resolver` / `TopicConfig`）、重投限流、OTel middleware |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h)` | 默认 JSON + 2s check 超时，可覆盖 |
-| `contrib/httpx` / `grpcx` | `Unit(srv, ln)` | 见 §7 |
+| `contrib/http`（核心扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7；独立 module 的 `grpc` 未来同理：`grpc.New(srv, ln) *grpc.Unit` |
 | `ignitetest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine + `t.Cleanup` 取消 + 等返回 + 断言 nil；`Logger`：接到 `testing.TB`；`Recorder`：收集 `Event` 供顺序断言 |
 
 `ignitetest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。

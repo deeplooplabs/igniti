@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lynxland/ignite"
 	"github.com/lynxland/ignite/contrib/eventbus"
 )
 
@@ -20,8 +19,13 @@ type order struct {
 
 var OrderCreated = eventbus.NewTopic[order]("order.created")
 
-// 编译期保证：*eventbus.SubUnit 满足 ignite.Unit（结构化类型，不需要 import 核心）。
-var _ ignite.Unit = (*eventbus.SubUnit)(nil)
+// 编译期保证：*eventbus.SubUnit 满足 Unit 形状（结构化接口断言，不 import 核心）。
+type unitShape interface {
+	Run(ctx context.Context) error
+	Shutdown(ctx context.Context) error
+}
+
+var _ unitShape = (*eventbus.SubUnit)(nil)
 
 func waitFor(t testing.TB, timeout time.Duration, cond func() bool) {
 	t.Helper()

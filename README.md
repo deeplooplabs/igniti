@@ -16,18 +16,32 @@
 ## 目录
 
 ```
-ignite/          核心：只依赖标准库，不 import net/http
+ignite/          module github.com/lynxland/ignite（核心：零第三方依赖，不 import net/http）
 ├─ ignitetest/   核心的测试配套（Run / Logger / Events 记录器）
-└─ contrib/      非核心扩展
-   ├─ config/    强类型加载 + Store[T] 动态快照 + Source
-   ├─ eventbus/  Topic[T] / Bus / Transport / Invoke（唯一执行点）
-   ├─ health/    Readiness / Liveness handler
-   ├─ httpx/     *http.Server → Unit 适配器
-   ├─ clock/     时间接缝 + 公开 Fake
-   └─ ordered/   顺序启动组合子（可选 Ready 接口）
+├─ go.work       本地多模块联调工作区（含本地路径 replace，不影响下游）
+├─ hack/test.sh  全模块测试脚本
+└─ contrib/
+   ├─ module github.com/lynxland/ignite/contrib（核心扩展 module，纯标准库 + 核心）
+   │  ├─ http/      *http.Server → Unit 适配器（包名 http，构造函数 New）
+   │  ├─ health/    Readiness / Liveness handler
+   │  ├─ clock/     时间接缝 + 公开 Fake
+   │  └─ ordered/   顺序启动组合子（可选 Ready 接口）
+   ├─ config/     独立 go.mod：强类型加载 + Store[T] 动态快照（require yaml.v3）
+   └─ eventbus/   独立 go.mod：Topic[T] / Bus / Transport / Invoke（零依赖）
 ```
 
+按依赖边界分 module：纯标准库薄适配合并进 `contrib` 核心扩展 module；有第三方依赖（`config`）或独立演进的大模块（`eventbus`、未来的 `grpc`/kafka/otel 等）各自独立 `go.mod`，按需 `go get`。module path 与目录路径一致，所以合并/拆分都不改变 import 路径。
+
 核心的依赖图是平的：子包不需要 import 核心（结构化类型），核心也不 import 任何子包。
+
+## 测试
+
+多 module 仓库下 `./...` 不会跨 module，直接 `go test ./...` 会漏测 `contrib/config` 与 `contrib/eventbus`。统一用：
+
+```bash
+bash hack/test.sh          # 逐 module 跑测试 + 独立 module 的 GOWORK=off 编译校验
+bash hack/test.sh -race    # 加竞态检测
+```
 
 ## 一眼看懂
 
@@ -50,7 +64,7 @@ func run(ctx context.Context) error {
 	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
 
 	return ignite.Run(ctx,
-		[]ignite.Unit{ignite.Named("http", httpx.Unit(&http.Server{Handler: mux}, ln))},
+		[]ignite.Unit{ignite.Named("http", ignitehttp.New(&http.Server{Handler: mux}, ln))}, // contrib/http 包名是 http，这里用 ignitehttp 别名
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h),
 		ignite.WithDrainTimeout(5*time.Second),
