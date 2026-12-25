@@ -447,13 +447,14 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
    ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
    ├─ config/          独立 module（go.mod）：require yaml.v3
-   ├─ eventbus/        独立 module（go.mod）：require 空（不 import 核心）
+   ├─ eventbus/        独立 module（go.mod）：require 空（不 import 核心），Driver 接口 + 统一重投内核 + 内存驱动
+   ├─ kafka/           独立 module（go.mod）：require 本地 eventbus + segmentio/kafka-go（package kafka），不依赖 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 clock 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 clock 模块（零第三方）
    ├─ registry/        独立 module（go.mod）：require 空（含内存 Backend/Discovery）
    └─ <未来按需新建>    有重型第三方依赖 / 需要真实外部服务的适配器各自独立 module：
-                       messaging-kafka/（kafka 客户端）、telemetry/（OTel SDK）、registry-<backend>/、cluster-<backend>/
+                       telemetry/（OTel SDK）、registry-<backend>/、cluster-<backend>/
 ```
 
 **module 切分规则（4 条硬规矩）**：
@@ -531,7 +532,8 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
 | `contrib/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
-| `contrib/eventbus` | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`Bus` / `Transport` / `Topic[T]` / `Event[T]` / `RawEvent` / `Invoke` | 继承 lynx 内核，剥离三级隐式 Bus 解析、`lynx.*` 内建 topic、`EventHandler` 四方法 + `Init` 壳。**骨架阶段的取舍**：扇出是并发的（一个 handler 失败不影响其他），因此没有 lynx 的 `ContinueOnError`；`WithMaxInFlight` / `WithAutoAck` / `WithRetry` / `WithHandlerTimeout` 已实现；内存 transport 没有 ack 语义（失败不重投，重试只在 `Invoke` 内）；`transport.Subscribe` 在持有 bus 锁时调用以避免并发重复建订阅。尚未实现：配置路由（`Resolver` / `TopicConfig`）、重投限流、OTel middleware |
+| `contrib/eventbus`（独立 module） | `Publish(ctx, b, topic, v)`、`Subscribe(ctx, b, topic, h) → Subscription`、`New(driver, opts...) *Bus`、`NewMemory()`、`Publisher[T]`、`Driver`、`SubscriptionUnit` | **机制自建（彻底脱离 `messaging-go`）**：见 [EVENTBUS.md](./EVENTBUS.md)。`Driver` 只做纯 I/O（Publish/Consume/Close，串行 deliver + bool ack），不含任何重投循环；`Bus` 按 `(逻辑topic, Group)` 共享流扇出（Group 默认 `"default"` 绝不自动拼 handler 名，流级参数不一致返回 `ErrStreamConfigConflict`），运行**唯一一层重投循环**（只重跑未成功 handler、不连坐、统一 panic/超时处理、`WithMaxRedeliveries` + 指数退避、`WithDLQ` 死信钩子失败不确认），内存与 Kafka 行为完全一致。砍掉 `Transport`/`<-chan Delivery`/`Invoke` 内层 `Retry` 与 `AutoAck`/`ContinueOnError` 开关、`lynx.*` 总线事件、全局三级查找 |
+| `contrib/kafka`（独立 module） | `ignitekafka.New(cfg, opts...) (*kafka.Driver, error)`（`package kafka`）、`Ping(ctx)`、`kafka.Config`（SASL/TLS/Producer/Consumer） | 基于公开 `segmentio/kafka-go v0.4.51` 自建，不经 `messaging-go`。每个消费成员 = 一个 Reader 严格串行 Fetch → deliver → 同步 `CommitMessages`（`CommitInterval=0`），单在途位移天然连续无 offset tracker；`Consume` 前先 `waitTopicReady` 避免空分区黑洞，SASL/TLS/CA 在 `New` 同步校验，底层拉取错误指数退避重建 Reader；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
 | `contrib/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
 | `contrib/grpc`（独立 module） | `ignitegrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Run` 调 `Serve`（归一化 `ErrServerStopped`）；`Shutdown` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Shutdown` 的 ctx 决定优雅预算，重复/并发幂等 |
