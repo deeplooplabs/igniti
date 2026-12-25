@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	ignitekafka "github.com/deeplooplabs/ignite/contrib/kafka"
 	"github.com/deeplooplabs/ignite/contrib/messaging"
+	ignitekafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"
 	segkafka "github.com/segmentio/kafka-go"
 )
 

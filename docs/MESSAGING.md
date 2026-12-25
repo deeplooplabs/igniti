@@ -1,7 +1,7 @@
 # ignite 消息模型（messaging v0.3 精简收敛版）
 
-> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory` 与 Kafka 驱动 `contrib/kafka` 的**唯一权威契约说明**。
-> 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 ignite 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录，与早期行冲突处以本文与 §7/§8 为准）。
+> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory` 与 Kafka 驱动 `contrib/messaging-kafka` 的**唯一权威契约说明**。
+> 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 ignite 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录、§9 为 `contrib/messaging-kafka` 模块改名记录，与早期行冲突处以本文与 §7/§8/§9 为准）。
 > **ignite 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/ignite` 仓库内。
 
 ---
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面、消费管理器与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内引擎，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
-| `contrib/kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 引擎：显式 `Client`、单物理 topic `Sender` / `Receiver` |
+| `contrib/messaging-kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging-kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 引擎：显式 `Client`、单物理 topic `Sender` / `Receiver` |
 
 三者都**不 import 根包 `ignite`**，靠 Go 结构化类型直接对接框架：
 
@@ -433,7 +433,9 @@ type PartitionedReceiver interface { Partitioned() bool } // 有分区/分片概
 
 ---
 
-## 8. Kafka 驱动（`contrib/kafka`）详解
+## 8. Kafka 驱动（`contrib/messaging-kafka`）详解
+
+> 导入路径：`import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"`。目录/module 名为 `messaging-kafka`（与 `contrib/messaging` 命名对齐），包名仍为 `kafka`，与 `messaging` 包同时默认导入不会冲突。
 
 ### 8.1 显式 `Client`（无全局连接池）
 
@@ -491,7 +493,7 @@ kc, err := kafka.NewClient(kafka.Config{
 
 ### 8.4 位点追踪（`Tracker`）与同步提交循环（`Committer`）
 
-核心有 N 个并发 worker，完成顺序可能与拉取顺序不同。`contrib/kafka` 内部实现连续前缀簿记：
+核心有 N 个并发 worker，完成顺序可能与拉取顺序不同。`contrib/messaging-kafka` 内部实现连续前缀簿记：
 
 - 泵每 `FetchMessage` 到一条记录，先把 `(partition, offset)` 追加进该分区的 FIFO 队列，再给消息绑定 `recordAck` 并写入 `msgCh`。
 - 消息 `Ack` 时只做**非阻塞内存操作**：把该 entry 标 `done`，从分区队首弹出连续已完成的 entry，把该分区 `pending` 的 `Next`（最后一条连续完成消息的 `offset + 1`）推进，然后唤醒 committer。**如果 `Ack` 在 `closing` 之后才到，直接 no-op 返回 `nil`。**
@@ -671,7 +673,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 **其余装配期 / 一次性错误一律返回带具体上下文的普通 error（`fmt.Errorf`），不导出哨兵**：例如 `Topic` 空名或重复逻辑名、nil 句柄/typed-nil 句柄、同一实例重复绑定多个 topic、选项非法（`WithConcurrency(0)`、负 `WithDrainTimeout`、负 `WithBuffer`、不支持分区排序的引擎配 `OrderByPartition` 等）、负 `WithReceiverCloseTimeout`、`WithErrorIsolation(nil)`、运行中调用 `Subscribe`、重复调用 `Run`、消息流意外关闭或返回 nil 通道、`Message` 含 nil 等。它们都在启动装配期直接阻断，没有人会对"Buffer 传了负数"写 `errors.Is` 分支恢复，错误消息里已带 `topic` 名与实收参数值。
 
-`contrib/kafka` 配置/装配哨兵（3 个，保留）：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
+`contrib/messaging-kafka` 配置/装配哨兵（3 个，保留）：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
 
 ---
 

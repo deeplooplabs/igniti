@@ -161,3 +161,13 @@ v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ac
 
 - **Option 命名避坑**：刻意不叫 `SubscriberOption`——它与单条订阅选项 `SubscribeOption` 仅差两个字母，传错层级时肉眼极易漏看。新名 `SubscriptionsOption`（复数集合名 + `Option`，传给 `NewSubscriptions`）与 `SubscribeOption`（动词原形 + `Option`，传给 `subs.Subscribe`）形成工整的语义区分。
 - **零行为变化**：`Sender`/`Receiver` SPI、`Run`/`Shutdown`/`Close` 生命周期、全部 `With...` 函数名均未改动。蓝本 `messaging-go` 自身的类名仍叫 `PublisherManager`/`SubscriberManager`，文档引用蓝本时保留原名并注明本包映射。
+
+---
+
+## 9. Kafka 驱动模块改名记录（用户拍板：`contrib/kafka` → `contrib/messaging-kafka`；分支 `rename/messaging-kafka`）
+
+- **动机**：与 `contrib/messaging` 形成直观的归属命名（对齐 lynx 的 `contrib/messaging-kafka` 布局），避免在 `contrib/` 平铺列表里把 Kafka 驱动看成与 `messaging` 无关的独立设施。
+- **只改目录与 module path，不改包名与 API**：
+  - 目录 / module path：`contrib/kafka` → `contrib/messaging-kafka`（`module github.com/deeplooplabs/ignite/contrib/messaging-kafka`，遵守「module path == 目录路径」）。
+  - 包名仍为 `package kafka`（与 lynx `contrib/messaging-kafka` 一致），所有导出类型、函数、哨兵、`kafka.` 限定符引用均不变；建议调用方显式 `import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"`。
+- **同步面**：`go.work` 的 `use`、集成测试里的 `ignitekafka` import、`hack/kafka-it.sh` 执行目录、包注释（`config.go`）、`README.md`、`DESIGN.md`、`MESSAGING.md`、`COVERAGE.md` 以及 `MIGRATION.md` §7 迁移对照表全部同步；现行契约与脚本中不留 `contrib/kafka` 旧路径（历史记录中的 `contrib/kafkago` 属于外部 `messaging-go` 仓库，不受影响）。

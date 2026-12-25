@@ -33,14 +33,14 @@ ignite/          module github.com/deeplooplabs/ignite（核心：零第三方�
    ├─ clock/      独立 go.mod：时间接缝 Clock + 公开 Fake（零依赖）
    ├─ config/     独立 go.mod：强类型加载 + Store[T] 动态快照（require yaml.v3）
    ├─ messaging/   独立 go.mod：Topic / Publishers / Subscriptions(Unit) / Sender-Receiver 泵 SPI（零依赖；子包 memory 为同构内存引擎）
-   ├─ kafka/      独立 go.mod：显式 Client + 单物理 topic Sender/Receiver（package kafka，segmentio/kafka-go，连续前缀同步提交位点）
+   ├─ messaging-kafka/  独立 go.mod：显式 Client + 单物理 topic Sender/Receiver（package kafka，建议显式 import，segmentio/kafka-go，连续前缀同步提交位点）
    ├─ grpc/       独立 go.mod：*grpc.Server → Unit（package grpc，GracefulStop + 预算兜底 Stop）
    ├─ schedule/   独立 go.mod：Scheduler 即 Unit（cron/间隔调度，任务 ctx 随 Run 取消）
    ├─ registry/   独立 go.mod：Registrar 即 Unit + Deregister（摘流动作）+ Discovery/Watch
    └─ cluster/    独立 go.mod：Singleton 即 Unit（每任期全新调用 termFunc，丢租约先取消并 join）
 ```
 
-按依赖边界分 module：薄适配/小工具合并进 `contrib` 核心扩展 module（只依赖核心、零第三方）；有第三方依赖的（`config`/`grpc`/`schedule`）、被多模块复用的小基础件（`clock`）以及独立领域子系统（`messaging`/`registry`/`cluster`）各自独立 `go.mod`，按需 `go get`。module path 与目录路径一致，所以合并/拆分都不改变 import 路径。`contrib/grpc` 会引入 `google.golang.org/grpc` 及其少量传递依赖（protobuf、x/net、genproto），`contrib/kafka` 引 `segmentio/kafka-go`（其运行时依赖 compress/lz4/scram/x-net），`config` 引 `yaml.v3`，`schedule` 引 `robfig/cron/v3`（其本身零传递依赖）；其余模块零第三方依赖。
+按依赖边界分 module：薄适配/小工具合并进 `contrib` 核心扩展 module（只依赖核心、零第三方）；有第三方依赖的（`config`/`grpc`/`schedule`）、被多模块复用的小基础件（`clock`）以及独立领域子系统（`messaging`/`registry`/`cluster`）各自独立 `go.mod`，按需 `go get`。module path 与目录路径一致，所以合并/拆分都不改变 import 路径。`contrib/grpc` 会引入 `google.golang.org/grpc` 及其少量传递依赖（protobuf、x/net、genproto），`contrib/messaging-kafka` 引 `segmentio/kafka-go`（其运行时依赖 compress/lz4/scram/x-net），`config` 引 `yaml.v3`，`schedule` 引 `robfig/cron/v3`（其本身零传递依赖）；其余模块零第三方依赖。
 
 核心的依赖图是平的：子包不需要 import 核心（结构化类型），核心也不 import 任何子包。
 

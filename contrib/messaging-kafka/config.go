@@ -1,5 +1,8 @@
 // Package kafka 基于 github.com/segmentio/kafka-go 实现 messaging.Sender 与 messaging.Receiver。
 //
+// 目录与模块路径为 contrib/messaging-kafka（包名仍为 kafka）：
+// 建议显式 import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"。
+//
 // 配置与分层原则：
 //   - Client 显式持有到一组 Kafka 集群的连接与认证配置（Transport / Dialer）。需要多集群就建多个 Client。
 //     同一个 Client 派生出的多个 Sender 共享底层 Transport，但各自持有独立 Writer、绑定单个物理 topic；
