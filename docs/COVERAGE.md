@@ -88,7 +88,7 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
 | `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/clock` | contrib |
 | `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
-| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler） | `contrib/messaging(-kafka)` 实现 `eventbus.Transport` | contrib |
+| `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **机制自建、不依赖 `messaging-go`**：统一重投/扇出/DLQ 内核在 **`contrib/eventbus`**（内置内存驱动，`Driver` 接口），Kafka 驱动为 **`contrib/kafka`**（`package kafka`，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`：显式 middleware + 显式 provider，不设全局 | contrib |
 | `contrib/zap`（`SyncableLogger`） | 直接用 zap 的 slog handler；`Sync` 用 `defer` | contrib / 不做 |
 | `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/wire`**：聚合结构 + provider 适配器 + `wire.Build` 模板；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | contrib |
@@ -142,14 +142,14 @@ ignite：`sub, err := eventbus.Subscribe(ctx, b, topic, handler)`（同步建立
 | `contrib/wire` | 核心扩展 module `contrib` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
 | `contrib/clock` | 独立 module（require 空） | 无 | 已实现（拆为独立模块供 schedule/cluster 按需引用） |
 | `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
-| `contrib/eventbus` | 独立 module | 无 | 内核与内存实现已实现；Kafka 驱动与 OTel 中间件未实现 |
+| `contrib/eventbus` | 独立 module | 无 | **已重写为自建机制**（脱离 `messaging-go`）：单层统一重投、不连坐扇出、DLQ 钩子、内存驱动、泛型 API（见 `docs/EVENTBUS.md`） |
+| `contrib/kafka` | 独立 module | `segmentio/kafka-go` v0.4.51 + 本地 `eventbus` | **已实现**（不经 `messaging-go`）：SASL/TLS/Producer/Consumer、串行同步提交、topic 就绪保障、断线退避重建；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
 | `contrib/grpc` | 独立 module | `google.golang.org/grpc` | 已实现（v1.80.0，`go 1.25` 兼容；测试含优雅等待在途 RPC 与预算耗尽强断） |
 | `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `clock` | 已实现 |
 | `contrib/registry` | 独立 module | 无（含内存 Backend/Discovery） | 接口 + Registrar + 内存实现已实现；Consul / Redis / DNS 后端未实现 |
 | `contrib/cluster` | 独立 module | 本地 `clock`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
 
-**尚未实现**（依赖真实外部基础设施或重型 SDK，留待下一批）：
-- `messaging-kafka`（`eventbus.Transport` 的 Kafka 实现：producer/consumer/消费组/SASL/TLS，需要真实 broker 联调验证语义）
-- `telemetry`（OTel 显式 middleware 与 provider 生命周期）
+**尚未实现**（留待后续按需扩展）：
+- `telemetry`（OTel 显式 middleware 与 provider 生命周期，eventbus 侧可通过 `Middleware` 接入）
 - `registry` / `cluster` 的外部后端实现（Consul、etcd、Redis）以及客户端 `resolver`/`picker`
 - `client`（retry/circuitbreaker 包装）——建议直接用现成库，非必要不包

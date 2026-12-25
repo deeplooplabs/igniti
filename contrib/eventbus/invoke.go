@@ -8,94 +8,74 @@ import (
 	"time"
 )
 
-// InvokeOptions 是投递语义参数。
-type InvokeOptions struct {
-	Retry          Retry
-	HandlerTimeout time.Duration
+// HandlerFunc 是原始字节级的事件处理函数：返回 nil 表示本条处理成功，非 nil 表示失败。
+// 没有 AutoAck/ContinueOnError 等隐式开关 —— 想忽略某类错误请在 handler 内显式判断并返回 nil。
+type HandlerFunc func(ctx context.Context, e *RawEvent) error
+
+// Middleware 包装 HandlerFunc（如日志、tracing、metrics），只作用于单次 handler 调用，不改变确认与重投规则。
+// 约定实现里如需 recover panic 直接交给外层统一执行器即可，内层 panic 会被执行器统一捕获。
+type Middleware func(next HandlerFunc) HandlerFunc
+
+func chainMiddleware(h HandlerFunc, mws []Middleware) HandlerFunc {
+	for i := len(mws) - 1; i >= 0; i-- {
+		if mws[i] != nil {
+			h = mws[i](h)
+		}
+	}
+	return h
 }
 
-type panicError struct {
-	value any
+// errPanic 包装一次 handler panic（带堆栈）。
+type panicFailure struct {
+	val   any
 	stack []byte
 }
 
-func (p *panicError) Error() string {
-	return fmt.Sprintf("handler panicked: %v\n%s", p.value, p.stack)
+func (p *panicFailure) Error() string {
+	return fmt.Sprintf("eventbus: handler panicked: %v\n%s", p.val, p.stack)
 }
 
-// Invoke 是投递语义的唯一执行点：重试退避、handler 超时、panic 终态。
-// 内存 Bus 与 Kafka Bus 共享同一套语义 —— 行为确定且唯一归属。
-//
-// panic 是终态失败，不重试；普通错误按 Retry 重试。
-func Invoke(ctx context.Context, h HandlerFunc, e *RawEvent, o InvokeOptions) error {
-	attempts := o.Retry.MaxRetries + 1
-	if attempts < 1 {
-		attempts = 1
-	}
-
-	var last error
-	for i := 0; i < attempts; i++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		err, terminal := callHandler(ctx, h, e, o.HandlerTimeout)
-		if err == nil {
-			return nil
-		}
-		last = err
-		if terminal {
-			return err // panic 不重试
-		}
-		if i == attempts-1 {
-			break
-		}
-
-		if o.Retry.Backoff > 0 {
-			timer := time.NewTimer(o.Retry.Backoff)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			}
-			timer.Stop()
-		}
-	}
-	return last
-}
-
-func callHandler(ctx context.Context, h HandlerFunc, e *RawEvent, timeout time.Duration) (error, bool) {
+// callOnce 执行单次 handler 调用：
+//   - 统一 recover panic（包括 timeout>0 时独立 goroutine 内的 panic）为 *panicFailure 错误；
+//   - timeout > 0 时在独立 goroutine 执行并受 ctx 超时约束；超时返回 context.DeadlineExceeded（包裹说明）；
+//   - timeout <= 0 时直接在当前 goroutine 调用（但仍 recover panic），不产生额外 goroutine。
+func callOnce(ctx context.Context, timeout time.Duration, h HandlerFunc, ev *RawEvent) (err error) {
 	if timeout <= 0 {
-		err := safeHandle(h, ctx, e)
-		return err, isPanic(err)
+		defer func() {
+			if r := recover(); r != nil {
+				err = &panicFailure{val: r, stack: debug.Stack()}
+			}
+		}()
+		return h(ctx, ev)
 	}
 
-	hctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	done := make(chan error, 1)
-	go func() { done <- safeHandle(h, hctx, e) }()
-
-	select {
-	case err := <-done:
-		return err, isPanic(err)
-	case <-hctx.Done():
-		// 超时的 handler goroutine 会继续跑完（无法强杀），这是超时语义的固有代价。
-		return fmt.Errorf("handler timeout after %s: %w", timeout, hctx.Err()), false
-	}
-}
-
-func safeHandle(h HandlerFunc, ctx context.Context, e *RawEvent) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = &panicError{value: r, stack: debug.Stack()}
-		}
+	type result struct{ err error }
+	done := make(chan result, 1)
+	go func() {
+		var r result
+		defer func() {
+			if p := recover(); p != nil {
+				r.err = &panicFailure{val: p, stack: debug.Stack()}
+			}
+			done <- r
+		}()
+		r.err = h(ctx, ev)
 	}()
-	return h(ctx, e)
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res.err
+	case <-timer.C:
+		return fmt.Errorf("eventbus: handler timed out after %s: %w", timeout, context.DeadlineExceeded)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func isPanic(err error) bool {
-	var p *panicError
-	return errors.As(err, &p)
+// IsPanic 报告 err 是否由 handler panic 产生。
+func IsPanic(err error) bool {
+	var pf *panicFailure
+	return errors.As(err, &pf)
 }

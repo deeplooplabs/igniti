@@ -6,82 +6,78 @@ import (
 	"fmt"
 )
 
-// Publish 把 T 编码成 wire 信封后发布到指定 Bus。
-//
-// Bus 是显式参数：看一眼签名就知道消息发去哪，没有全局查找。
-// （Go 不允许方法拥有自己的类型参数，所以用包级泛型函数而不是 bus.Publish[T]。）
-func Publish[T any](ctx context.Context, b Bus, topic Topic[T], v T, opts ...PublishOption) (string, error) {
-	payload, err := JSONMarshaler{}.Marshal(v)
-	if err != nil {
-		return "", fmt.Errorf("eventbus: marshal %s: %w", topic.Name(), err)
+// Publish 是泛型发布入口：用 Bus 的 Marshaler 编码 payload 后发布到逻辑 topic，返回消息 ID。
+// Bus 作为显式参数传入，绝不从 context 或全局变量中隐式查找。
+func Publish[T any](ctx context.Context, b *Bus, topic Topic[T], payload T, opts ...PublishOption) (string, error) {
+	if b == nil {
+		return "", errors.New("eventbus: nil Bus")
 	}
-	return b.Publish(ctx, topic.Name(), &RawEvent{Payload: payload}, opts...)
-}
-
-// Subscribe 订阅类型化主题。
-//
-// 订阅被调用时立即向后端建立订阅并把 handler 绑定好，失败当场同步返回 error。
-// handler 是普通闭包，依赖在构造时捕获。
-func Subscribe[T any](
-	ctx context.Context,
-	b Bus,
-	topic Topic[T],
-	h func(ctx context.Context, e *Event[T]) error,
-	opts ...SubscribeOption,
-) (Subscription, error) {
-	if h == nil {
-		return nil, errors.New("eventbus: nil handler")
+	if topic.name == "" {
+		return "", ErrInvalidTopic
 	}
-
-	var o subscribeOptions
+	po := publishOptions{}
 	for _, fn := range opts {
 		if fn != nil {
-			fn.applySubscribe(&o)
+			fn(&po)
 		}
 	}
-	m := o.marshaler
-	if m == nil {
-		m = JSONMarshaler{}
+	data, err := b.opts.marshaler.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("eventbus: marshal topic %q payload: %w", topic.name, err)
 	}
+	return b.Publish(ctx, topic.name, &RawEvent{Payload: data, Key: po.key, Headers: po.headers})
+}
 
-	return b.Subscribe(ctx, topic.Name(), func(ctx context.Context, raw *RawEvent) error {
-		var payload T
-		if err := m.Unmarshal(raw.Payload, &payload); err != nil {
-			return fmt.Errorf("eventbus: unmarshal %s: %w", topic.Name(), err)
+// Subscribe 是泛型订阅入口：同步建立订阅并把每条字节信封解码为 Event[T] 交给 handler。
+// handler 返回 nil 表示成功；返回 error（或 panic）进入统一重投循环（重试仅重跑仍失败的 handler）。
+// 解码失败视为普通失败进入重投与超限止损（若配置了 DLQ 会进入死信，不静默丢弃也不永久卡死）。
+func Subscribe[T any](ctx context.Context, b *Bus, topic Topic[T], handler func(ctx context.Context, e *Event[T]) error, opts ...SubscribeOption) (Subscription, error) {
+	if b == nil {
+		return nil, errors.New("eventbus: nil Bus")
+	}
+	if topic.name == "" {
+		return nil, ErrInvalidTopic
+	}
+	if handler == nil {
+		return nil, ErrNilHandler
+	}
+	m := b.opts.marshaler
+	rawHandler := func(ctx context.Context, raw *RawEvent) error {
+		var v T
+		if err := m.Unmarshal(raw.Payload, &v); err != nil {
+			return fmt.Errorf("eventbus: unmarshal payload for topic %q: %w", topic.name, err)
 		}
-		return h(ctx, &Event[T]{
-			ID:      raw.ID,
-			Topic:   raw.Topic,
-			Key:     raw.Key,
-			Payload: payload,
-			Headers: raw.Headers,
-			Time:    raw.Time,
+		return handler(ctx, &Event[T]{
+			ID:        raw.ID,
+			Topic:     topic.name,
+			Key:       raw.Key,
+			Headers:   raw.Headers,
+			Payload:   v,
+			Timestamp: raw.Timestamp,
 		})
-	}, opts...)
+	}
+	return b.Subscribe(ctx, topic.name, rawHandler, opts...)
 }
 
-// SubUnit 把订阅包装成满足 ignite.Unit 的运行单元（不 import ignite）。
-//
-// 订阅本身在装配期就已经建立（先接线），所以 Run 只是保持进程存活到 ctx 取消；
-// Shutdown 关闭订阅并等待在途 handler 结束。
-type SubUnit struct{ sub Subscription }
-
-// SubscriptionUnit 返回订阅的运行单元。
-func SubscriptionUnit(s Subscription) *SubUnit { return &SubUnit{sub: s} }
-
-// Run 阻塞到 ctx 取消。
-func (u *SubUnit) Run(ctx context.Context) error {
-	if u.sub == nil {
-		return errors.New("eventbus: nil subscription")
-	}
-	<-ctx.Done()
-	return nil
+// Publisher 绑定 Bus 与逻辑 topic 的泛型发布器：适合作为业务 struct 字段在构造期注入。
+type Publisher[T any] struct {
+	bus   *Bus
+	topic Topic[T]
+	opts  []PublishOption
 }
 
-// Shutdown 关闭订阅并等待在途 handler 结束。
-func (u *SubUnit) Shutdown(ctx context.Context) error {
-	if u.sub == nil {
-		return nil
+// NewPublisher 创建绑定 b 与 topic 的 Publisher。baseOpts 为该 Publisher 的固定发布选项（如固定 headers）。
+func NewPublisher[T any](b *Bus, topic Topic[T], baseOpts ...PublishOption) *Publisher[T] {
+	return &Publisher[T]{bus: b, topic: topic, opts: append([]PublishOption(nil), baseOpts...)}
+}
+
+// Publish 发布一条消息（调用级 opts 追加在构造 baseOpts 之后生效）。
+func (p *Publisher[T]) Publish(ctx context.Context, payload T, opts ...PublishOption) (string, error) {
+	if p == nil || p.bus == nil {
+		return "", errors.New("eventbus: nil Publisher or Bus")
 	}
-	return u.sub.Close(ctx)
+	all := make([]PublishOption, 0, len(p.opts)+len(opts))
+	all = append(all, p.opts...)
+	all = append(all, opts...)
+	return Publish(ctx, p.bus, p.topic, payload, all...)
 }

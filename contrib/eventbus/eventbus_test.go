@@ -3,7 +3,8 @@ package eventbus_test
 import (
 	"context"
 	"errors"
-	"strings"
+	"io"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,331 +13,652 @@ import (
 	"github.com/deeplooplabs/ignite/contrib/eventbus"
 )
 
-type order struct {
-	ID     string `json:"id"`
-	Amount int    `json:"amount"`
+var testTopic = eventbus.NewTopic[map[string]int]("orders.created")
+
+func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func discardOptions(extra ...eventbus.Option) []eventbus.Option {
+	base := []eventbus.Option{eventbus.WithLogger(quietLogger())}
+	return append(base, extra...)
 }
 
-var OrderCreated = eventbus.NewTopic[order]("order.created")
-
-// 编译期保证：*eventbus.SubUnit 满足 Unit 形状（结构化接口断言，不 import 核心）。
-type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
-}
-
-var _ unitShape = (*eventbus.SubUnit)(nil)
-
-func waitFor(t testing.TB, timeout time.Duration, cond func() bool) {
+func waitUntil(t *testing.T, d time.Duration, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
-	t.Fatalf("condition not met within %s", timeout)
+	if !cond() {
+		t.Fatalf("条件在 %v 内未满足：%s", d, desc)
+	}
 }
 
-// capturingTransport 包一层内存 transport，记录 Bus dispatch 返回的错误。
-type capturingTransport struct {
-	eventbus.Transport
-
-	mu   sync.Mutex
-	last error
-	n    int
+// blockingDriver 用于精确控制底层消息投递与返回值（验证 commit=true/false 与流退出传播）。
+type blockingDriver struct {
+	reqCh    chan eventbus.ConsumeRequest
+	deliverC chan deliverCall
+	consumeF func(ctx context.Context, req eventbus.ConsumeRequest, d eventbus.DeliverFunc) error
+	closed   atomic.Int32
+	pubMu    sync.Mutex
+	pubTopic []string
 }
 
-func (t *capturingTransport) Subscribe(ctx context.Context, topic string, h eventbus.HandlerFunc) (eventbus.Subscription, error) {
-	return t.Transport.Subscribe(ctx, topic, func(ctx context.Context, e *eventbus.RawEvent) error {
-		err := h(ctx, e)
-		t.mu.Lock()
-		t.last = err
-		t.n++
-		t.mu.Unlock()
-		return err
-	})
+type deliverCall struct {
+	ev   eventbus.RawEvent
+	resC chan bool
 }
 
-func (t *capturingTransport) snapshot() (error, int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.last, t.n
+func (d *blockingDriver) Publish(ctx context.Context, topic string, evs ...eventbus.RawEvent) error {
+	d.pubMu.Lock()
+	defer d.pubMu.Unlock()
+	for _, e := range evs {
+		if e.Topic != topic {
+			return errors.New("ev.Topic 与 Publish 参数 topic 不一致")
+		}
+		d.pubTopic = append(d.pubTopic, topic)
+	}
+	return nil
 }
 
-func TestPublishSubscribe_RoundTrip(t *testing.T) {
-	b := eventbus.NewMemoryBus()
+func (d *blockingDriver) Consume(ctx context.Context, req eventbus.ConsumeRequest, deliver eventbus.DeliverFunc) error {
+	if d.consumeF != nil {
+		return d.consumeF(ctx, req, deliver)
+	}
+	if d.reqCh != nil {
+		d.reqCh <- req
+	}
+	// 通知 ready
+	if req.Ready != nil {
+		select {
+		case req.Ready <- struct{}{}:
+		default:
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case c := <-d.deliverC:
+			res := deliver(ctx, c.ev)
+			c.resC <- res
+		}
+	}
+}
+
+func (d *blockingDriver) Close(ctx context.Context) error {
+	d.closed.Add(1)
+	return nil
+}
+
+func TestPublishSubscribe_EndToEndAndLogicalTopic(t *testing.T) {
+	d := &blockingDriver{deliverC: make(chan deliverCall, 4)}
+	b := eventbus.New(d, discardOptions(eventbus.WithTopicMapping(map[string]string{"orders.created": "phys_orders_prod"}))...)
 	defer b.Close(context.Background())
 
-	got := make(chan *eventbus.Event[order], 1)
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error {
-			got <- e
-			return nil
-		})
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
+	type ev struct {
+		seen eventbus.Event[map[string]int]
 	}
-	defer sub.Close(context.Background())
-
-	id, err := eventbus.Publish(context.Background(), b, OrderCreated, order{ID: "o-1", Amount: 42},
-		eventbus.WithKey("o-1"),
-		eventbus.WithHeaders(map[string]string{"trace": "t1"}),
-	)
+	seenC := make(chan ev, 1)
+	sub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		seenC <- ev{*e}
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("Publish() = %v", err)
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	// 底层消费的物理 topic 必须是映射后的名字，Group 为默认 "default"（无自动拼接）
+	id, err := eventbus.Publish(context.Background(), b, testTopic, map[string]int{"qty": 3}, eventbus.WithKey("order-1"), eventbus.WithHeader("trace", "abc"))
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
 	}
 	if id == "" {
-		t.Error("Publish 应返回消息 ID")
+		t.Fatal("Publish 应返回非空消息 ID")
 	}
 
+	// 从 fake driver 手动塞一条带该 id 的线上消息（Physical topic）
+	resC := make(chan bool, 1)
+	d.deliverC <- deliverCall{ev: eventbus.RawEvent{
+		ID: id, Topic: "phys_orders_prod", Key: "order-1",
+		Headers: map[string]string{"trace": "abc", eventbus.HeaderID: id},
+		Payload: []byte(`{"qty":3}`),
+	}, resC: resC}
 	select {
-	case e := <-got:
-		if e.Payload.ID != "o-1" || e.Payload.Amount != 42 {
-			t.Errorf("payload = %+v, want {o-1 42}", e.Payload)
-		}
-		if e.Key != "o-1" {
-			t.Errorf("key = %q, want o-1", e.Key)
-		}
-		if e.Headers["trace"] != "t1" {
-			t.Errorf("headers = %v, want trace=t1", e.Headers)
-		}
-		if e.Topic != "order.created" {
-			t.Errorf("topic = %q, want order.created", e.Topic)
+	case ack := <-resC:
+		if !ack {
+			t.Fatal("成功处理应返回 ack=true")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("未收到消息")
+		t.Fatal("deliver 未返回")
 	}
+
+	got := <-seenC
+	if got.seen.ID != id || got.seen.Topic != "orders.created" || got.seen.Key != "order-1" || got.seen.Payload["qty"] != 3 || got.seen.Header("trace") != "abc" {
+		t.Fatalf("事件字段不符合预期: %+v", got.seen)
+	}
+	_ = sub.Close(context.Background())
 }
 
-func TestPublish_DoesNotMutateCallerEvent(t *testing.T) {
-	b := eventbus.NewMemoryBus()
+func TestGroupNamingAndStreamSharing(t *testing.T) {
+	d := &blockingDriver{}
+	var mu sync.Mutex
+	var reqs []eventbus.ConsumeRequest
+	d.consumeF = func(ctx context.Context, req eventbus.ConsumeRequest, deliver eventbus.DeliverFunc) error {
+		mu.Lock()
+		reqs = append(reqs, req)
+		mu.Unlock()
+		if req.Ready != nil {
+			select {
+			case req.Ready <- struct{}{}:
+			default:
+			}
+		}
+		<-ctx.Done()
+		return nil
+	}
+	b := eventbus.New(d, discardOptions()...)
 	defer b.Close(context.Background())
 
-	raw := &eventbus.RawEvent{Payload: []byte(`{}`)}
-	if _, err := b.Publish(context.Background(), "t", raw, eventbus.WithKey("k")); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-	if raw.ID != "" || raw.Topic != "" || raw.Key != "" {
-		t.Errorf("Publish 不应修改调用方传入的对象，实际 %+v", raw)
-	}
-}
-
-func TestFanOut_AllHandlersReceive(t *testing.T) {
-	b := eventbus.NewMemoryBus()
-	defer b.Close(context.Background())
-
-	var a, c atomic.Int32
-	subA, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { a.Add(1); return nil })
+	h := func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil }
+	s1, err := eventbus.Subscribe(context.Background(), b, testTopic, h)
 	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
+		t.Fatal(err)
 	}
-	defer subA.Close(context.Background())
-
-	subB, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { c.Add(1); return nil })
+	// 同 topic 同 group（未显式指定 = default）共享流，只建 1 条 Consume
+	s2, err := eventbus.Subscribe(context.Background(), b, testTopic, h)
 	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
+		t.Fatal(err)
 	}
-	defer subB.Close(context.Background())
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{ID: "o-1"}); err != nil {
-		t.Fatalf("Publish() = %v", err)
+	// 显式不同 group → 独立流
+	s3, err := eventbus.Subscribe(context.Background(), b, testTopic, h, eventbus.WithGroup("billing"), eventbus.WithMembers(4))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer func() {
+		_ = s1.Close(context.Background())
+		_ = s2.Close(context.Background())
+		_ = s3.Close(context.Background())
+	}()
 
-	waitFor(t, 2*time.Second, func() bool { return a.Load() == 1 && c.Load() == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("Consume 调用次数 = %d, want 2（default 组共享 1 条 + billing 组 1 条）", len(reqs))
+	}
+	var defaultReq, billingReq *eventbus.ConsumeRequest
+	for i := range reqs {
+		switch reqs[i].Group {
+		case "default":
+			defaultReq = &reqs[i]
+		case "billing":
+			billingReq = &reqs[i]
+		}
+	}
+	if defaultReq == nil || defaultReq.Group != "default" {
+		t.Fatalf("默认消费组应为固定 default，实际 %+v", reqs)
+	}
+	if billingReq == nil || billingReq.Members != 4 {
+		t.Fatalf("billing 组参数错误: %+v", reqs)
+	}
 }
 
-func TestRetry_ThenSuccess(t *testing.T) {
-	b := eventbus.NewMemoryBus()
+func TestStreamConfigConflict_ReturnsErrorAndHandlerOptsDoNot(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+	h := func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil }
+
+	_, err := eventbus.Subscribe(context.Background(), b, testTopic, h, eventbus.WithMaxRedeliveries(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 流级参数不一致 → 报冲突
+	_, err = eventbus.Subscribe(context.Background(), b, testTopic, h, eventbus.WithMaxRedeliveries(10))
+	if !errors.Is(err, eventbus.ErrStreamConfigConflict) {
+		t.Fatalf("期望 ErrStreamConfigConflict，实际 %v", err)
+	}
+	// handler 级参数不同（超时不同）→ 允许共享流，不冲突
+	_, err = eventbus.Subscribe(context.Background(), b, testTopic, h, eventbus.WithMaxRedeliveries(3), eventbus.WithHandlerTimeout(time.Second))
+	if err != nil {
+		t.Fatalf("handler 级超时不同不应触发流配置冲突: %v", err)
+	}
+	// 不同 group 配置不同 → 独立流，允许
+	_, err = eventbus.Subscribe(context.Background(), b, testTopic, h, eventbus.WithGroup("other"), eventbus.WithMaxRedeliveries(99))
+	if err != nil {
+		t.Fatalf("不同 group 允许独立参数: %v", err)
+	}
+}
+
+func TestFanOut_RedeliveryOnlyRerunsFailedHandlers(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
 	defer b.Close(context.Background())
 
-	var attempts atomic.Int32
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error {
-			if attempts.Add(1) < 3 {
-				return errors.New("transient")
+	var okCalls atomic.Int32
+	var flakyCalls atomic.Int32
+	doneC := make(chan struct{}, 1)
+
+	_, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		okCalls.Add(1)
+		return nil
+	}, eventbus.WithMaxRedeliveries(5), eventbus.WithRedeliveryBackoff(time.Millisecond, 5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		n := flakyCalls.Add(1)
+		if n < 3 {
+			return errors.New("temporary downstream failure")
+		}
+		select {
+		case doneC <- struct{}{}:
+		default:
+		}
+		return nil
+	}, eventbus.WithMaxRedeliveries(5), eventbus.WithRedeliveryBackoff(time.Millisecond, 5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"id": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-doneC:
+	case <-time.After(2 * time.Second):
+		t.Fatal("flaky handler 未完成")
+	}
+	// 再发第二条确认消费位点正常推进
+	_, err = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"id": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, time.Second, "第二条消息被两个 handler 处理", func() bool {
+		return okCalls.Load() >= 2
+	})
+	// 核心断言：ok handler 只处理 2 条消息各一次（绝不因隔壁 flaky handler 重投而连坐重跑）
+	if got := okCalls.Load(); got != 2 {
+		t.Fatalf("成功 handler 被调用了 %d 次，期望恰好 2 次（发生连坐重跑）", got)
+	}
+	if got := flakyCalls.Load(); got != 4 { // 第一条 3 次 + 第二条 1 次
+		t.Fatalf("flaky handler 调用次数 = %d，期望 4", got)
+	}
+}
+
+func TestDifferentGroups_EachReceivesFullCopy(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	var g1, g2 atomic.Int32
+	for _, g := range []string{"g1", "g2"} {
+		g := g
+		_, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+			if g == "g1" {
+				g1.Add(1)
+			} else {
+				g2.Add(1)
 			}
 			return nil
-		},
-		eventbus.WithRetry(eventbus.Retry{MaxRetries: 3, Backoff: time.Millisecond}),
-	)
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-	defer sub.Close(context.Background())
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{}); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-
-	waitFor(t, 2*time.Second, func() bool { return attempts.Load() == 3 })
-}
-
-func TestPanic_IsTerminal(t *testing.T) {
-	tr := &capturingTransport{Transport: eventbus.NewMemoryTransport()}
-	b := eventbus.NewBus(tr)
-	defer b.Close(context.Background())
-
-	var attempts atomic.Int32
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error {
-			attempts.Add(1)
-			panic("kaboom")
-		},
-		eventbus.WithRetry(eventbus.Retry{MaxRetries: 3, Backoff: time.Millisecond}),
-	)
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-	defer sub.Close(context.Background())
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{}); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-
-	waitFor(t, 2*time.Second, func() bool { _, n := tr.snapshot(); return n > 0 })
-	if got := attempts.Load(); got != 1 {
-		t.Errorf("panic 应是终态不重试，实际调用 %d 次", got)
-	}
-	last, _ := tr.snapshot()
-	if last == nil || !strings.Contains(last.Error(), "panicked") {
-		t.Errorf("dispatch 错误 = %v, want 含 panicked", last)
-	}
-}
-
-func TestAutoAck_SwallowsHandlerError(t *testing.T) {
-	tr := &capturingTransport{Transport: eventbus.NewMemoryTransport()}
-	b := eventbus.NewBus(tr)
-	defer b.Close(context.Background())
-
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return errors.New("nope") },
-		eventbus.WithAutoAck(),
-	)
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-	defer sub.Close(context.Background())
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{}); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-
-	waitFor(t, 2*time.Second, func() bool { _, n := tr.snapshot(); return n > 0 })
-	if last, _ := tr.snapshot(); last != nil {
-		t.Errorf("AutoAck 下 dispatch 应返回 nil，实际 %v", last)
-	}
-}
-
-func TestWithoutAutoAck_DispatchReturnsError(t *testing.T) {
-	tr := &capturingTransport{Transport: eventbus.NewMemoryTransport()}
-	b := eventbus.NewBus(tr)
-	defer b.Close(context.Background())
-
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return errors.New("nope") },
-	)
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-	defer sub.Close(context.Background())
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{}); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-
-	waitFor(t, 2*time.Second, func() bool { _, n := tr.snapshot(); return n > 0 })
-	if last, _ := tr.snapshot(); last == nil {
-		t.Error("默认应把 handler 失败当作未确认")
-	}
-}
-
-func TestSubscriptionClose_StopsDelivery(t *testing.T) {
-	b := eventbus.NewMemoryBus()
-	defer b.Close(context.Background())
-
-	var got atomic.Int32
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { got.Add(1); return nil })
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-
-	if err := sub.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-	if err := sub.Close(context.Background()); err != nil {
-		t.Errorf("重复 Close() = %v, want nil（幂等）", err)
-	}
-
-	if _, err := eventbus.Publish(context.Background(), b, OrderCreated, order{}); err != nil {
-		t.Fatalf("Publish() = %v", err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if got.Load() != 0 {
-		t.Errorf("关闭后不应再投递，实际收到 %d 条", got.Load())
-	}
-}
-
-func TestSubscriptionUnit(t *testing.T) {
-	b := eventbus.NewMemoryBus()
-	defer b.Close(context.Background())
-
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return nil })
-	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
-	}
-	unit := eventbus.SubscriptionUnit(sub)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- unit.Run(ctx) }()
-
-	cancel()
-	select {
-	case err := <-done:
+		}, eventbus.WithGroup(g))
 		if err != nil {
-			t.Fatalf("Run() = %v, want nil", err)
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := eventbus.Publish(context.Background(), b, testTopic, map[string]int{"i": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitUntil(t, 2*time.Second, "两个不同消费组各收到 10 条", func() bool { return g1.Load() == 10 && g2.Load() == 10 })
+}
+
+func TestPoisonMessage_SkippedAfterMaxRedeliveriesAndDoesNotBlockQueue(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	var poisonCalls, goodCalls atomic.Int32
+	sub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		if e.Payload["poison"] == 1 {
+			poisonCalls.Add(1)
+			return errors.New("permanent poison error")
+		}
+		goodCalls.Add(1)
+		return nil
+	}, eventbus.WithMaxRedeliveries(3), eventbus.WithRedeliveryBackoff(time.Millisecond, 3*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close(context.Background())
+
+	_, _ = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"poison": 1})
+	_, _ = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"poison": 0})
+
+	// Members 默认 1 串行：毒消息必须在止损后放行后面的好消息
+	waitUntil(t, 2*time.Second, "毒消息止损后后续好消息正常处理", func() bool { return goodCalls.Load() == 1 })
+	// 原始 1 次 + 重投 3 次 = 4 次尝试
+	if got := poisonCalls.Load(); got != 4 {
+		t.Fatalf("毒消息调用次数 = %d，期望 4（1 次原始 + 3 次重投）", got)
+	}
+}
+
+func TestPanicGoesThroughUnifiedRedeliveryAndDLQ(t *testing.T) {
+	dlqC := make(chan *eventbus.RawEvent, 2)
+	causeC := make(chan error, 1)
+	// 死信钩子：收集死信事件（实际应用中也可闭包捕获 bus 后 b.Publish 发到指定死信 topic）
+	bDlq := eventbus.NewMemory(discardOptions(eventbus.WithDLQ(func(ctx context.Context, msg *eventbus.RawEvent, cause error) error {
+		dlqC <- msg
+		causeC <- cause
+		return nil
+	}))...)
+	defer bDlq.Close(context.Background())
+
+	var panics atomic.Int32
+	_, err := eventbus.Subscribe(context.Background(), bDlq, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		panics.Add(1)
+		panic("boom in handler")
+	}, eventbus.WithMaxRedeliveries(2), eventbus.WithRedeliveryBackoff(time.Millisecond, 2*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = eventbus.Publish(context.Background(), bDlq, testTopic, map[string]int{"a": 1}, eventbus.WithKey("k-panic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-dlqC:
+		if msg.Key != "k-panic" {
+			t.Fatalf("DLQ 收到消息 Key = %q，期望 k-panic", msg.Key)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("ctx 取消后 Run 未返回")
+		t.Fatal("超时未收到 DLQ 死信")
 	}
-
-	if err := unit.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown() = %v", err)
+	select {
+	case cause := <-causeC:
+		if cause == nil {
+			t.Fatal("DLQ cause 不应为 nil")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("未收到 DLQ cause")
+	}
+	if got := panics.Load(); got != 3 { // 原始 1 + 重投 2
+		t.Fatalf("panic 重投次数不符合预期: %d（期望 3）", got)
 	}
 }
 
-func TestBusClose(t *testing.T) {
-	b := eventbus.NewMemoryBus()
+func TestDLQFailure_LeavesOriginalMessageUnacknowledged(t *testing.T) {
+	d := &blockingDriver{deliverC: make(chan deliverCall, 4)}
+	b := eventbus.New(d, discardOptions(eventbus.WithDLQ(func(ctx context.Context, msg *eventbus.RawEvent, cause error) error {
+		return errors.New("dlq broker unreachable")
+	}))...)
+	defer b.Close(context.Background())
 
-	sub, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return nil })
+	sub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		return errors.New("always fail")
+	}, eventbus.WithMaxRedeliveries(0), eventbus.WithRedeliveryBackoff(time.Millisecond, time.Millisecond))
 	if err != nil {
-		t.Fatalf("Subscribe() = %v", err)
+		t.Fatal(err)
+	}
+	defer sub.Close(context.Background())
+
+	resC := make(chan bool, 1)
+	d.deliverC <- deliverCall{ev: eventbus.RawEvent{ID: "m1", Payload: []byte(`{}`)}, resC: resC}
+	select {
+	case ack := <-resC:
+		if ack {
+			t.Fatal("死信发送失败时绝不能确认原消息（ack 应为 false）")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 deliver 结果超时")
+	}
+}
+
+func TestHandlerTimeout_TriggersRedelivery(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	var calls atomic.Int32
+	_, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		n := calls.Add(1)
+		if n == 1 {
+			<-ctx.Done() // 第一次故意等到超时被取消 ctx
+			return ctx.Err()
+		}
+		return nil
+	}, eventbus.WithHandlerTimeout(30*time.Millisecond), eventbus.WithMaxRedeliveries(3), eventbus.WithRedeliveryBackoff(time.Millisecond, 5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"x": 1})
+	waitUntil(t, 2*time.Second, "超时后重投成功", func() bool { return calls.Load() == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != 2 {
+		t.Fatalf("不应继续多调 handler: %d", calls.Load())
+	}
+}
+
+func TestSubscriptionClose_WaitsInFlightAndDoesNotAffectPeers(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var slowCalls, peerCalls atomic.Int32
+
+	slowSub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		if slowCalls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		peerCalls.Add(1)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"n": 1})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("slow handler 未开始")
+	}
+
+	closeReturned := make(chan error, 1)
+	go func() { closeReturned <- slowSub.Close(context.Background()) }()
+	// 给一点调度时间确认 Close 正在等待在途
+	select {
+	case <-closeReturned:
+		t.Fatal("在途 handler 未完成时 Close 不应提前返回")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// 在 slow 在途期间关闭后，peer 仍应能处理后续消息
+	// 先发 peer 验证消息（注意 Members=1 单 worker 串行，本条正在 slow 里阻塞，peer 消息排在队列里，等 release 后执行）
+	close(release)
+	if err := <-closeReturned; err != nil {
+		t.Fatalf("Close 返回错误: %v", err)
+	}
+	select {
+	case <-slowSub.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Close 完成后 Done 未关闭")
+	}
+	if slowSub.Err() != nil {
+		t.Fatalf("正常 Close 后 Err 应为 nil，实际 %v", slowSub.Err())
+	}
+
+	_, _ = eventbus.Publish(context.Background(), b, testTopic, map[string]int{"n": 2})
+	waitUntil(t, time.Second, "peer handler 继续收到第二条消息", func() bool { return peerCalls.Load() >= 1 })
+	time.Sleep(30 * time.Millisecond)
+	if slowCalls.Load() != 1 {
+		t.Fatalf("Close 后 slow handler 不应再被调用，实际调用 %d 次", slowCalls.Load())
+	}
+}
+
+func TestParentContextCancel_AutoClosesSubscription(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sub, err := eventbus.Subscribe(ctx, b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-sub.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("父 ctx 取消后订阅未自动关闭")
+	}
+}
+
+func TestUnderlyingStreamFailure_PropagatesToSubscriptionAndUnit(t *testing.T) {
+	sentinel := errors.New("broker fatal error")
+	d := &blockingDriver{}
+	d.consumeF = func(ctx context.Context, req eventbus.ConsumeRequest, deliver eventbus.DeliverFunc) error {
+		if req.Ready != nil {
+			select {
+			case req.Ready <- struct{}{}:
+			default:
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		return sentinel
+	}
+	b := eventbus.New(d, discardOptions()...)
+	defer b.Close(context.Background())
+
+	sub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil })
+	if err != nil {
+		t.Fatalf("Subscribe 应已同步建立（ready 已发）: %v", err)
+	}
+	unit := eventbus.SubscriptionUnit(sub)
+	errCh := make(chan error, 1)
+	go func() { errCh <- unit.Run(context.Background()) }()
+	select {
+	case got := <-errCh:
+		if !errors.Is(got, sentinel) {
+			t.Fatalf("SubUnit.Run 应返回底层致命错误 %v，实际 %v", sentinel, got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("底层流退出未传播给 SubUnit.Run")
+	}
+	if !errors.Is(sub.Err(), sentinel) {
+		t.Fatalf("Subscription.Err() = %v, want %v", sub.Err(), sentinel)
+	}
+}
+
+func TestBusClose_ClosesDriverOnceAndRejectsFurtherOps(t *testing.T) {
+	d := &blockingDriver{deliverC: make(chan deliverCall, 1)}
+	b := eventbus.New(d, discardOptions()...)
+	sub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil })
+	if err != nil {
+		t.Fatal(err)
 	}
 	_ = sub
 
-	if err := b.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := b.Close(ctx); err != nil {
+		t.Fatalf("Bus.Close: %v", err)
 	}
-	if _, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return nil }); err == nil {
-		t.Error("Bus 关闭后 Subscribe 应报错")
+	if err := b.Close(ctx); err != nil {
+		t.Fatalf("第二次 Bus.Close: %v", err)
+	}
+	if d.closed.Load() != 1 {
+		t.Fatalf("Driver.Close 调用次数 = %d，期望 1", d.closed.Load())
+	}
+	if _, err := eventbus.Publish(context.Background(), b, testTopic, map[string]int{}); !errors.Is(err, eventbus.ErrClosed) {
+		t.Fatalf("关闭后 Publish 应返回 ErrClosed，实际 %v", err)
+	}
+	if _, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error { return nil }); !errors.Is(err, eventbus.ErrClosed) {
+		t.Fatalf("关闭后 Subscribe 应返回 ErrClosed，实际 %v", err)
 	}
 }
 
-func TestSubscribe_FailsSynchronouslyOnClosedBus(t *testing.T) {
-	b := eventbus.NewBus(eventbus.NewMemoryTransport())
-	if err := b.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
+func TestPublisherInjectionAndBytesMarshaler(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions(eventbus.WithMarshaler(eventbus.BytesMarshaler{}))...)
+	defer b.Close(context.Background())
+
+	bt := eventbus.NewTopic[string]("raw.bytes")
+	pub := eventbus.NewPublisher(b, bt)
+	gotC := make(chan string, 2)
+	sub, err := eventbus.Subscribe(context.Background(), b, bt, func(ctx context.Context, e *eventbus.Event[string]) error {
+		gotC <- e.Payload
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := eventbus.Subscribe(context.Background(), b, OrderCreated,
-		func(ctx context.Context, e *eventbus.Event[order]) error { return nil }); err == nil {
-		t.Fatal("Subscribe() = nil, want error（失败应当场同步返回）")
+	defer sub.Close(context.Background())
+
+	if _, err := pub.Publish(context.Background(), "hello-bytes"); err != nil {
+		t.Fatal(err)
 	}
+	select {
+	case s := <-gotC:
+		if s != "hello-bytes" {
+			t.Fatalf("收到 = %q", s)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("BytesMarshaler 消息未收到")
+	}
+}
+
+func TestConcurrentPublishAndDynamicSubscribeClose_RaceClean(t *testing.T) {
+	b := eventbus.NewMemory(discardOptions()...)
+	defer b.Close(context.Background())
+
+	var total atomic.Int32
+	baseSub, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+		total.Add(1)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseSub.Close(context.Background())
+
+	var wg sync.WaitGroup
+	// 并发动态订阅与关闭（同 group 共享流）
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 15; j++ {
+				s, err := eventbus.Subscribe(context.Background(), b, testTopic, func(ctx context.Context, e *eventbus.Event[map[string]int]) error {
+					return nil
+				})
+				if err == nil {
+					cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					_ = s.Close(cctx)
+					cancel()
+				}
+			}
+		}()
+	}
+	// 并发发布
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				if _, err := eventbus.Publish(context.Background(), b, testTopic, map[string]int{"j": j}); err != nil {
+					t.Errorf("并发 Publish 失败: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	waitUntil(t, 5*time.Second, "基础订阅收到全部 240 条消息", func() bool { return total.Load() == 240 })
 }

@@ -9,15 +9,17 @@ use (
 	.
 	./contrib
 	./contrib/clock
+	./contrib/cluster
 	./contrib/config
 	./contrib/eventbus
 	./contrib/grpc
-	./contrib/schedule
+	./contrib/kafka
 	./contrib/registry
-	./contrib/cluster
+	./contrib/schedule
 )
 
 replace (
 	github.com/deeplooplabs/ignite v0.1.0 => .
 	github.com/deeplooplabs/ignite/contrib/clock v0.1.0 => ./contrib/clock
+	github.com/deeplooplabs/ignite/contrib/eventbus v0.1.0 => ./contrib/eventbus
 )

@@ -100,7 +100,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	bus := eventbus.NewMemoryBus()
+	// 生产环境换成 Kafka：kd, err := kafka.New(kafka.Config{Brokers: cfg.Brokers}) → bus := eventbus.New(kd)
+	bus := eventbus.NewMemory()
 	defer bus.Close(context.WithoutCancel(ctx))
 
 	// 3) 先接线：端口冲突当场同步报错，ln.Addr() 立即可知
@@ -115,16 +116,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	backend, err := registry.NewBackend(ctx, cfg.Registry)
-	if err != nil {
-		return err
-	}
-	reg := registry.NewRegistrar(backend, registry.WithEndpoint(ln.Addr().String())) // 提前 Listen → 不需要 50ms 轮询
+	regBackend := registry.NewMemory() // 示例用内存后端；生产替换为实现了 registry.Backend 的外部后端
+	reg := registry.NewRegistrar(regBackend, registry.Instance{ID: "svc-1", Name: "order-svc", Addr: ln.Addr().String()}) // 提前 Listen → 不需要 50ms 轮询
 
 	// 5) 跨切面的东西集中在装配点：探针、路由、运行单元
 	h := ignite.NewHealth()
-	h.Add("postgres", db.PingContext)
-	h.Add("registry", backend.Ping)
+	_ = h.Add("postgres", db.PingContext)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", handleIndex(cfg))
@@ -148,13 +145,15 @@ func run(ctx context.Context) error {
 	)
 }
 
-// 消息消费者：订阅在装配期同步建立（连不上 broker 当场报错），生命周期交给 SubscriptionUnit
-func orderModule(ctx context.Context, db *sql.DB, bus eventbus.Bus, logger *slog.Logger) ([]ignite.Unit, error) {
+// 消息消费者：订阅在装配期同步建立，生命周期交给 SubscriptionUnit
+func orderModule(ctx context.Context, db *sql.DB, bus *eventbus.Bus, logger *slog.Logger) ([]ignite.Unit, error) {
 	sub, err := eventbus.Subscribe(ctx, bus, OrderCreated,
 		func(ctx context.Context, e *eventbus.Event[Order]) error {
 			return saveOrder(ctx, db, e.Payload)
 		},
-		eventbus.WithRetry(eventbus.Retry{MaxRetries: 3, Backoff: 100 * time.Millisecond}),
+		eventbus.WithGroup("order-service"),                          // 显式消费组（默认 "default"）
+		eventbus.WithMaxRedeliveries(5),                              // 最大重投轮数（失败只重跑未成功 handler）
+		eventbus.WithRedeliveryBackoff(100*time.Millisecond, 5*time.Second), // 重投退避
 	)
 	if err != nil {
 		return nil, fmt.Errorf("subscribe order.created: %w", err)
@@ -215,7 +214,7 @@ func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), erro
 // providers.go —— newUnits 就是普通函数，没有任何 Wire 魔法
 func newUnits(
 	ln net.Listener, srv *http.Server,
-	reg *registry.Registrar, sub *eventbus.Subscription,
+	reg *registry.Registrar, sub eventbus.Subscription,
 ) []ignite.Unit {
 	return []ignite.Unit{
 		ignite.Named("http", ignitehttp.New(srv, ln)),

@@ -2,173 +2,208 @@ package eventbus
 
 import (
 	"context"
-	"errors"
 	"sync"
-	"sync/atomic"
 )
 
-// defaultQueueSize 是每个内存订阅的缓冲队列长度。
-const defaultQueueSize = 64
+// DefaultMemoryCapacity 是内存驱动每个消费组队列的默认缓冲容量。
+const DefaultMemoryCapacity = 1024
 
-// NewMemoryTransport 返回一个进程内 transport。
+// MemoryOption 配置内置内存驱动。
+type MemoryOption func(*MemoryDriver)
+
+// WithMemoryBuffer 设置每个 (topic, group) 队列的缓冲容量（默认 1024）。
+// 队列满时 Publish 阻塞直到有消费者腾出空间或 ctx 取消（天然背压，绝不静默丢弃）。
+func WithMemoryBuffer(n int) MemoryOption {
+	return func(d *MemoryDriver) {
+		if n > 0 {
+			d.capacity = n
+		}
+	}
+}
+
+// MemoryDriver 是内置的进程内驱动，实现 Driver 接口。
 //
-// 内存 transport 没有 ack 语义：handler 错误不会重投（重试已经在 Invoke 里做过）。
-// 需要"失败重投"请用真实 broker 的 transport。
-func NewMemoryTransport() Transport { return newMemoryTransport() }
+// 队列语义与 Kafka 消费组模型完全同构：
+//   - 每个 (topic, group) 对应一条有界队列：不同 group 各自收到全部消息（消费组间广播）；
+//   - 同一 group 内多个成员/Consume 从同一队列取消息（竞争消费，一条消息只被一个成员拿到）；
+//   - 只为已建立消费组的 topic 投递消息（未订阅的 topic 不积压历史消息，对应 Kafka newest 默认）。
+//
+// 安全性：内部队列 channel 从不 close，避免并发 Publish 触发 send-on-closed panic；
+// 退出统一通过 closeCh 广播信号与各 worker 的 ctx 控制。
+type MemoryDriver struct {
+	capacity int
 
-type memoryTransport struct {
 	mu     sync.Mutex
-	subs   map[string][]*memSub
+	queues map[string]map[string]chan RawEvent
 	closed bool
+	close  chan struct{}
+
+	closeOnce sync.Once
+	wg        sync.WaitGroup // 跟踪所有活动的 Consume 调用
 }
 
-func newMemoryTransport() *memoryTransport {
-	return &memoryTransport{subs: make(map[string][]*memSub)}
+// NewMemoryDriver 创建内置内存驱动。
+func NewMemoryDriver(opts ...MemoryOption) *MemoryDriver {
+	d := &MemoryDriver{
+		capacity: DefaultMemoryCapacity,
+		queues:   make(map[string]map[string]chan RawEvent),
+		close:    make(chan struct{}),
+	}
+	for _, fn := range opts {
+		if fn != nil {
+			fn(d)
+		}
+	}
+	return d
 }
 
-func (t *memoryTransport) Publish(ctx context.Context, raw *RawEvent) error {
-	if raw == nil {
-		return errors.New("eventbus: nil event")
+func (d *MemoryDriver) groupQueue(topic, group string) chan RawEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	byGroup, ok := d.queues[topic]
+	if !ok {
+		byGroup = make(map[string]chan RawEvent)
+		d.queues[topic] = byGroup
+	}
+	q, ok := byGroup[group]
+	if !ok {
+		q = make(chan RawEvent, d.capacity)
+		byGroup[group] = q
+	}
+	return q
+}
+
+func (d *MemoryDriver) Publish(ctx context.Context, topic string, events ...RawEvent) error {
+	if topic == "" {
+		return ErrInvalidTopic
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return errors.New("eventbus: transport closed")
+	// 锁内取快照，锁外阻塞发送，避免慢消费者卡住其他新订阅的注册
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrClosed
 	}
-	subs := append([]*memSub(nil), t.subs[raw.Topic]...)
-	t.mu.Unlock()
+	byGroup := d.queues[topic]
+	queues := make([]chan RawEvent, 0, len(byGroup))
+	for _, q := range byGroup {
+		queues = append(queues, q)
+	}
+	d.mu.Unlock()
 
-	for _, s := range subs {
-		select {
-		case s.queue <- raw:
-		case <-s.done:
-			// 订阅已关闭，跳过
-		case <-ctx.Done():
-			return ctx.Err()
+	for _, ev := range events {
+		for _, q := range queues {
+			evCopy := *ev.Clone()
+			select {
+			case q <- evCopy:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-d.close:
+				return ErrClosed
+			}
 		}
 	}
 	return nil
 }
 
-func (t *memoryTransport) Subscribe(ctx context.Context, topic string, h HandlerFunc) (Subscription, error) {
-	if h == nil {
-		return nil, errors.New("eventbus: nil handler")
+func (d *MemoryDriver) Consume(ctx context.Context, req ConsumeRequest, deliver DeliverFunc) error {
+	if req.Topic == "" {
+		signalReady(req.Ready)
+		return ErrInvalidTopic
+	}
+	if deliver == nil {
+		signalReady(req.Ready)
+		return ErrNilHandler
+	}
+	group := req.Group
+	if group == "" {
+		group = DefaultGroup
+	}
+	members := req.Members
+	if members < 1 {
+		members = 1
 	}
 
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return nil, errors.New("eventbus: transport closed")
-	}
-	s := &memSub{
-		topic: topic,
-		h:     h,
-		tr:    t,
-		queue: make(chan *RawEvent, defaultQueueSize),
-		done:  make(chan struct{}),
-	}
-	t.subs[topic] = append(t.subs[topic], s)
-	t.mu.Unlock()
+	// 同步注册 group 队列后再发出 ready，保证 Subscribe 返回后 Publish 的消息立即可被消费
+	q := d.groupQueue(req.Topic, group)
 
-	s.wg.Add(1)
-	go s.loop()
-	return s, nil
-}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		signalReady(req.Ready)
+		return ErrClosed
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
 
-func (t *memoryTransport) Close(ctx context.Context) error {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
+	signalReady(req.Ready)
+
+	defer d.wg.Done()
+	var workers sync.WaitGroup
+	for i := 0; i < members; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				var ev RawEvent
+				select {
+				case ev = <-q:
+				case <-ctx.Done():
+					return
+				case <-d.close:
+					return
+				}
+				// 取出后若已处于关停状态，不再投递新消息
+				if ctx.Err() != nil {
+					return
+				}
+				select {
+				case <-d.close:
+					return
+				default:
+				}
+				deliver(ctx, ev)
+			}
+		}()
+	}
+	workers.Wait()
+
+	if ctx.Err() != nil {
 		return nil
 	}
-	t.closed = true
-	var subs []*memSub
-	for _, list := range t.subs {
-		subs = append(subs, list...)
+	select {
+	case <-d.close:
+		return ErrClosed
+	default:
+		return nil
 	}
-	t.subs = make(map[string][]*memSub)
-	t.mu.Unlock()
+}
 
-	for _, s := range subs {
-		s.stop()
-	}
-
+func (d *MemoryDriver) Close(ctx context.Context) error {
+	d.closeOnce.Do(func() {
+		d.mu.Lock()
+		d.closed = true
+		d.mu.Unlock()
+		close(d.close)
+	})
 	done := make(chan struct{})
 	go func() {
-		for _, s := range subs {
-			s.wg.Wait()
-		}
+		d.wg.Wait()
 		close(done)
 	}()
-
 	select {
 	case <-done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-}
-
-func (t *memoryTransport) remove(target *memSub) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	list := t.subs[target.topic]
-	for i, s := range list {
-		if s == target {
-			t.subs[target.topic] = append(list[:i], list[i+1:]...)
-			break
-		}
-	}
-	if len(t.subs[target.topic]) == 0 {
-		delete(t.subs, target.topic)
-	}
-}
-
-type memSub struct {
-	topic  string
-	h      HandlerFunc
-	tr     *memoryTransport
-	queue  chan *RawEvent
-	done   chan struct{}
-	closed atomic.Bool
-	wg     sync.WaitGroup
-}
-
-func (s *memSub) loop() {
-	defer s.wg.Done()
-	for {
-		select {
-		case <-s.done:
-			return
-		case e := <-s.queue:
-			// 内存 transport 没有 ack：dispatch 的错误由 Bus 层的 Invoke 已经处理过。
-			_ = s.h(context.Background(), e)
-		}
-	}
-}
-
-func (s *memSub) Close(ctx context.Context) error {
-	s.stop()
-
-	done := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (s *memSub) stop() {
-	if s.closed.CompareAndSwap(false, true) {
-		close(s.done)
-		s.tr.remove(s)
 	}
 }
