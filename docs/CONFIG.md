@@ -1,0 +1,130 @@
+# ignite 配置契约（v0.1）
+
+> 结论先行：**动态配置不需要"框架广播事件"，需要的是"可原子替换的快照 + 显式订阅"。** 静态配置与动态配置在**构造函数签名**上就能区分，不靠 tag、不靠反射、不靠全局查找。
+
+## 1. 两条互不混淆的路径
+
+| | 静态配置 | 动态配置 |
+|---|---|---|
+| 类型 | `T`（普通 struct，不可变） | `*config.Store[T]` |
+| 语义 | 构造期依赖，变了要重建组件 | 运行期可调参数，变了立即生效 |
+| 变更方式 | 改代码 / 改环境变量 → **重启进程** | `Store` 原子替换快照 |
+| 例子 | 监听端口、DB DSN、broker 地址 | 日志级别、限流阈值、超时、特性开关、采样率 |
+
+**判断标准只有一条：这个值变了，需要重建组件吗？** 需要 → 静态；不需要 → 动态。
+
+lynx 把两者混在一套"全局 `app.Config()` 点分 key 动态查找"里，结果是：任何值都像是可热更新的，但没人说得清某个 key 变了到底哪些组件会生效。
+
+## 2. 静态加载（一次性、纯函数）
+
+```go
+type Config struct {
+	HTTPAddr string        `yaml:"http_addr" env:"APP_HTTP_ADDR"`
+	Timeout  time.Duration `yaml:"timeout"   env:"APP_TIMEOUT"`
+	Brokers  []string      `yaml:"brokers"   env:"APP_KAFKA_BROKERS"`
+}
+
+cfg, err := config.Load(Config{HTTPAddr: ":8080", Timeout: 5 * time.Second}, config.WithFile(path))
+```
+
+- 优先级只有一句：**代码字面量默认值 < YAML 文件 < 环境变量**；命令行参数由 `main` 解析后显式覆盖。
+- 未知配置文件键报错（`yaml.Decoder.KnownFields(true)`，原生能力，不需要 400 行反射 walker）；**未知环境变量不检查**（容器里有一堆系统变量，语义不同）。
+- 环境变量写完整名 `env:"APP_HTTP_ADDR"`，可直接全局搜索定位；没有 `SetEnvPrefix` + key replacer 拼双下划线的坑。
+- 加载是 `Run` 之前的纯函数；结果不可变，传给各构造函数。
+
+## 3. 动态配置：`Store[T]`
+
+```go
+package config
+
+// Store 持有一份不可变快照，可原子替换。
+type Store[T any] struct{ /* unexported */ }
+
+func NewStore[T any](initial T) *Store[T]
+func (s *Store[T]) Get() T                        // 原子读；返回不可变快照
+func (s *Store[T]) Set(next T)                    // 原子替换
+func (s *Store[T]) OnChange(fn func(old, new T)) func() // 显式订阅，返回取消函数
+func (s *Store[T]) Version() uint64               // 变更计数，便于日志与指标
+
+// Source 是配置来源抽象：阻塞监听，变更时把完整原文交给 apply。
+type Source interface {
+	Watch(ctx context.Context, apply func(raw []byte) error) error
+}
+
+func FileSource(path string, opts ...FileOption) Source // fsnotify 或 mtime 轮询
+// etcd / consul / k8s ConfigMap 各自实现 Source
+
+// WatchUnit 把"监听来源 + 解码 + 校验 + 替换"包成一个 ignite.Unit。
+func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) ignite.Unit
+```
+
+用法：
+
+```go
+store := config.NewStore(cfg) // 初始快照 = 静态加载结果
+units = append(units, config.WatchUnit(store, config.FileSource(path), decode, validate))
+
+limiter := NewLimiter(store) // 签名暴露"这个组件受动态配置影响"
+
+func (l *Limiter) Allow(ctx context.Context) bool {
+	c := l.store.Get() // 每次处理取一次快照，整个过程用同一份
+	return c.RateLimit > 0 && ...
+}
+```
+
+### 五条规则
+
+1. **签名可见**：静态传 `T`，动态传 `*Store[T]`。看一眼构造函数就知道组件是否受动态配置影响 —— 不看 tag、不看反射、不看文档。
+2. **快照一致**：`Get()` 返回不可变值；一次请求/任务只取一次。彻底消除 lynx 点分 key 查找的"新旧 key 混合态"。
+3. **pull 优先于 push**：`Get()` 永远最新。`OnChange` 只用于"必须立即反应"的场景（日志级别、限流阈值、特性开关），避免 lynx 那种"发了事件、谁监听谁生效"的隐式扇出。
+4. **校验在替换前**：新快照必须通过与启动时相同的 `validate`，否则拒绝替换并记录错误，**绝不半途生效**。
+5. **不可重建的依赖不支持热更新**：端口、DSN、broker 变了就是滚动重启。推荐模式是让应用自己优雅退出、交给编排器拉起新进程：
+
+```go
+store.OnChange(func(old, new Config) {
+	if new.HTTPAddr != old.HTTPAddr {
+		logger.Warn("listen addr changed, exiting for orchestrator restart")
+		cancel() // 走完整优雅关停，比框架偷偷重建组件安全得多
+	}
+})
+```
+
+`WatchUnit` 是普通 `Unit`：`Run` 阻塞监听、`Shutdown` 停止，由 `ignite.Run` 托管，随 `workCtx` 取消退出，不自带 goroutine 泄漏。
+
+## 4. `ConfigUpdatedEvent` 怎么办
+
+**不需要框架发。** 三个层次都是几行显式代码：
+
+```go
+// 观测 / 审计
+store.OnChange(func(old, new Config) { logger.Info("config changed", "version", store.Version()) })
+// 指标
+store.OnChange(func(old, new Config) { metrics.ConfigReloads.Inc() })
+// 业务联动（要发到自己的总线就自己发）
+store.OnChange(func(old, new Config) { _ = eventbus.Publish(ctx, bus, ConfigChanged, new) })
+```
+
+为什么不用 lynx 的 `lynx.config.updated` 内置 topic：
+
+1. 框架不该往业务总线灌事件（内核与消息底座解耦是硬规矩）。
+2. 事件内容（整份配置？差异？脱敏？）是业务决策，不该由框架定。
+3. 内置 topic 会让"谁在监听"变成不可推理的隐式扇出；而 `OnChange` 的监听者在代码里一目了然。
+4. lynx 的 `config.updated` 走总线还会踩"总线已停 → 事件必丢"的时序坑；`OnChange` 是同步调用，不存在丢失。
+
+## 5. 与 lynx 的对比
+
+| lynx | ignite |
+|---|---|
+| 全局 `app.Config()` 点分 key 动态查找 | 静态 `T` / 动态 `*Store[T]`，签名可见 |
+| viper `WatchConfig` + 键级覆盖 | `Source` 整份快照 + 校验后原子替换 |
+| 读混合态（新旧 key 混合） | 快照不可变，一次处理用同一份 |
+| `lynx.config.updated` 内置 topic | `Store.OnChange` 显式订阅，自己决定发不发总线 |
+| 组件随时伸手要配置 | 构造函数注入 |
+| 无法表达"这个变更需要重启" | 静态/动态在类型上区分；不可重建依赖用 `OnChange` 触发优雅退出 |
+
+## 6. Non-goals
+
+- **核心不感知配置**：`config` 在 `contrib/config`，内核 API 里没有任何配置概念。
+- 不做键级增量合并：整份快照替换（增量合并是"读混合态"的另一个来源）。
+- 不做"配置变更自动重建组件"：重建依赖树等于在进程内做滚动重启，风险远高于优雅退出 + 编排器重启。
+- 不读 `os.Args`、不搜当前目录配置文件。

@@ -1,0 +1,162 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Source 是配置来源抽象：阻塞监听，变更时把完整原文交给 apply。
+// etcd / consul / k8s ConfigMap 各自实现这个接口。
+type Source interface {
+	Watch(ctx context.Context, apply func(raw []byte) error) error
+}
+
+// FileOption 配置 FileSource。
+type FileOption func(*fileOptions)
+
+type fileOptions struct {
+	interval time.Duration
+	onError  func(error)
+}
+
+// WithPollInterval 覆盖 mtime 轮询间隔（默认 1s）。
+func WithPollInterval(d time.Duration) FileOption {
+	return func(o *fileOptions) {
+		if d > 0 {
+			o.interval = d
+		}
+	}
+}
+
+// WithOnError 设置错误回调：读取、解析或校验失败时调用，监听不会中断。
+func WithOnError(fn func(error)) FileOption {
+	return func(o *fileOptions) { o.onError = fn }
+}
+
+// FileSource 通过 mtime 轮询监听本地文件变化（不引入 fsnotify）。
+type FileSource struct {
+	path string
+	o    fileOptions
+}
+
+// NewFileSource 返回一个文件来源。
+func NewFileSource(path string, opts ...FileOption) *FileSource {
+	s := &FileSource{path: path}
+	s.o.interval = time.Second
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&s.o)
+		}
+	}
+	return s
+}
+
+// Watch 阻塞直到 ctx 取消。文件 mtime 变化时读取全文并交给 apply；
+// apply 返回错误只上报、不中断监听（配置写错不该让 watcher 死掉）。
+func (s *FileSource) Watch(ctx context.Context, apply func(raw []byte) error) error {
+	if s.path == "" {
+		return errors.New("config: empty file path")
+	}
+
+	var last time.Time
+	if st, err := os.Stat(s.path); err == nil {
+		last = st.ModTime()
+	}
+
+	ticker := time.NewTicker(s.o.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			st, err := os.Stat(s.path)
+			if err != nil {
+				s.report(err)
+				continue
+			}
+			if !st.ModTime().After(last) {
+				continue
+			}
+			last = st.ModTime()
+
+			raw, err := os.ReadFile(s.path)
+			if err != nil {
+				s.report(err)
+				continue
+			}
+			if err := apply(raw); err != nil {
+				s.report(err)
+				continue
+			}
+		}
+	}
+}
+
+func (s *FileSource) report(err error) {
+	if s.o.onError != nil {
+		s.o.onError(err)
+	}
+}
+
+// Watcher 把"监听来源 + 解码 + 校验 + 替换"包成一个 ignite.Unit。
+type Watcher[T any] struct {
+	store    *Store[T]
+	src      Source
+	decode   func([]byte) (T, error)
+	validate func(T) error
+}
+
+// WatchUnit 返回一个满足 ignite.Unit 的配置监听单元。
+//
+// Run 阻塞监听来源，Shutdown 是 no-op（监听随 Run 的 ctx 取消而退出）。
+// 校验失败时快照保持不变 —— 绝不半途生效。
+func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) *Watcher[T] {
+	return &Watcher[T]{store: s, src: src, decode: decode, validate: validate}
+}
+
+// Run 阻塞监听配置来源。
+func (w *Watcher[T]) Run(ctx context.Context) error {
+	if w.store == nil || w.src == nil || w.decode == nil {
+		return errors.New("config: store, source and decoder are required")
+	}
+	return w.src.Watch(ctx, w.apply)
+}
+
+// Shutdown 是 no-op：监听在 Run 的 ctx 取消时退出。
+func (w *Watcher[T]) Shutdown(ctx context.Context) error { return nil }
+
+func (w *Watcher[T]) apply(raw []byte) error {
+	next, err := w.decode(raw)
+	if err != nil {
+		return fmt.Errorf("config: decode: %w", err)
+	}
+	if w.validate != nil {
+		if err := w.validate(next); err != nil {
+			return fmt.Errorf("config: validate: %w", err)
+		}
+	}
+	w.store.Set(next)
+	return nil
+}
+
+// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错）。
+func YAMLDecoder[T any]() func([]byte) (T, error) {
+	return func(raw []byte) (T, error) {
+		var v T
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(&v); err != nil && !errors.Is(err, io.EOF) {
+			return v, fmt.Errorf("config: parse yaml: %w", err)
+		}
+		return v, nil
+	}
+}
