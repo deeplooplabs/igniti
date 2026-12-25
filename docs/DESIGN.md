@@ -396,7 +396,7 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 | — | `HTTP` 适配器 | 移出核心 → `contrib/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
 | — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
 | — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
-| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）合并进核心扩展 module `contrib`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
+| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）合并进核心扩展 module `contrib`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
@@ -449,6 +449,7 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
    ├─ web/             HTTP 日常件：中间件链 + JSON/Decode/Problem/Handle + NewServer + MountHealth（import 核心）
    ├─ ordered/         顺序启动组合子（不 import 核心）              │
    ├─ debug/           pprof + /loglevel（slog.LevelVar）+ /version   │
+   ├─ log/             slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心）
    ├─ wire/            Cleanup 幂等关闭适配器（不 import 核心）       ┘
    ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
@@ -466,7 +467,7 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 **module 切分规则（4 条硬规矩）**：
 
 1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
-   - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`wire`）→ 合并进 `contrib` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
+   - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）→ 合并进 `contrib` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
    - **被多个独立 module 共用的纯标准库基础件（如 `clock`）单独拆成零依赖 module**：否则 `schedule` / `cluster` 为了引一个 `Clock` 接口就得 `require` 整个扩展 module（连带核心版本），徒增耦合。
    - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
 2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/http` 属于 module `.../ignite/contrib`，import path 就是 `.../ignite/contrib/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
@@ -478,7 +479,7 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 
 - **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib` 扩展打 `contrib/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
 - **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
-- **`require` 是最低版本，不是锁定**：子模块 `require ignite v0.1.0` 不会阻止用户用 `ignite v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 ignite 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered` 的源码与测试都不 import 核心）。
+- **`require` 是最低版本，不是锁定**：子模块 `require ignite v0.1.0` 不会阻止用户用 `ignite v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 ignite 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
 
@@ -548,6 +549,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 | `contrib/registry`（独立 module） | `NewRegistrar(backend, inst, opts...)`（`Run`/`Shutdown` + `Deregister(ctx)`）、`Backend`/`Discovery`/`Watcher`、`NewMemory()` | Registrar 本身是 Unit；注销幂等且 `WithDrain(reg.Deregister)` 与 `Shutdown` 共享同一次执行，注销开始后立刻停发心跳；`inst.Addr` 装配时给定（提前 Listen，无轮询）；`Backend` 显式要求 Register/Deregister 幂等 |
 | `contrib/cluster`（独立 module） | `NewSingleton(name, elector, term TermFunc, opts...)`、`Elector`/`Lease` 接口、`NewMemoryElector(...)`（含 TTL 与 fencing） | Singleton 是 Unit。每次当选**全新调用** `term(termCtx)`（局部状态天然全新，杜绝跨任期 `doneOnce`/`taskCtx` 残留）；丢租约先取消 termCtx **并 join 任期退出**再竞选，结构上消除脑裂双跑；term 自然返回 nil → 释放租约并返回 nil；panic recover 成错误；Shutdown 有预算上界 |
 | `contrib/debug`（扩展 module 内） | `debug.New(opts...) http.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
+| `contrib/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`；`Closer{F}` 不 import 核心、结构化满足 `ignite.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitelog` |
 | `ignitetest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 `Event`（`Sink`/`All`/`Kinds`/`Wait`/`Reset`）供顺序断言；包内已含自测 |
 
 `ignitetest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
