@@ -1,3 +1,3 @@
-module github.com/deeplooplabs/ignite/contrib/clock
+module github.com/deeplooplabs/igniti/contrib/clock
 
 go 1.25

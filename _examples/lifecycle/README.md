@@ -1,6 +1,6 @@
 # lifecycle：自然完成、异常关停、停止原因与 LIFO 关闭
 
-用纯内核 API（不依赖任何 `contrib` 包）讲清 `ignite` 最重要的生命周期契约，每条都有对应的 `main_test.go` 断言。
+用纯内核 API（不依赖任何 `contrib` 包）讲清 `igniti` 最重要的生命周期契约，每条都有对应的 `main_test.go` 断言。
 
 ## 运行
 
@@ -25,8 +25,8 @@ go run . -fail
 
 ## 六条写法要点
 
-1. **返回 `nil` 是自由**：一次性任务（迁移、预热、导出）用 `ignite.UnitFunc` 写完返回 `nil` 即可，不会像 lynx 那样把整个应用停掉。
-2. **收尾只写一处**：双方法 `ignite.NewUnit(run, shutdown)` 的收尾放在 `Shutdown`；单函数 `ignite.UnitFunc` 没有 `Shutdown`，收尾写在 `Run` 的 `defer` 里。不要在两边同时关同一个资源。
+1. **返回 `nil` 是自由**：一次性任务（迁移、预热、导出）用 `igniti.UnitFunc` 写完返回 `nil` 即可，不会像 lynx 那样把整个应用停掉。
+2. **收尾只写一处**：双方法 `igniti.NewUnit(run, shutdown)` 的收尾放在 `Shutdown`；单函数 `igniti.UnitFunc` 没有 `Shutdown`，收尾写在 `Run` 的 `defer` 里。不要在两边同时关同一个资源。
 3. **`Shutdown` 的 ctx 永不取消、只有 deadline**：它是独立的预算 ctx（`ShutdownTimeout`，默认 10s），用来等在途收尾；超时必须如实返回 `sctx.Err()` 或做强制兜底，不能吞掉。
 4. **资源关闭用 `WithClosers`，顺序是 LIFO**：依赖别人后创建的资源后关闭。示例中先注册底层 `db`、后注册依赖 `db` 的 `cache`，关闭时自动先关 `cache` 再关 `db`（都在所有 Unit 停止之后）。
 5. **读停止原因用 `context.Cause(workCtx)`**：让 worker 能区分“正常维护停机”和“上游挂掉被动退出”，从而决定是否把未完成工作落盘。

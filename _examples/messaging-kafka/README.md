@@ -38,9 +38,9 @@ EX_GROUP=another-worker EX_DLQ_GROUP=another-dlq go run .
 
 | 对象 | 类型轨道 | 交给谁管 | 正确写法 |
 |---|---|---|---|
-| `*kafka.Broker`（共享 Transport/Dialer） | `Closer`（用户拥有） | 用户 | `ignite.WithClosers(broker, pubs)` 中写前面 |
-| `*messaging.Publishers`（接管 Sender） | `Closer` | 用户（`WithClosers`） | `ignite.WithClosers(broker, pubs)` 中写后面（LIFO 先关它） |
-| `*messaging.Subscriptions`（接管 Receiver） | `Unit` | 框架（`ignite.Run`） | 放进 `[]ignite.Unit{subs, ...}`，**不要**放 `WithClosers` |
+| `*kafka.Broker`（共享 Transport/Dialer） | `Closer`（用户拥有） | 用户 | `igniti.WithClosers(broker, pubs)` 中写前面 |
+| `*messaging.Publishers`（接管 Sender） | `Closer` | 用户（`WithClosers`） | `igniti.WithClosers(broker, pubs)` 中写后面（LIFO 先关它） |
+| `*messaging.Subscriptions`（接管 Receiver） | `Unit` | 框架（`igniti.Run`） | 放进 `[]igniti.Unit{subs, ...}`，**不要**放 `WithClosers` |
 | 各个 `Receiver` 句柄 | 驱动句柄 | **`Subscriptions` 独有** | **绝不**单独放进 `WithClosers`（否则破坏“先排空后 Flush 位点再关连接”的顺序） |
 
 ## 4. 为什么消费者与生产者都不主动建 topic
@@ -50,16 +50,16 @@ EX_GROUP=another-worker EX_DLQ_GROUP=another-dlq go run .
 
 ## 5. 运行真实 Kafka 集成测试
 
-测试文件 `integration_test.go` 在未设置 `IGNITE_KAFKA_BROKERS` 时自动跳过（所以日常 `scripts/test.sh` 不要求有 Kafka）。
+测试文件 `integration_test.go` 在未设置 `IGNITI_KAFKA_BROKERS` 时自动跳过（所以日常 `scripts/test.sh` 不要求有 Kafka）。
 
 设置环境变量后（compose 默认默认映射到 `19092`（可用环境变量 `KAFKA_PORT` 修改））：
 
 ```bash
 # Linux / macOS
-IGNITE_KAFKA_BROKERS=127.0.0.1:19092 go test -race -v -run TestKafka ./...
+IGNITI_KAFKA_BROKERS=127.0.0.1:19092 go test -race -v -run TestKafka ./...
 
 # Windows PowerShell
-$env:IGNITE_KAFKA_BROKERS="127.0.0.1:19092"; go test -race -v -run TestKafka ./...
+$env:IGNITI_KAFKA_BROKERS="127.0.0.1:19092"; go test -race -v -run TestKafka ./...
 ```
 
 测试使用独立的 topic 名与 Group（每次运行用时间戳后缀），断言：

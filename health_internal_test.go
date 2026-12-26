@@ -1,4 +1,4 @@
-package ignite
+package igniti
 
 import (
 	"sync"

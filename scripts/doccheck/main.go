@@ -1,6 +1,6 @@
 //go:build ignore
 
-// doccheck 核对文档里引用的 ignite 自有标识符在代码中确实存在：
+// doccheck 核对文档里引用的 igniti 自有标识符在代码中确实存在：
 //
 //   - 反引号里的 `pkg.Symbol`：pkg 是本仓库某个包名（或文档约定的 import 别名）时，
 //     Symbol 必须是该包的导出符号；写成 `pkg.Symbol(` 的必须是函数。
@@ -10,7 +10,7 @@
 //
 // 不扫描的对象：历史记录 MESSAGING-REDESIGN.md 与迁移对照 MIGRATION.md（有意引用旧名）。
 // 与标准库或官方库同名的三个自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
-// （ignitehttp / ignitegrpc / ignitelog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
+// （ignitihttp / ignitigrpc / ignitilog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
@@ -30,9 +30,9 @@ import (
 
 // alias → 自有包名：与标准库同名的包，文档统一用别名引用。
 var alias = map[string]string{
-	"ignitehttp": "http",
-	"ignitegrpc": "grpc",
-	"ignitelog":  "log",
+	"ignitihttp": "http",
+	"ignitigrpc": "grpc",
+	"ignitilog":  "log",
 }
 
 // 与标准库或官方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
@@ -53,7 +53,7 @@ var foreign = map[string]map[string]bool{
 }
 
 // 文档有意提到的、明确不做的 API。
-var intentional = map[string]bool{"ignite.Get": true, "ignite.Default": true}
+var intentional = map[string]bool{"igniti.Get": true, "igniti.Default": true}
 
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))

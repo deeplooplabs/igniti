@@ -1,4 +1,4 @@
-package ignite
+package igniti
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 //     必须能安全处理这种交错）。Shutdown 的 ctx 永不取消，只带 deadline。
 //
 // 注意：不要在 units 里重复传入同一个 unit 实例（否则它会被并发 Run 两次、Shutdown 两次）。
-// 任何类型只要有 Run/Shutdown 两个方法就能作为 Unit 交给 Run，不需要 import ignite。
+// 任何类型只要有 Run/Shutdown 两个方法就能作为 Unit 交给 Run，不需要 import igniti。
 type Unit interface {
 	Run(ctx context.Context) error
 	Shutdown(ctx context.Context) error
@@ -30,7 +30,7 @@ type funcUnit struct {
 
 func (u *funcUnit) Run(ctx context.Context) error {
 	if u.run == nil {
-		return errors.New("ignite: unit run func is nil")
+		return errors.New("igniti: unit run func is nil")
 	}
 	return u.run(ctx)
 }

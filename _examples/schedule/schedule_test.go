@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/contrib/schedule"
-	"github.com/deeplooplabs/ignite/ignitetest"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/schedule"
+	"github.com/deeplooplabs/igniti/ignititest"
 )
 
 // spyClock 包装公开的 clock.Fake，通过公开的 clock.Clock 接口感知“定时器已注册”事件。
@@ -37,7 +37,7 @@ func (c *spyClock) After(d time.Duration) <-chan time.Time {
 func TestEveryWithFakeClockNoSleep(t *testing.T) {
 	fake := clock.NewFake(time.Unix(1_700_000_000, 0))
 	clk := newSpyClock(fake)
-	sched, err := schedule.New(schedule.WithClock(clk), schedule.WithLogger(ignitetest.Logger(t)))
+	sched, err := schedule.New(schedule.WithClock(clk), schedule.WithLogger(ignititest.Logger(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestSharedLockPreventsOverlapAcrossSchedulers(t *testing.T) {
 	done := make(chan error, 1)
 	// 两个 Scheduler 同时运行模拟两个竞争同一锁的实例。
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{s1, s2}, ignite.WithSignals(), ignite.WithLogger(ignitetest.Logger(t)))
+		done <- igniti.Run(ctx, []igniti.Unit{s1, s2}, igniti.WithSignals(), igniti.WithLogger(ignititest.Logger(t)))
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -215,7 +215,7 @@ func TestSharedLockPreventsOverlapAcrossSchedulers(t *testing.T) {
 }
 
 func TestRunStopsGracefullyOnCancel(t *testing.T) {
-	rec := ignitetest.Events()
+	rec := ignititest.Events()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	cfg := defaultConfig()
@@ -224,7 +224,7 @@ func TestRunStopsGracefullyOnCancel(t *testing.T) {
 		done <- run(ctx, cfg, Deps{
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Locker: newMemLocker(),
-		}, ignite.WithSignals(), ignite.WithEvents(rec.Sink()))
+		}, igniti.WithSignals(), igniti.WithEvents(rec.Sink()))
 	}()
 
 	rec.Wait(t, 2*time.Second, 1) // 等 EventAppRunning，确保已过“启动前已取消快速返回”检查

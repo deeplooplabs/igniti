@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 	segkafka "github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl"
 )
@@ -19,7 +19,7 @@ import (
 //
 //   - 持有共享的 kafka.Transport 与 Dialer（配置相同的 Sender 由此共享底层连接，无包级全局池）；
 //   - 通过 NewSender / NewReceiver 创建绑定单个物理 topic 的句柄，供上层 Publishers / Subscriptions 组装接管；
-//   - Close(ctx) 关闭所有仍存活的派生句柄并释放 Transport 空闲连接，可注册到 ignite.WithClosers 或 defer。
+//   - Close(ctx) 关闭所有仍存活的派生句柄并释放 Transport 空闲连接，可注册到 igniti.WithClosers 或 defer。
 type Broker struct {
 	cfg       Config
 	tlsCfg    *tls.Config
@@ -70,7 +70,7 @@ func WithLogger(l *slog.Logger) Option {
 }
 
 // NewBroker 创建 Kafka Broker 并同步校验连接、认证与 TLS CA 参数，不立即连接 broker（惰性连接；
-// 需要启动即确认集群连通时显式调用 Ping(ctx) 或把 broker.Ping 注册进 ignite.Health）。
+// 需要启动即确认集群连通时显式调用 Ping(ctx) 或把 broker.Ping 注册进 igniti.Health）。
 func NewBroker(cfg Config, opts ...Option) (*Broker, error) {
 	nc, err := cfg.normalized()
 	if err != nil {

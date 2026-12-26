@@ -2,7 +2,7 @@ package messaging
 
 import "errors"
 
-// 公开哨兵错误：只保留调用方有真实 errors.Is 判断价值的少数运行期类别（与 ignite 根包风格一致）。
+// 公开哨兵错误：只保留调用方有真实 errors.Is 判断价值的少数运行期类别（与 igniti 根包风格一致）。
 // 参数非法、重复登记等装配期错误直接返回带具体上下文的 error，不导出成堆的哨兵。
 var (
 	// ErrClosed 表示 Publisher、Subscriptions 或底层 Sender/Receiver 已关闭。

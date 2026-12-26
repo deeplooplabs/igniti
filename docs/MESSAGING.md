@@ -1,8 +1,8 @@
-# ignite 消息模型（messaging v0.3 精简收敛版）
+# igniti 消息模型（messaging v0.3 精简收敛版）
 
 > 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory` 与 Kafka 驱动 `contrib/messaging-kafka` 的**唯一权威契约说明**。
-> 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 ignite 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录、§9 为 `contrib/messaging-kafka` 模块改名记录，与早期行冲突处以本文与 §7/§8/§9 为准）。
-> **ignite 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/ignite` 仓库内。
+> 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 igniti 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录、§9 为 `contrib/messaging-kafka` 模块改名记录，与早期行冲突处以本文与 §7/§8/§9 为准）。
+> **igniti 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/igniti` 仓库内。
 
 ---
 
@@ -10,14 +10,14 @@
 
 | 包 | Module | 依赖 | 角色 |
 |---|---|---|---|
-| `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
+| `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内驱动，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
-| `contrib/messaging-kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging-kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
+| `contrib/messaging-kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging-kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
 
-三者都**不 import 根包 `ignite`**，靠 Go 结构化类型直接对接框架：
+三者都**不 import 根包 `igniti`**，靠 Go 结构化类型直接对接框架：
 
-- `*messaging.Subscriptions` 有 `Run(ctx) error` / `Shutdown(ctx) error` → 直接放进 `[]ignite.Unit` 传给 `ignite.Run`。
-- `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `ignite.WithClosers(...)`（也可 `defer`）。
+- `*messaging.Subscriptions` 有 `Run(ctx) error` / `Shutdown(ctx) error` → 直接放进 `[]igniti.Unit` 传给 `igniti.Run`。
+- `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `igniti.WithClosers(...)`（也可 `defer`）。
 - `*kafka.Broker` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", broker.Ping)`（框架不做接口断言自动挂载，守 R1）。
 
 四层单向职责：
@@ -28,7 +28,7 @@
    ▼
 核心门面层   Publishers（按逻辑名持有 *Publisher 的不可变集合，Close 统一关 Sender）
             Publisher（单逻辑 topic 发送门面，无后台 goroutine）
-            Subscriptions（订阅注册表 + 核心 runner + Ack/ErrorHandler + 中间件；是 ignite.Unit）
+            Subscriptions（订阅注册表 + 核心 runner + Ack/ErrorHandler + 中间件；是 igniti.Unit）
    │        构造时注入 map[messaging.Topic]Sender / map[messaging.Topic]Receiver，接管句柄关闭
    ▼
 驱动 SPI     Sender（绑定 1 个物理 topic：Send + Close(ctx)）
@@ -114,7 +114,7 @@ err = p.Publish(ctx, messaging.NewMessage([]byte("raw")), messaging.NewMessage([
 
 ### 3.3 消息头与编码器策略：零自动注入（连开关都没有）
 
-- **框架从不自动写任何 header**：不写 UUID `id`、不写 `timestamp`、不写 `content-type`，也**不提供 `WithStandardHeaders` / `WithIDGenerator` 开关**。线上格式完全由调用方显式给的 `WithHeader` / `WithHeaders` 决定——这遵守 ignite「不偷偷改用户数据、不提供替用户自动做的暗管」原则。
+- **框架从不自动写任何 header**：不写 UUID `id`、不写 `timestamp`、不写 `content-type`，也**不提供 `WithStandardHeaders` / `WithIDGenerator` 开关**。线上格式完全由调用方显式给的 `WithHeader` / `WithHeaders` 决定——这遵守 igniti「不偷偷改用户数据、不提供替用户自动做的暗管」原则。
 - 编码器由 `Marshaler` 接口定义，**只有两个方法**：`Marshal(v any) ([]byte, error)` 与 `Unmarshal(data []byte, dst any) error`（**没有 `ContentType()`**，自定义编码器不必多实现一个无人调用的方法）。内置 `JSONMarshaler`（`Publishers` / `Subscriptions` 默认）与 `RawMarshaler`（`[]byte`/`string`）。需要写 `content-type` 时调用方显式传 `WithHeader("content-type", ...)` 即可。
 - 单 topic 换编码器：`WithTopicMarshaler("order.created", rawMarshaler)`。Topic 级配置（`WithTopicMarshaler` / `WithTopicPublishMiddleware`）引用未注册的逻辑 topic 时，`NewPublishers` 直接报包装 `ErrUnknownTopic` 的错误。
 
@@ -164,8 +164,8 @@ err = sm.Subscribe("order.created", myHandler,
 )
 if err != nil { return err }
 
-// 直接交给 ignite.Run：Run/Shutdown 结构化满足 Unit
-return ignite.Run(ctx, []ignite.Unit{sm}, ignite.WithClosers(broker, pm))
+// 直接交给 igniti.Run：Run/Shutdown 结构化满足 Unit
+return igniti.Run(ctx, []igniti.Unit{sm}, igniti.WithClosers(broker, pm))
 ```
 
 `Subscribe`（以及包级泛型 `SubscribeTyped`）**只返回 `error`**：它只做装配期静态登记（返回 `nil` 即成功），不返回订阅句柄——没有运行中退订、没有单订阅启停、没有 `Stats()` 句柄，生命周期 100% 归 `Subscriptions`。
@@ -211,7 +211,7 @@ return ignite.Run(ctx, []ignite.Unit{sm}, ignite.WithClosers(broker, pm))
 3. **无 Key 分区流量在 `OrderAuto` 下的并行度 ≤ 分区数**（有意取舍：要满 N 吞吐用 `OrderByKey`）。核心**不在派发热路径维护"空闲 worker"猜测采样或告警**，并行效率与分区配比请直接看驱动消费组 lag 监控。
 4. **UUID / 随机 Key 也是非空 Key**：会被 `OrderAuto` 当有效 Key 打散（满吞吐、无分区顺序）。需要分区顺序请显式 `OrderByPartition`（框架不做"长得像 UUID 就忽略"的启发式）。
 5. **零值陷阱防护**：分区号 `0` 是合法 Kafka 分区。核心只信任实现了 `PartitionedReceiver` 且 `Partitioned() == true` 的驱动给出的 `msg.Partition`；未声明该能力的 Receiver 消息一律按 `NoPartition` 处理。`OrderByPartition` 下若产出 `Partition < 0` 的消息，订阅立即失败返回分区错误。
-6. **为什么只有纯背压、没有 `OverflowDrop`（溢出丢弃确认）**：ignite 消息底座承诺**至少一次、不静默丢业务消息**。"缓冲满就丢弃新消息并 Ack"会让框架替业务静默丢数据，还得多维护一套丢弃回调、丢弃计数和"丢弃为何必须 Ack"的补丁逻辑。因此核心只有背压：核心在途容量上界为 `concurrency × (1 + buffer)` 的槽位空间加 dispatcher 手中正在移交的 1 条消息；装满后 dispatcher 阻塞在槽位写入上，无缓冲 `msgCh` 上的拉取随之停止，背压自然传回驱动。**没有任何配置能让核心丢弃并确认业务消息**；确有采样/丢弃诉求请在业务自己的中间件里显式编写。停机时已进入核心但尚未开始执行的消息一律不处理、不 Ack，留给后端重投。
+6. **为什么只有纯背压、没有 `OverflowDrop`（溢出丢弃确认）**：igniti 消息底座承诺**至少一次、不静默丢业务消息**。"缓冲满就丢弃新消息并 Ack"会让框架替业务静默丢数据，还得多维护一套丢弃回调、丢弃计数和"丢弃为何必须 Ack"的补丁逻辑。因此核心只有背压：核心在途容量上界为 `concurrency × (1 + buffer)` 的槽位空间加 dispatcher 手中正在移交的 1 条消息；装满后 dispatcher 阻塞在槽位写入上，无缓冲 `msgCh` 上的拉取随之停止，背压自然传回驱动。**没有任何配置能让核心丢弃并确认业务消息**；确有采样/丢弃诉求请在业务自己的中间件里显式编写。停机时已进入核心但尚未开始执行的消息一律不处理、不 Ack，留给后端重投。
 
 ---
 
@@ -247,7 +247,7 @@ stamp Destination（设为逻辑 topic）
 拉式驱动（Kafka）的物理约束决定了：**单条否定确认并不存在，重投的本质是"不提交这条位点并结束当前消费会话（或重平衡）"**。
 
 - 如果核心对失败消息做死循环重投，该消息会堵死其所在分区的连续前缀（后面的位点都无法提交），并掩盖下游真实故障。
-- 因此 ignite 把关注点正交拆开：
+- 因此 igniti 把关注点正交拆开：
   - **瞬时抖动**：显式挂 `Retry(maxAttempts, delay)` 中间件做有限次数重试。边界语义明确不做暗箱修改：`maxAttempts` 是含首次的总尝试次数（`<= 1` 即只执行 1 次不重试），`delay` 是重试前固定等待（`<= 0` 立即重试不等待，与 `time.Sleep` 一致；等待期间响应 ctx 取消）。要求 handler 幂等。
   - **持久失败/毒消息兜底**：交给 `ErrorHandler`——默认是保至少一次停订阅；业务可选择配 `DLQErrorHandler` 或自己的降级/跳过函数（返回 `nil` 则 Ack 推进）。
 - 核心内建中间件只提供 `Retry` 和 `Logging(logger)`（`Logging(nil)` 视为未注入，读 `slog.Default()`）。
@@ -298,7 +298,7 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 ---
 
-## 6. 生命周期、关停时序与预算（与 `ignite.Run` 的配合）
+## 6. 生命周期、关停时序与预算（与 `igniti.Run` 的配合）
 
 ### 6.1 状态机与错误报告归属（为什么 `Run` 和 `Shutdown` 返回值不会重复）
 
@@ -307,17 +307,17 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 - `Shutdown` 在 `Run` 前调用：直接置 `closed` 并在 `ctx` 预算内关闭全部 Receiver；之后再 `Run` / `Subscribe` 返回包装 `ErrClosed` 的错误（`Run` 重复调用返回 already started 错误）。
 - 每个 `Receiver` 的关闭都经内部 `receiverHandle` 包装：**全路径（runner 退出、Subscriptions 兜底清理、未订阅句柄清理、并发多次 Shutdown）恰好调用一次 `Receiver.Close`**；关闭错误由首个发起者拿到并只上报一次。
 
-**错误报告单一归属（专门对齐 ignite `run.go` 的 `runErrs` / `shutdownErrs` 聚合规则）：**
+**错误报告单一归属（专门对齐 igniti `run.go` 的 `runErrs` / `shutdownErrs` 聚合规则）：**
 
 | 返回值来源 | 报告哪些错误 | 正常优雅停止时返回什么 |
 |---|---|---|
 | `Run(ctx)` 的返回值 | 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时 `ErrInflightTimeout`、最终位点 `Flush` 失败、`Receiver.Close` 错误、未订阅句柄关闭错误 | `nil` |
-| `Shutdown(ctx)` 的返回值 | 仅报告"自身等待预算先耗尽"（返回 `ctx.Err()`）或（从未 Run 时）句柄关闭失败 | 等到全部清理完成为止时返回 `nil`（订阅错误由 `Run` 报告，不重复计入 `ignite` 的 `shutdownErrs`） |
+| `Shutdown(ctx)` 的返回值 | 仅报告"自身等待预算先耗尽"（返回 `ctx.Err()`）或（从未 Run 时）句柄关闭失败 | 等到全部清理完成为止时返回 `nil`（订阅错误由 `Run` 报告，不重复计入 `igniti` 的 `shutdownErrs`） |
 
 这带来两个关键结果：
 
-1. **正常优雅关停**：`ignite.Run` 干净返回 `nil`，没有任何误报的 `context.Canceled` 或重复错误。
-2. **排空/冲刷真实失败**：`Shutdown` 等到 `runDone` 返回 `nil`，`Run` 返回非 nil 的 `ErrInflightTimeout` / Flush 错误 —— 即使发生在框架停止阶段，ignite 也只归一化 `context.Canceled`，**这类真实失败依然会被 `ignite.Run` 的返回值看见，绝不会被静默吞掉**。
+1. **正常优雅关停**：`igniti.Run` 干净返回 `nil`，没有任何误报的 `context.Canceled` 或重复错误。
+2. **排空/冲刷真实失败**：`Shutdown` 等到 `runDone` 返回 `nil`，`Run` 返回非 nil 的 `ErrInflightTimeout` / Flush 错误 —— 即使发生在框架停止阶段，igniti 也只归一化 `context.Canceled`，**这类真实失败依然会被 `igniti.Run` 的返回值看见，绝不会被静默吞掉**。
 
 ### 6.2 停止与排空的物理顺序（不可颠倒）
 
@@ -346,8 +346,8 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 ### 6.3 预算协调建议
 
 - 订阅自身上限：`InflightTimeout`（默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。
-- 框架总预算：`ignite.WithShutdownTimeout`（核心默认 10s）。
-- 若你配置了 `InflightTimeout = 30s` 而框架 `ShutdownTimeout` 保持默认 `10s`：第 10s 时 `Shutdown` 预算到期 → 立即强制取消所有在途 handler 的 ctx 并返回 `ctx.Err()`（超时会计入 `ignite.Run` 返回值），后台继续收尾关闭 Receiver。这是**诚实且有界**的行为。
+- 框架总预算：`igniti.WithShutdownTimeout`（核心默认 10s）。
+- 若你配置了 `InflightTimeout = 30s` 而框架 `ShutdownTimeout` 保持默认 `10s`：第 10s 时 `Shutdown` 预算到期 → 立即强制取消所有在途 handler 的 ctx 并返回 `ctx.Err()`（超时会计入 `igniti.Run` 返回值），后台继续收尾关闭 Receiver。这是**诚实且有界**的行为。
 - 想让窗口内 Ack 尽量全部提交：把 `ShutdownTimeout` 配得 ≥ `InflightTimeout + ReceiverCloseTimeout`（例如 `InflightTimeout=5s`、`ShutdownTimeout=20s`）。
 - 想停机时立即丢弃未处理在途、靠后端重投：显式 `WithInflightTimeout(0)`。
 
@@ -355,7 +355,7 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 | 场景 | 默认（fail-fast，不传 `WithErrorIsolation`） | 隔离模式（`WithErrorIsolation(fn)`，`fn` 非 nil 强制） |
 |---|---|---|
-| 一条订阅失败（启动错 / handler 错 / errCh 错 / 流意外关闭） | 记一条 Error 日志（带 topic / physical / error），取消全部订阅并等它们退出，`Run` 返回聚合非 nil 错误（**触发 `ignite` 全应用异常关停**） | 立即调用 `fn(topic, err)`（并发安全、须不 panic；框架也会 recover 防崩）并记 Error 日志，关闭该订阅自己的 Receiver，**其他订阅继续** |
+| 一条订阅失败（启动错 / handler 错 / errCh 错 / 流意外关闭） | 记一条 Error 日志（带 topic / physical / error），取消全部订阅并等它们退出，`Run` 返回聚合非 nil 错误（**触发 `igniti` 全应用异常关停**） | 立即调用 `fn(topic, err)`（并发安全、须不 panic；框架也会 recover 防崩）并记 Error 日志，关闭该订阅自己的 Receiver，**其他订阅继续** |
 | 订阅意外关闭消息流（非停止状态下无错误关流） | 视为意外停止失败（`Run` 返回非 nil error） | 同上按失败处理并回调 |
 | 失败的订阅会自动重启吗？ | **不会**（库不自动重建订阅。启动失败多是配置/权限问题，重试会掩盖；运行期断连由驱动泵内部重连解决） | **不会** |
 | 正常 `Shutdown` 或外部取消 `Run` 的 ctx | 走 §6.2 排空流程，全部干净则 `Run` 返回 `nil` | 同样走排空流程，`Run` 返回 `nil`（历史失败已实时回调，不在停机时重报） |
@@ -365,12 +365,12 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 | 对象 | 谁拥有 / 谁负责关闭 | 怎么关闭 |
 |---|---|---|
-| `*kafka.Broker`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `ignite.WithClosers(broker)`（或 `defer broker.Close(...)`）。`Broker.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
+| `*kafka.Broker`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `igniti.WithClosers(broker)`（或 `defer broker.Close(...)`）。`Broker.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
 | `Sender` 句柄（由 `broker.NewSender` 创建） | 交给 `Publishers` 后归 **`Publishers`** 所有 | `pm.Close(ctx)` 关闭全部 Sender（幂等并发安全；`WithClosers` 直接传 `pm` 即可）；**构造 `pm` 失败时 `NewPublishers` 已代关全部非 nil Sender，调用方不要再关** |
 | `Receiver` 句柄（由 `client.NewReceiver` 或 `broker.NewReceiver` 创建） | 交给 `Subscriptions` 后归 **`Subscriptions`** 所有 | 由 runner 在排空后逐条关闭（未 `Subscribe` 的也归 `Subscriptions` 关）。**不要再把这些 Receiver 单独注册进 `WithClosers`**（虽然句柄内部也做了幂等保护，但排空后关闭必须由 runner 控制时机） |
-| `memory.Broker` | **用户**在组装代码里创建 | `defer broker.Close(ctx)` 或 `ignite.WithClosers(broker)` |
+| `memory.Broker` | **用户**在组装代码里创建 | `defer broker.Close(ctx)` 或 `igniti.WithClosers(broker)` |
 
-**`WithClosers` 顺序提醒（LIFO）**：把 `broker` 写在前面、`pm` 写在后面 → `ignite.WithClosers(broker, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `broker.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）
+**`WithClosers` 顺序提醒（LIFO）**：把 `broker` 写在前面、`pm` 写在后面 → `igniti.WithClosers(broker, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `broker.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）
 
 ---
 
@@ -435,7 +435,7 @@ type PartitionedReceiver interface { Partitioned() bool } // 有分区/分片概
 
 ## 8. Kafka 驱动（`contrib/messaging-kafka`）详解
 
-> 导入路径：`import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"`。目录/module 名为 `messaging-kafka`（与 `contrib/messaging` 命名对齐），包名仍为 `kafka`，与 `messaging` 包同时默认导入不会冲突。
+> 导入路径：`import kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"`。目录/module 名为 `messaging-kafka`（与 `contrib/messaging` 命名对齐），包名仍为 `kafka`，与 `messaging` 包同时默认导入不会冲突。
 
 ### 8.1 显式 `Broker`（无全局连接池）
 
@@ -565,9 +565,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/messaging"
-	"github.com/deeplooplabs/ignite/contrib/messaging/memory"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
 )
 
 type OrderCreated struct {
@@ -594,7 +594,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// broker, err := kafka.NewBroker(kafka.Config{Brokers: cfg.Brokers}, kafka.WithLogger(logger))
 	// sender, _ := broker.NewSender(kafka.ProducerConfig{Topic: "orders-v1"})
 	// recv, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
-	// 并改用 ignite.WithClosers(broker, pm) 替代 defer broker.Close
+	// 并改用 igniti.WithClosers(broker, pm) 替代 defer broker.Close
 
 	topic := messaging.NewTopic("orders", "orders")
 	sender := broker.NewSender(topic.Physical())
@@ -630,7 +630,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	// 示例生产者 Unit：Run 启动后把消息发出去，然后阻塞直到框架停止
-	producerUnit := ignite.UnitFunc(func(uCtx context.Context) error {
+	producerUnit := igniti.UnitFunc(func(uCtx context.Context) error {
 		for i := range 10 {
 			if err := p.MarshalAndPublish(uCtx, OrderCreated{ID: string(rune('a' + i))},
 				messaging.WithKey(string(rune('a'+i)))); err != nil {
@@ -652,10 +652,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		}
 	}()
 
-	if err := ignite.Run(runCtx, []ignite.Unit{sm, producerUnit},
-		ignite.WithLogger(logger),
-		ignite.WithShutdownTimeout(10*time.Second),
-		ignite.WithClosers(pm),
+	if err := igniti.Run(runCtx, []igniti.Unit{sm, producerUnit},
+		igniti.WithLogger(logger),
+		igniti.WithShutdownTimeout(10*time.Second),
+		igniti.WithClosers(pm),
 	); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -667,7 +667,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 ## 11. 错误模型（6 个公开哨兵 + 上下文普通错误）
 
-`contrib/messaging` **只导出 6 个哨兵**——只保留调用方有真实 `errors.Is` 判断价值的运行期类别（对齐 ignite 根包只有 `ErrNoUnits` 一个哨兵的风格）：
+`contrib/messaging` **只导出 6 个哨兵**——只保留调用方有真实 `errors.Is` 判断价值的运行期类别（对齐 igniti 根包只有 `ErrNoUnits` 一个哨兵的风格）：
 
 | 哨兵 | 触发场景 |
 |---|---|
@@ -686,7 +686,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 ## 12. 明确不做的事（设计红线）
 
-- 不做 `Bus` / `Router` 胖对象、不做 `topic -> Broker` 字符串路由表（逻辑/物理配对由 `Topic` 与 Publishers / Subscriptions 显式表达）；也不把 `Publishers` 和 `Subscriptions` 合并成单一生命周期的 `Broker`（`Unit` 主动负载与 `Closer` 被动资源在 `ignite.Run` 中属于不同阶段，合并会提前关掉其他 Unit 收尾要用的 Publisher）。
+- 不做 `Bus` / `Router` 胖对象、不做 `topic -> Broker` 字符串路由表（逻辑/物理配对由 `Topic` 与 Publishers / Subscriptions 显式表达）；也不把 `Publishers` 和 `Subscriptions` 合并成单一生命周期的 `Broker`（`Unit` 主动负载与 `Closer` 被动资源在 `igniti.Run` 中属于不同阶段，合并会提前关掉其他 Unit 收尾要用的 Publisher）。
 - 不做"同 `(topic, Group)` 跨多次 `Subscribe` 在进程内合并 fanout"（消灭进程内广播与跨进程竞争分裂的假象）。
 - 不做 `Members` 多 Reader 模拟 worker 池（并发由核心 `WithConcurrency` 控制）。
 - 不做核心内建无限/有限 `MaxRedeliveries` 重投循环与 `OnExhausted` 回调（瞬时重试用 `Retry` 中间件，最终兜底用 `ErrorHandler` + DLQ）。

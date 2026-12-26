@@ -1,9 +1,10 @@
-module github.com/deeplooplabs/ignite/_examples/web
+module github.com/deeplooplabs/igniti/_examples/web
 
 go 1.25
 
 require (
-	github.com/deeplooplabs/ignite v0.1.0
-	github.com/deeplooplabs/ignite/contrib/basics v0.1.0
-	github.com/deeplooplabs/ignite/contrib/config v0.1.0
+	github.com/deeplooplabs/igniti v0.1.0
+	github.com/deeplooplabs/igniti/contrib/basics v0.1.0
+	github.com/deeplooplabs/igniti/contrib/config v0.1.0
+	github.com/deeplooplabs/igniti/contrib/web v0.1.0
 )

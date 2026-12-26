@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/basics/web"
+	"github.com/deeplooplabs/igniti/contrib/web"
 )
 
 func newLogCapture(t *testing.T) (*slog.Logger, func() []map[string]any) {

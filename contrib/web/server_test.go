@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/basics/web"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/web"
 )
 
 func TestNewServer_DefaultsAndOptions(t *testing.T) {
@@ -103,7 +103,7 @@ func TestNewServer_NegativeTimeoutIsError(t *testing.T) {
 
 func TestMountHealth(t *testing.T) {
 	mux := http.NewServeMux()
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	if err := h.Add("db", func(ctx context.Context) error { return nil }); err != nil {
 		t.Fatalf("Health.Add() = %v", err)
 	}
@@ -142,6 +142,6 @@ func TestMountHealth_NilArgumentsPanic(t *testing.T) {
 		fn()
 	}
 
-	mustPanic(t, func() { web.MountHealth(nil, ignite.NewHealth()) })
+	mustPanic(t, func() { web.MountHealth(nil, igniti.NewHealth()) })
 	mustPanic(t, func() { web.MountHealth(http.NewServeMux(), nil) })
 }

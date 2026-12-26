@@ -1,8 +1,8 @@
-// Package ignitetest 提供 ignite 应用的测试辅助。
+// Package ignititest 提供 igniti 应用的测试辅助。
 //
 // 它是核心的测试配套（定位类似标准库的 httptest），不是与外部系统的集成，
 // 所以放在仓库根目录而不是 contrib/。
-package ignitetest
+package ignititest
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/igniti"
 )
 
 // runWaitTimeout 是 Run 在 t.Cleanup 取消 ctx 后等待 fn 返回的上限。
@@ -22,13 +22,13 @@ const runWaitTimeout = 30 * time.Second
 
 // Run 在测试进程内运行 fn，并注册 t.Cleanup：测试结束时取消 ctx、等待 fn 退出。
 //
-// fn 应当在 ctx 取消后优雅退出并返回 nil（内部调用 ignite.Run 时天然满足）。
+// fn 应当在 ctx 取消后优雅退出并返回 nil（内部调用 igniti.Run 时天然满足）。
 // 若 fn 返回非 nil 或发生 panic，t.Cleanup 会通过 t.Errorf 报出（带 panic 堆栈）。
 // 因为 cleanup 会等 fn 返回，所以 fn 内部注册的日志不会打到已结束的测试上。
 func Run(t testing.TB, fn func(ctx context.Context) error) {
 	t.Helper()
 	if fn == nil {
-		t.Fatal("ignitetest: fn is nil")
+		t.Fatal("ignititest: fn is nil")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,10 +40,10 @@ func Run(t testing.TB, fn func(ctx context.Context) error) {
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("ignitetest: run returned error: %v", err)
+				t.Errorf("ignititest: run returned error: %v", err)
 			}
 		case <-time.After(runWaitTimeout):
-			t.Errorf("ignitetest: run did not return within %s after cancel", runWaitTimeout)
+			t.Errorf("ignititest: run did not return within %s after cancel", runWaitTimeout)
 		}
 	})
 }
@@ -51,7 +51,7 @@ func Run(t testing.TB, fn func(ctx context.Context) error) {
 func runGuarded(ctx context.Context, fn func(ctx context.Context) error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("ignitetest: fn panicked: %v\n%s", r, debug.Stack())
+			err = fmt.Errorf("ignititest: fn panicked: %v\n%s", r, debug.Stack())
 		}
 	}()
 	return fn(ctx)
@@ -72,15 +72,15 @@ func (w *tbWriter) Write(p []byte) (int, error) {
 // Recorder 收集生命周期事件，用于断言时序（并发安全）。
 type Recorder struct {
 	mu     sync.Mutex
-	events []ignite.Event
+	events []igniti.Event
 }
 
 // Events 返回一个空记录器。
 func Events() *Recorder { return &Recorder{} }
 
-// Sink 返回可传给 ignite.WithEvents 的回调。
-func (r *Recorder) Sink() func(ignite.Event) {
-	return func(ev ignite.Event) {
+// Sink 返回可传给 igniti.WithEvents 的回调。
+func (r *Recorder) Sink() func(igniti.Event) {
+	return func(ev igniti.Event) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.events = append(r.events, ev)
@@ -88,18 +88,18 @@ func (r *Recorder) Sink() func(ignite.Event) {
 }
 
 // All 返回已收集事件的副本。
-func (r *Recorder) All() []ignite.Event {
+func (r *Recorder) All() []igniti.Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]ignite.Event, len(r.events))
+	out := make([]igniti.Event, len(r.events))
 	copy(out, r.events)
 	return out
 }
 
 // Kinds 返回已收集事件的类型序列。
-func (r *Recorder) Kinds() []ignite.EventKind {
+func (r *Recorder) Kinds() []igniti.EventKind {
 	all := r.All()
-	kinds := make([]ignite.EventKind, len(all))
+	kinds := make([]igniti.EventKind, len(all))
 	for i, ev := range all {
 		kinds[i] = ev.Kind
 	}
@@ -107,7 +107,7 @@ func (r *Recorder) Kinds() []ignite.EventKind {
 }
 
 // Wait 轮询直到收集到至少 n 个事件或超时，返回当前已收集事件的副本。
-func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []ignite.Event {
+func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []igniti.Event {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -117,7 +117,7 @@ func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []ignite.Eve
 		time.Sleep(time.Millisecond)
 	}
 	all := r.All()
-	t.Fatalf("ignitetest: only %d event(s) collected within %s, want %d", len(all), timeout, n)
+	t.Fatalf("ignititest: only %d event(s) collected within %s, want %d", len(all), timeout, n)
 	return nil
 }
 

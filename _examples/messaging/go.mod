@@ -1,8 +1,8 @@
-module github.com/deeplooplabs/ignite/_examples/messaging
+module github.com/deeplooplabs/igniti/_examples/messaging
 
 go 1.25
 
 require (
-	github.com/deeplooplabs/ignite v0.1.0
-	github.com/deeplooplabs/ignite/contrib/messaging v0.1.0
+	github.com/deeplooplabs/igniti v0.1.0
+	github.com/deeplooplabs/igniti/contrib/messaging v0.1.0
 )

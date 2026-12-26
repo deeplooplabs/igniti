@@ -4,7 +4,7 @@
 // （db.PingContext、broker 握手），启动顺序就是 run() 里的代码顺序。
 // 只有"运行期必须等 A 进入某状态再启动 B"才用这个包。
 //
-// 不 import ignite：Unit 与 ignite.Unit 结构化兼容。
+// 不 import igniti：Unit 与 igniti.Unit 结构化兼容。
 package ordered
 
 import (
@@ -15,7 +15,7 @@ import (
 	"sync"
 )
 
-// Unit 与 ignite.Unit 结构化兼容。
+// Unit 与 igniti.Unit 结构化兼容。
 type Unit interface {
 	Run(ctx context.Context) error
 	Shutdown(ctx context.Context) error

@@ -1,4 +1,4 @@
-package ignitetest
+package ignititest
 
 import (
 	"context"

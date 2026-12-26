@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 )
 
 func TestTopicAndPublishersValidation(t *testing.T) {

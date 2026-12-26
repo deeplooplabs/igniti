@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/ignitetest"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/ignititest"
 )
 
 // traceLog 并发安全地记录步骤顺序。
@@ -73,7 +73,7 @@ func TestNaturalCompletionDoesNotStopOthers(t *testing.T) {
 	cfg := Config{TickEvery: 15 * time.Millisecond, DrainWait: 30 * time.Millisecond}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{Step: trace.add}, ignite.WithSignals())
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add}, igniti.WithSignals())
 	}()
 
 	// 等一次性迁移任务自然完成。
@@ -123,7 +123,7 @@ func TestFailFastSkipsDrainButStillShutsDownAndCloses(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	// 父 ctx 不取消：关停完全由 flaky Unit 的失败触发。
-	err := run(context.Background(), cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, ignite.WithSignals())
+	err := run(context.Background(), cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, igniti.WithSignals())
 	if !errors.Is(err, ErrUpstreamDown) {
 		t.Fatalf("run error = %v, want wrapping ErrUpstreamDown", err)
 	}
@@ -161,7 +161,7 @@ func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
 	cfg := Config{TickEvery: 20 * time.Millisecond, DrainWait: 10 * time.Millisecond}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, ignite.WithSignals())
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, igniti.WithSignals())
 	}()
 
 	waitForStep(t, trace.ch, "worker:start")
@@ -191,28 +191,28 @@ func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
 	}
 }
 
-func TestEventsWithIgnitetest(t *testing.T) {
-	rec := ignitetest.Events()
+func TestEventsWithIgnititest(t *testing.T) {
+	rec := ignititest.Events()
 	cfg := Config{TickEvery: 50 * time.Millisecond, DrainWait: 0}
 
-	// ignitetest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
-	ignitetest.Run(t, func(ctx context.Context) error {
-		return run(ctx, cfg, ignitetest.Logger(t), Hooks{},
-			ignite.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
-			ignite.WithEvents(rec.Sink()),
+	// ignititest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
+	ignititest.Run(t, func(ctx context.Context) error {
+		return run(ctx, cfg, ignititest.Logger(t), Hooks{},
+			igniti.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
+			igniti.WithEvents(rec.Sink()),
 		)
 	})
 
 	// 契约保证：EventAppRunning 第一个发出，随后主 goroutine 按 units 切片顺序同步发 EventUnitStart。
 	// 事件 sink 是同步串行调用的，所以这里无需 sleep 等异步队列，Wait 到 3 条即可确定性断言。
 	events := rec.Wait(t, 2*time.Second, 3)
-	if events[0].Kind != ignite.EventAppRunning {
+	if events[0].Kind != igniti.EventAppRunning {
 		t.Fatalf("events[0].Kind = %v, want EventAppRunning", events[0].Kind)
 	}
-	if events[1].Kind != ignite.EventUnitStart || events[1].Unit != "migrate" {
+	if events[1].Kind != igniti.EventUnitStart || events[1].Unit != "migrate" {
 		t.Fatalf("events[1] = %+v, want EventUnitStart for migrate", events[1])
 	}
-	if events[2].Kind != ignite.EventUnitStart || events[2].Unit != "worker" {
+	if events[2].Kind != igniti.EventUnitStart || events[2].Unit != "worker" {
 		t.Fatalf("events[2] = %+v, want EventUnitStart for worker", events[2])
 	}
 }

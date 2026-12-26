@@ -3,7 +3,7 @@ package kafka
 import (
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 )
 
 // Metadata 中 Kafka 元数据的键。

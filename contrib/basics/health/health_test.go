@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/basics/health"
 )
 
 func do(h http.Handler) *httptest.ResponseRecorder {
@@ -35,15 +35,15 @@ func decode(t *testing.T, rec *httptest.ResponseRecorder) body {
 	return b
 }
 
-func blockingUnit() ignite.Unit {
-	return ignite.NewUnit(
+func blockingUnit() igniti.Unit {
+	return igniti.NewUnit(
 		func(ctx context.Context) error { <-ctx.Done(); return nil },
 		func(ctx context.Context) error { return nil },
 	)
 }
 
 // mustReadiness 构造就绪探针；默认选项下不可能失败，失败直接判测试失败。
-func mustReadiness(t *testing.T, h *ignite.Health, opts ...health.Option) http.Handler {
+func mustReadiness(t *testing.T, h *igniti.Health, opts ...health.Option) http.Handler {
 	t.Helper()
 	hdl, err := health.ReadinessHandler(h, opts...)
 	if err != nil {
@@ -53,7 +53,7 @@ func mustReadiness(t *testing.T, h *ignite.Health, opts ...health.Option) http.H
 }
 
 func TestLivenessAlwaysOK(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	if err := h.Add("bad", func(ctx context.Context) error { return errors.New("nope") }); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestLivenessAlwaysOK(t *testing.T) {
 }
 
 func TestReadinessStates(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	var fail atomic.Bool
 	h.Add("dep", func(ctx context.Context) error {
 		if fail.Load() {
@@ -87,15 +87,15 @@ func TestReadinessStates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit()},
-			ignite.WithSignals(), ignite.WithHealth(h))
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit()},
+			igniti.WithSignals(), igniti.WithHealth(h))
 	}()
 
 	deadline := time.Now().Add(time.Second)
-	for h.State() != ignite.StateRunning && time.Now().Before(deadline) {
+	for h.State() != igniti.StateRunning && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if h.State() != ignite.StateRunning {
+	if h.State() != igniti.StateRunning {
 		t.Fatal("未进入 running 状态")
 	}
 
@@ -132,7 +132,7 @@ func TestReadinessStates(t *testing.T) {
 }
 
 func TestReadinessCheckTimeout(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	h.Add("slow", func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
@@ -141,8 +141,8 @@ func TestReadinessCheckTimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit()},
-			ignite.WithSignals(), ignite.WithHealth(h))
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit()},
+			igniti.WithSignals(), igniti.WithHealth(h))
 	}()
 	defer func() {
 		cancel()
@@ -150,7 +150,7 @@ func TestReadinessCheckTimeout(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(time.Second)
-	for h.State() != ignite.StateRunning && time.Now().Before(deadline) {
+	for h.State() != igniti.StateRunning && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 
@@ -165,7 +165,7 @@ func TestReadinessCheckTimeout(t *testing.T) {
 }
 
 func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	release := make(chan struct{})
 	defer close(release) // 清理测试 goroutine
 	// 故意写一个完全无视 ctx 的坏检查项
@@ -177,8 +177,8 @@ func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit()},
-			ignite.WithSignals(), ignite.WithHealth(h))
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit()},
+			igniti.WithSignals(), igniti.WithHealth(h))
 	}()
 	defer func() {
 		cancel()
@@ -186,7 +186,7 @@ func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(time.Second)
-	for h.State() != ignite.StateRunning && time.Now().Before(deadline) {
+	for h.State() != igniti.StateRunning && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 

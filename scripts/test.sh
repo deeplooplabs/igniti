@@ -65,7 +65,7 @@ done
 # 4) 对不依赖本地未发布模块的 module，脱离 workspace 模拟下游 go get 编译。
 #    -o /dev/null：普通 go build 会在 main 包目录留下同名可执行文件。
 for d in "${dirs[@]}"; do
-  if grep -Eq 'github\.com/deeplooplabs/ignite(/[^[:space:]]*)? v[0-9]' "$d/go.mod"; then
+  if grep -Eq 'github\.com/deeplooplabs/igniti(/[^[:space:]]*)? v[0-9]' "$d/go.mod"; then
     continue # require 本地未打 tag 的模块，需对应模块先打 tag 后才能 GOWORK=off 验证
   fi
   echo "==> GOWORK=off go build -o /dev/null ./...  (module: $d)"

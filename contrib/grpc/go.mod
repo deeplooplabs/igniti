@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/ignite/contrib/grpc
+module github.com/deeplooplabs/igniti/contrib/grpc
 
 go 1.25
 

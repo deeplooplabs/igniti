@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
-	"github.com/deeplooplabs/ignite/contrib/messaging/memory"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
 )
 
 func TestMemoryInterfaceCompliance(t *testing.T) {

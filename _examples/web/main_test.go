@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/igniti"
 )
 
 func TestHTTPServerLifecycle(t *testing.T) {
@@ -34,7 +34,7 @@ func TestHTTPServerLifecycle(t *testing.T) {
 	go func() {
 		done <- run(ctx, cfg, logger, lv, nil, func(httpAddr, opsAddr string) {
 			ready <- [2]string{httpAddr, opsAddr}
-		}, ignite.WithSignals()) // 测试显式关闭内建信号处理
+		}, igniti.WithSignals()) // 测试显式关闭内建信号处理
 	}()
 
 	var addrs [2]string
@@ -119,7 +119,7 @@ func TestPortConflictFailsFastAndCleansUp(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = run(ctx, cfg, logger, lv, nil, nil, ignite.WithSignals()) // 测试显式关闭内建信号处理
+	err = run(ctx, cfg, logger, lv, nil, nil, igniti.WithSignals()) // 测试显式关闭内建信号处理
 	if err == nil {
 		t.Fatal("expected port conflict error, got nil")
 	}
@@ -132,7 +132,7 @@ func TestPortConflictFailsFastAndCleansUp(t *testing.T) {
 	_ = ln.Close()
 }
 
-// TestWebHandlers 验证 contrib/basics/web 接线的端点行为：
+// TestWebHandlers 验证 contrib/web 接线的端点行为：
 // GET /hello 的响应头带请求 ID（web.RequestID 写入 X-Request-Id），
 // POST /echo 严格解码 JSON 请求体，未知字段返回 400 Problem。
 func TestWebHandlers(t *testing.T) {
@@ -154,7 +154,7 @@ func TestWebHandlers(t *testing.T) {
 	go func() {
 		done <- run(ctx, cfg, logger, lv, nil, func(httpAddr, opsAddr string) {
 			ready <- [2]string{httpAddr, opsAddr}
-		}, ignite.WithSignals()) // 测试显式关闭内建信号处理
+		}, igniti.WithSignals()) // 测试显式关闭内建信号处理
 	}()
 
 	var addrs [2]string

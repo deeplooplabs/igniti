@@ -1,8 +1,8 @@
-# ignite
+# igniti
 
 精简、现代、无黑魔法的 Go 应用开发框架 —— `lynx` 的继任者。
 
-**先构造，后运行**：会跑的东西是 `Unit`，被关的东西是 `Closer`，探针状态是 `Health`，发生的事是 `Event`；`ignite.Run` 只做监督、状态与关停编排，不碰业务。
+**先构造，后运行**：会跑的东西是 `Unit`，被关的东西是 `Closer`，探针状态是 `Health`，发生的事是 `Event`；`igniti.Run` 只做监督、状态与关停编排，不碰业务。
 
 > 状态：核心、常用 `contrib` 与 `_examples/` 下 8 个场景示例均已实现，统一通过 `bash scripts/test.sh -race` 验证；尚未覆盖的规划项见 [docs/COVERAGE.md](docs/COVERAGE.md)。
 
@@ -11,7 +11,7 @@
 1. **局部可推理优先于少写代码。** 健康检查、摘流动作、资源关闭、事件 sink 全部显式注册，没有"怕你忘所以替你做"的自动报名；没有 `App` / `Plan` 对象，装配就是普通 Go 代码。
 2. **命名即承诺。** 类型名不许诺没实现的能力：`Run` 返回 `nil` 只表示自然完成，不承诺"已就绪"（端口就绪靠提前 `net.Listen`，业务就绪由 `Health` 表达）。
 3. **构造期依赖走参数/闭包，调用期数据走 `context.Context`。** 不把 `Publisher` / DB / Config / Logger 塞进 ctx；框架不提供 logger-in-ctx。
-4. **框架是库，不是容器。** 入口是普通函数调用 `ignite.Run(ctx, units, opts...)`，控制权始终在 `main` / `run()` 手里；没有全局实例。
+4. **框架是库，不是容器。** 入口是普通函数调用 `igniti.Run(ctx, units, opts...)`，控制权始终在 `main` / `run()` 手里；没有全局实例。
 5. **零隐式环境读取。** 核心不读 `os.Args`、不搜当前目录配置文件、不调用 `slog.SetDefault`、不设全局 OTel provider；配置由 `contrib/config` 显式加载或由你自己解析。
 
 ## 核心模型
@@ -21,7 +21,7 @@
 | `Unit` | `Run(ctx) error` / `Shutdown(ctx) error` | `Run` 阻塞运行（ctx 由框架取消）；每个 unit 的 `Shutdown` 恰好调用一次，其 ctx 永不取消、只带 deadline，且可与 `Run` 并发安全交错。`UnitFunc` / `NewUnit` / `Named` 提供便捷构造 |
 | `Closer` | `Close(ctx) error` | 被动资源：全部 unit 停止后按注册逆序（LIFO）关闭，共享 `CloseTimeout` 预算 |
 | `Health` | `NewHealth`、`Add(name, check)`、`State`、`Check(ctx)`、`Report(ctx)` | 显式注册检查项；状态单向 `Starting → Running → Draining`；`Check` 并发执行全部检查并返回带名字前缀的聚合错误 |
-| `Event` | 9 种 `EventKind`、`Event{Kind, Unit, Err, Time}`、`WithEvents(sinks...)` | 同步串行调用 sink（框架不会并发触碰同一 sink），`EventAppExited` 发出后封口；即使不注册 sink，框架仍按生命周期节点打结构化 `slog`（固定 attr：`ignite.event` / `unit` / `err`） |
+| `Event` | 9 种 `EventKind`、`Event{Kind, Unit, Err, Time}`、`WithEvents(sinks...)` | 同步串行调用 sink（框架不会并发触碰同一 sink），`EventAppExited` 发出后封口；即使不注册 sink，框架仍按生命周期节点打结构化 `slog`（固定 attr：`igniti.event` / `unit` / `err`） |
 | `Run` | `Run(ctx, units, opts...) error` | 唯一入口。关停顺序：摘流（drain）→ 取消 workCtx 并并发 `Shutdown` → 有界等待 `Run` 退出 → LIFO `Close`；返回聚合错误 |
 
 **常用选项**（默认值只在未传时生效；超时类选项 `d >= 0` 均生效，显式 `0` 表示零预算/零等待，负数忽略）：
@@ -55,10 +55,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
-	ignitelog "github.com/deeplooplabs/ignite/contrib/basics/log"
-	"github.com/deeplooplabs/ignite/contrib/basics/web"
+	"github.com/deeplooplabs/igniti"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
+	ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"
+	"github.com/deeplooplabs/igniti/contrib/web"
 )
 
 const listenAddr = "127.0.0.1:8080"
@@ -82,8 +82,8 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 
-	// 显式注册健康检查；状态由 ignite.Run 自动流转（Starting → Running → Draining）。
-	h := ignite.NewHealth()
+	// 显式注册健康检查；状态由 igniti.Run 自动流转（Starting → Running → Draining）。
+	h := igniti.NewHealth()
 	if err := h.Add("self", func(context.Context) error { return nil }); err != nil {
 		return err
 	}
@@ -106,25 +106,25 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	return ignite.Run(ctx,
-		[]ignite.Unit{ignite.Named("http", ignitehttp.New(srv, ln))},
-		ignite.WithLogger(logger),
-		ignite.WithHealth(h),
-		ignite.WithDrainTimeout(5*time.Second),
-		ignite.WithClosers(ignitelog.Closer{F: flush}), // 全部 unit 停止后刷出日志
-		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
+	return igniti.Run(ctx,
+		[]igniti.Unit{igniti.Named("http", ignitihttp.New(srv, ln))},
+		igniti.WithLogger(logger),
+		igniti.WithHealth(h),
+		igniti.WithDrainTimeout(5*time.Second),
+		igniti.WithClosers(ignitilog.Closer{F: flush}), // 全部 unit 停止后刷出日志
+		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
 	)
 }
 
-func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
-	h, flush, err := ignitelog.NewHandler(ignitelog.StdlibJSON, ignitelog.Config{
+func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
+	h, flush, err := ignitilog.NewHandler(ignitilog.StdlibJSON, ignitilog.Config{
 		Level:  "info",
 		Writer: os.Stderr,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	return slog.New(ignitelog.NewAttrsHandler(h)), flush, nil
+	return slog.New(ignitilog.NewAttrsHandler(h)), flush, nil
 }
 ```
 
@@ -136,12 +136,11 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 | 路径 | 依赖 | 内容 |
 |---|---|---|
-| `ignite`（根目录） | 仅标准库（不 import `net/http`、`encoding/json`） | 核心模型、`Run` 与选项；`ignitetest/` 测试配套（`Run` / `Logger` / `Events` 记录器） |
+| `igniti`（根目录） | 仅标准库（不 import `net/http`、`encoding/json`） | 核心模型、`Run` 与选项；`ignititest/` 测试配套（`Run` / `Logger` / `Events` 记录器） |
 | `contrib/basics` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
 | `contrib/basics/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
 | `contrib/basics/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s`；`ReadinessHandler` 返回 `(http.Handler, error)` |
-| `contrib/basics/web` | 核心 | 标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
-| `contrib/basics/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `ignite.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
+| `contrib/basics/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `igniti.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
 | `contrib/basics/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
 | `contrib/basics/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
 | `contrib/basics/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
@@ -158,6 +157,7 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 | `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
 | `contrib/registry` | 无 | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
 | `contrib/cluster` | 本地 `clock` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
+| `contrib/web` | 本地 `basics` + 核心 | web 开发的主要扩展，独立成 module 以便后续按需引入依赖：标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
 
 仅 `config`、`messaging-kafka`、`grpc`、`schedule` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
 
@@ -169,14 +169,14 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 | 示例 | 场景 |
 |---|---|
-| [`web`](_examples/web/) | HTTP 微服务：`contrib/basics/web` 中间件链与 `contrib/basics/log` 日志接线、配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
+| [`web`](_examples/web/) | HTTP 微服务：`contrib/web` 中间件链与 `contrib/basics/log` 日志接线、配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
 | [`lifecycle`](_examples/lifecycle/) | 自定义 `Unit` 生命周期：自然完成不拖死别人、fail-fast 跳过 drain、`context.Cause`、异常仍执行 Shutdown/Closer |
 | [`messaging`](_examples/messaging/) | 内存消息驱动开箱即跑：`Publishers`/`Subscriptions` 分工、`Retry` + DLQ、按 Key 顺序并发、零自动 header |
 | [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 `Broker`、`WithClosers(broker, pubs)`、位点 Flush |
 | [`schedule`](_examples/schedule/) | 定时调度：`Every`/`Cron`、`WithExclusive`、`WithTaskTimeout`、`WithLock` 接缝、`clock.Fake` 确定性测试 |
 | [`ha`](_examples/ha/) | 高可用：注册 + `WithDrain(Deregister)` 摘流 + `Singleton` 选主单活切换不双跑 |
 | [`grpc`](_examples/grpc/) | gRPC：免 protoc 手写 `ServiceDesc`、`GracefulStop` 与预算耗尽强制 `Stop` |
-| [`testing`](_examples/testing/) | 测试范式：`ignitetest` 边界、`clock.Fake` 无 sleep 测试定时器、`httptest` 测探针、`t.Parallel` |
+| [`testing`](_examples/testing/) | 测试范式：`ignititest` 边界、`clock.Fake` 无 sleep 测试定时器、`httptest` 测探针、`t.Parallel` |
 
 在每个示例目录下 `go run .` 即可运行（`messaging-kafka` 需先 `docker compose up -d`，其余零外部依赖）；各示例测试可独立 `go test -race ./...`。
 

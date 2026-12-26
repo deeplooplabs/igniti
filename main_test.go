@@ -1,4 +1,4 @@
-package ignite_test
+package igniti_test
 
 import (
 	"io"

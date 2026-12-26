@@ -1,4 +1,4 @@
-package ignitetest_test
+package ignititest_test
 
 import (
 	"context"
@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/ignitetest"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/ignititest"
 )
 
 func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
@@ -15,7 +15,7 @@ func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
 
 	t.Run("inner", func(t *testing.T) {
 		started := make(chan struct{})
-		ignitetest.Run(t, func(ctx context.Context) error {
+		ignititest.Run(t, func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond) // 模拟优雅关停收尾
@@ -29,12 +29,12 @@ func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
 	})
 
 	if !cleaned {
-		t.Fatal("子测试 t.Run 返回时，ignitetest.Run 注册的 Cleanup 应已完成取消并等 fn 退出")
+		t.Fatal("子测试 t.Run 返回时，ignititest.Run 注册的 Cleanup 应已完成取消并等 fn 退出")
 	}
 }
 
 func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
-	rec := ignitetest.Events()
+	rec := ignititest.Events()
 	sink := rec.Sink()
 
 	var wg sync.WaitGroup
@@ -43,7 +43,7 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				sink(ignite.Event{Kind: ignite.EventUnitStart, Unit: "u"})
+				sink(igniti.Event{Kind: igniti.EventUnitStart, Unit: "u"})
 			}
 		}()
 	}
@@ -75,7 +75,7 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 }
 
 func TestLogger_WritesToTB(t *testing.T) {
-	l := ignitetest.Logger(t)
+	l := ignititest.Logger(t)
 	l.Debug("debug message", "k", "v")
 	l.Info("info message")
 }

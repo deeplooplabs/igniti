@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 )
 
 func TestSubscriberValidationAndStateGates(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 	segkafka "github.com/segmentio/kafka-go"
 )
 

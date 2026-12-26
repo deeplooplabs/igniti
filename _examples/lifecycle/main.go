@@ -1,4 +1,4 @@
-// 命令 lifecycle 演示 ignite 内核最重要的生命周期语义：
+// 命令 lifecycle 演示 igniti 内核最重要的生命周期语义：
 // 自然完成（返回 nil）不拖死其他 Unit、异常失败触发全应用关停并跳过 drain、
 // context.Cause 读取停止原因、Shutdown 与 Closer 的执行顺序。
 package main
@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/igniti"
 )
 
 // ErrUpstreamDown 是注入的模拟下游故障，测试和外部用 errors.Is 判断。
@@ -47,14 +47,14 @@ func main() {
 		logger.Debug("trace", "step", step)
 	}}
 	logger.Info("running; press Ctrl+C for graceful shutdown (or pass -fail to see fail-fast)")
-	if err := run(context.Background(), cfg, logger, hooks, ignite.WithSignals(os.Interrupt, syscall.SIGTERM)); err != nil {
+	if err := run(context.Background(), cfg, logger, hooks, igniti.WithSignals(os.Interrupt, syscall.SIGTERM)); err != nil {
 		logger.Error("exited with error (expected with -fail)", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("clean exit")
 }
 
-func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extraOpts ...ignite.Option) error {
+func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extraOpts ...igniti.Option) error {
 	if cfg.TickEvery <= 0 {
 		cfg.TickEvery = 500 * time.Millisecond
 	}
@@ -69,7 +69,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 
 	// 1) 一次性任务：UnitFunc 只有 Run（Shutdown 是 no-op）。
 	// 返回 nil 表示"自然完成"——框架不会因此停掉 worker 等其他 Unit（这是与 lynx 的关键差异）。
-	migrate := ignite.Named("migrate", ignite.UnitFunc(func(mctx context.Context) error {
+	migrate := igniti.Named("migrate", igniti.UnitFunc(func(mctx context.Context) error {
 		step("migrate:start")
 		t := time.NewTimer(100 * time.Millisecond)
 		defer t.Stop()
@@ -83,7 +83,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 	}))
 
 	// 2) 常驻 worker：双方法 Unit，收尾只写在 Shutdown 一处（不要在 Run 的取消分支里重复关资源）。
-	worker := ignite.Named("worker", ignite.NewUnit(
+	worker := igniti.Named("worker", igniti.NewUnit(
 		func(wctx context.Context) error {
 			step("worker:start")
 			ticker := time.NewTicker(cfg.TickEvery)
@@ -120,10 +120,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 		},
 	))
 
-	units := []ignite.Unit{migrate, worker}
+	units := []igniti.Unit{migrate, worker}
 	if cfg.FailAfter > 0 {
 		// 3) 故障注入 Unit：非 nil 返回（哪怕只运行一次的任务！）= 失败 → 触发全应用异常关停。
-		flaky := ignite.Named("flaky", ignite.UnitFunc(func(fctx context.Context) error {
+		flaky := igniti.Named("flaky", igniti.UnitFunc(func(fctx context.Context) error {
 			t := time.NewTimer(cfg.FailAfter)
 			defer t.Stop()
 			select {
@@ -138,19 +138,19 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 
 	// 4) 被动资源按依赖先后注册：db 是底层资源，cache 依赖 db，所以先注册 db、后注册 cache。
 	// WithClosers 是 LIFO（后进先出）：关闭时先关 cache、再关 db，且在全部 Unit 停止之后执行。
-	dbCloser := ignite.CloseFunc(func(context.Context) error { step("close:db"); return nil })
-	cacheCloser := ignite.CloseFunc(func(context.Context) error { step("close:cache"); return nil })
+	dbCloser := igniti.CloseFunc(func(context.Context) error { step("close:db"); return nil })
+	cacheCloser := igniti.CloseFunc(func(context.Context) error { step("close:cache"); return nil })
 
-	opts := []ignite.Option{
-		ignite.WithLogger(logger),
+	opts := []igniti.Option{
+		igniti.WithLogger(logger),
 		// drain 动作在「优雅关停」与「全部自然完成」时执行，「异常失败」时跳过（上游已坏，不必再做友好摘流等待）。
-		ignite.WithDrain(func(context.Context) error { step("drain:deregister"); return nil }),
-		ignite.WithDrainTimeout(cfg.DrainWait),
-		ignite.WithShutdownTimeout(5 * time.Second),
-		ignite.WithClosers(dbCloser, cacheCloser),
-		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
+		igniti.WithDrain(func(context.Context) error { step("drain:deregister"); return nil }),
+		igniti.WithDrainTimeout(cfg.DrainWait),
+		igniti.WithShutdownTimeout(5 * time.Second),
+		igniti.WithClosers(dbCloser, cacheCloser),
+		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	// extraOpts 放最后：测试或上层可覆盖信号监听（如传 WithSignals() 关闭）、追加事件 sink 等。
 	opts = append(opts, extraOpts...)
-	return ignite.Run(ctx, units, opts...)
+	return igniti.Run(ctx, units, opts...)
 }

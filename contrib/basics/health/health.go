@@ -1,4 +1,4 @@
-// Package health 提供 ignite.Health 的 HTTP 呈现层。
+// Package health 提供 igniti.Health 的 HTTP 呈现层。
 //
 // 核心只管状态与检查（Add / State / Check / Report），路径、响应体、状态码、超时策略
 // 都在这里，因此可以独立演进；不用这个包也完全可以，自己读 h.State() 与
@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/igniti"
 )
 
 // DefaultCheckTimeout 是就绪探针执行检查项的默认预算。
@@ -41,7 +41,7 @@ type statusResponse struct {
 
 // LivenessHandler 返回存活探针：恒 200，只反映进程本身是否活着，
 // 绝不调用业务检查项。
-func LivenessHandler(h *ignite.Health) http.Handler {
+func LivenessHandler(h *igniti.Health) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusOK, statusResponse{Status: "ok"})
 	})
@@ -49,7 +49,7 @@ func LivenessHandler(h *ignite.Health) http.Handler {
 
 // ReadinessHandler 返回就绪探针：
 //
-//	200  state == ignite.StateRunning 且全部检查项通过（此时响应体 JSON 的 status 字段为 "ok"）
+//	200  state == igniti.StateRunning 且全部检查项通过（此时响应体 JSON 的 status 字段为 "ok"）
 //	503  starting / draining / 任一检查项失败或超时
 //
 // 响应体形如：
@@ -62,7 +62,7 @@ func LivenessHandler(h *ignite.Health) http.Handler {
 // 本 handler 也会在预算到期时按时返回 503，未完成项在 checks 里标记为 context deadline exceeded。
 //
 // 检查预算为负数（WithCheckTimeout 非法值）时返回错误。
-func ReadinessHandler(h *ignite.Health, opts ...Option) (http.Handler, error) {
+func ReadinessHandler(h *igniti.Health, opts ...Option) (http.Handler, error) {
 	o := &options{checkTimeout: DefaultCheckTimeout}
 	for _, fn := range opts {
 		if fn != nil {
@@ -75,10 +75,10 @@ func ReadinessHandler(h *ignite.Health, opts ...Option) (http.Handler, error) {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch h.State() {
-		case ignite.StateStarting:
+		case igniti.StateStarting:
 			write(w, http.StatusServiceUnavailable, statusResponse{Status: "starting"})
 			return
-		case ignite.StateDraining:
+		case igniti.StateDraining:
 			write(w, http.StatusServiceUnavailable, statusResponse{Status: "draining"})
 			return
 		}

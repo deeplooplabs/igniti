@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/ignite/contrib/config
+module github.com/deeplooplabs/igniti/contrib/config
 
 go 1.25
 

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/basics/health"
 )
 
 // 默认服务器超时：ReadHeaderTimeout 只约束请求头读取（防 Slowloris），
@@ -60,7 +60,7 @@ func WithIdleTimeout(d time.Duration) ServerOption {
 //   - 四个超时选项均为 0 = 关闭该超时（net/http 语义，合法）；负数非法，构造期返回错误、不忽略不钳制。
 //
 // 返回的仍是标准 *http.Server，继续用 net.Listen 提前绑定端口 + contrib/basics/http 的 New(srv, ln)
-// 交给 ignite.Run 管理生命周期；本函数不启动服务、不读环境变量、不设 Addr。
+// 交给 igniti.Run 管理生命周期；本函数不启动服务、不读环境变量、不设 Addr。
 func NewServer(handler http.Handler, opts ...ServerOption) (*http.Server, error) {
 	if handler == nil {
 		handler = http.NotFoundHandler()
@@ -103,12 +103,12 @@ const (
 // 需要自定义路径或检查预算时直接调用 contrib/basics/health 的两个 Handler 自行注册。
 // mux 或 h 为 nil 会在调用时 panic（装配期尽快暴露错误）；
 // ReadinessHandler 构造失败同样 panic（默认选项下不可能失败，这里只为满足其错误返回）。
-func MountHealth(mux *http.ServeMux, h *ignite.Health) {
+func MountHealth(mux *http.ServeMux, h *igniti.Health) {
 	if mux == nil {
 		panic("web: MountHealth requires a non-nil *http.ServeMux")
 	}
 	if h == nil {
-		panic("web: MountHealth requires a non-nil *ignite.Health")
+		panic("web: MountHealth requires a non-nil *igniti.Health")
 	}
 	ready, err := health.ReadinessHandler(h)
 	if err != nil {

@@ -1,13 +1,13 @@
-# 从 lynx 迁移到 ignite
+# 从 lynx 迁移到 igniti
 
-> 目标读者：已有 lynx 应用、要迁到 ignite 的团队。
-> 本文给出：一个完整可运行的迁移示例、lynx → ignite 逐项映射、Wire 集成方式、渐进迁移桥接与它的硬边界、迁移检查清单。
+> 目标读者：已有 lynx 应用、要迁到 igniti 的团队。
+> 本文给出：一个完整可运行的迁移示例、lynx → igniti 逐项映射、Wire 集成方式、渐进迁移桥接与它的硬边界、迁移检查清单。
 
 ## 1. 装配约定：模块贡献 units，跨切面集中在装配点
 
 **没有 `Plan` / `App` 这样的装配器对象。** 装配就是普通的 Go 代码：
 
-- **模块只贡献 `[]ignite.Unit`** —— 纯运行单元。
+- **模块只贡献 `[]igniti.Unit`** —— 纯运行单元。
 - **跨切面的三件事集中在装配点显式列出**：健康检查（`WithHealth` + `h.Add`）、摘流动作（`WithDrain`）、资源关闭（`WithClosers` / `defer`）。
 
 这样做的理由和"不加胖 App"是同一条：**一个调用点就能看清这个进程跑什么、探针是什么、摘流做什么、关哪些资源**。把摘流和健康检查塞进各个模块里（无论通过 `Plan` 还是通过 lynx 的 `App`）都会让这件事变得不可推理。
@@ -42,7 +42,7 @@ func setup(app lynx.App) error {
 }
 ```
 
-ignite 侧（迁移后）：
+igniti 侧（迁移后）：
 
 ```go
 package main
@@ -57,13 +57,13 @@ import (
 	"os"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/config"
-	"github.com/deeplooplabs/ignite/contrib/messaging"
-	"github.com/deeplooplabs/ignite/contrib/messaging/memory"
-	"github.com/deeplooplabs/ignite/contrib/basics/health"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
-	"github.com/deeplooplabs/ignite/contrib/registry"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/config"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
+	"github.com/deeplooplabs/igniti/contrib/basics/health"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
+	"github.com/deeplooplabs/igniti/contrib/registry"
 )
 
 type AppConfig struct {
@@ -91,7 +91,7 @@ func run(ctx context.Context) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
-	// 2) 被动资源：构造期同步建好，defer 释放（ignite.Run 返回后逆序执行）
+	// 2) 被动资源：构造期同步建好，defer 释放（igniti.Run 返回后逆序执行）
 	db, err := sql.Open("postgres", cfg.DatabaseDSN)
 	if err != nil {
 		return err
@@ -136,7 +136,7 @@ func run(ctx context.Context) error {
 	}
 
 	// 5) 跨切面的东西集中在装配点：探针、路由、运行单元
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	_ = h.Add("postgres", db.PingContext)
 
 	mux := http.NewServeMux()
@@ -148,25 +148,25 @@ func run(ctx context.Context) error {
 	}
 	mux.Handle("GET /healthz/ready", ready)
 
-	units := append([]ignite.Unit{
-		ignite.Named("http", ignitehttp.New(&http.Server{Handler: mux}, ln)),
-		ignite.Named("registrar", reg), // Registrar 自身实现 Run/Shutdown
+	units := append([]igniti.Unit{
+		igniti.Named("http", ignitihttp.New(&http.Server{Handler: mux}, ln)),
+		igniti.Named("registrar", reg), // Registrar 自身实现 Run/Shutdown
 	}, orderUnits...)
 
 	// 6) 通电：一个调用点看清全部配置；返回时 drain 已完成、unit 全退出、closers 已关
-	return ignite.Run(ctx, units,
-		ignite.WithLogger(logger),
-		ignite.WithHealth(h),
-		ignite.WithDrainTimeout(cfg.DrainWindow),
-		ignite.WithShutdownTimeout(10*time.Second),
-		ignite.WithCloseTimeout(5*time.Second),
-		ignite.WithDrain(reg.Deregister), // 摘流动作：注销注册中心（lynx 的 Drainer 自动挂载 → 显式一行）
-		ignite.WithClosers(orderClosers...), // 资源：所有 unit 停完之后关（消息句柄、Publishers 等）
+	return igniti.Run(ctx, units,
+		igniti.WithLogger(logger),
+		igniti.WithHealth(h),
+		igniti.WithDrainTimeout(cfg.DrainWindow),
+		igniti.WithShutdownTimeout(10*time.Second),
+		igniti.WithCloseTimeout(5*time.Second),
+		igniti.WithDrain(reg.Deregister), // 摘流动作：注销注册中心（lynx 的 Drainer 自动挂载 → 显式一行）
+		igniti.WithClosers(orderClosers...), // 资源：所有 unit 停完之后关（消息句柄、Publishers 等）
 	)
 }
 
-// 消息消费者：Group 在 Receiver 配置固定；Subscriptions 本身就是 ignite.Unit
-func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messaging.Topic, logger *slog.Logger) ([]ignite.Unit, []ignite.Closer, error) {
+// 消息消费者：Group 在 Receiver 配置固定；Subscriptions 本身就是 igniti.Unit
+func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messaging.Topic, logger *slog.Logger) ([]igniti.Unit, []igniti.Closer, error) {
 	recv := b.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "order-service"})
 	sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		topic: recv,
@@ -186,7 +186,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 	if err != nil {
 		return nil, nil, fmt.Errorf("subscribe %s: %w", topic.Logical(), err)
 	}
-	return []ignite.Unit{ignite.Named("order-consumer", sm)}, nil, nil
+	return []igniti.Unit{igniti.Named("order-consumer", sm)}, nil, nil
 }
 ```
 
@@ -199,29 +199,29 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 - `Drainer` 自动挂 `OnDrain` 消失 → `WithDrain(reg.Deregister)` 显式一行。
 - `app.HealthCheckers()` 的类型断言收集消失 → `h.Add(name, fn)` 显式注册。
 
-## 3. lynx → ignite 逐项映射
+## 3. lynx → igniti 逐项映射
 
-| lynx | ignite |
+| lynx | igniti |
 |---|---|
 | `lynx.NewRunner(setup, opts...)` | 普通 `main` + `run(ctx)` |
 | `setup(app lynx.App) error` | `run()` 里的普通代码，控制权在你手里 |
 | `app.Config().Unmarshal(&cfg)` / `GetString` | `config.Load(defaults, opts...)`（泛型，`T` 按值返回） |
-| `app.Register(svc...)` | 收集 `[]ignite.Unit` 传给 `ignite.Run` |
+| `app.Register(svc...)` | 收集 `[]igniti.Unit` 传给 `igniti.Run` |
 | `app.RegisterFactory` / `ServiceFactory` | 普通 `for` 循环 |
-| `app.OnPreStart` / `OnPostStart` | `ignite.Run` 之前的同步代码（迁移、预热） |
-| `app.OnDrain(fn)` / `Drainer` 自动挂载 | `ignite.WithDrain(fn)` |
+| `app.OnPreStart` / `OnPostStart` | `igniti.Run` 之前的同步代码（迁移、预热） |
+| `app.OnDrain(fn)` / `Drainer` 自动挂载 | `igniti.WithDrain(fn)` |
 | `app.OnPreStop` | unit 的 `Shutdown` |
-| `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `ignite.WithClosers(c)` |
-| `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
-| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/basics/http` 包名 `http`，与标准库同文件使用时加别名） |
+| `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `igniti.WithClosers(c)` |
+| `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `igniti.WithHealth(h)` |
+| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitihttp.New(srv, ln)`（`contrib/basics/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
 | `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `Publishers` |
 | `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `Subscriptions`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
-| `app.Run()` + `app.Close()` | `ignite.Run(ctx, units, opts...)` + `cancel()` |
-| 15 个 `lynx.*` 生命周期 topic | `ignite.WithEvents(sink)` + 结构化 `slog` |
+| `app.Run()` + `app.Close()` | `igniti.Run(ctx, units, opts...)` + `cancel()` |
+| 15 个 `lynx.*` 生命周期 topic | `igniti.WithEvents(sink)` + 结构化 `slog` |
 | `boot.Bootstrap`（5 个钩子切片命名类型） | Wire 在应用侧 + `defer cleanup()`（见 §4） |
-| `lynxtest.Run(t, setup, ...)` | `ignitetest.Run(t, fn)` |
+| `lynxtest.Run(t, setup, ...)` | `ignititest.Run(t, fn)` |
 
 ## 4. Wire 集成：Wire 只造依赖，装配用普通 Go 写
 
@@ -229,7 +229,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 // wire.go
 //go:build wireinject
 
-func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), error) {
+func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]igniti.Unit, func(), error) {
 	wire.Build(
 		provideDB, provideBus, provideListener, provideHTTPServer, provideRegistrar, provideSubscription,
 		newUnits, // 普通 provider：接收上面造好的依赖，显式列出 units
@@ -243,11 +243,11 @@ func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]ignite.Unit, func(), erro
 func newUnits(
 	ln net.Listener, srv *http.Server,
 	reg *registry.Registrar, sm *messaging.Subscriptions,
-) []ignite.Unit {
-	return []ignite.Unit{
-		ignite.Named("http", ignitehttp.New(srv, ln)),
-		ignite.Named("registrar", reg),
-		ignite.Named("order-consumer", sm), // Subscriptions 本身实现 Run/Shutdown
+) []igniti.Unit {
+	return []igniti.Unit{
+		igniti.Named("http", ignitihttp.New(srv, ln)),
+		igniti.Named("registrar", reg),
+		igniti.Named("order-consumer", sm), // Subscriptions 本身实现 Run/Shutdown
 	}
 }
 ```
@@ -266,28 +266,28 @@ func run(ctx context.Context) error {
 	}
 	defer cleanup() // Wire 的 cleanup 顺序天然 LIFO，与 Closer 栈一致
 
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	h.Add("postgres", db.PingContext) // 跨切面：探针、摘流、资源都在装配点，不进 Wire 图
 
-	return ignite.Run(ctx, units,
-		ignite.WithLogger(logger),
-		ignite.WithHealth(h),
-		ignite.WithDrain(reg.Deregister),
-		ignite.WithClosers(pm), // 若使用 kafka.Broker 与 Publishers：写 WithClosers(broker, pm)（LIFO 先关 pm 后关 broker）
+	return igniti.Run(ctx, units,
+		igniti.WithLogger(logger),
+		igniti.WithHealth(h),
+		igniti.WithDrain(reg.Deregister),
+		igniti.WithClosers(pm), // 若使用 kafka.Broker 与 Publishers：写 WithClosers(broker, pm)（LIFO 先关 pm 后关 broker）
 	)
 }
 ```
 
-**为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。ignite 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。
+**为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。igniti 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。
 
 ## 5. 渐进迁移桥接与它的硬边界
 
-### 5.1 还没改写的 lynx `Service` → ignite `Unit`
+### 5.1 还没改写的 lynx `Service` → igniti `Unit`
 
 ```go
-// 迁移期临时适配器（放应用仓库，不进 ignite）
-func FromLynxService(s lynx.Service) ignite.Unit {
-	return ignite.NewUnit(
+// 迁移期临时适配器（放应用仓库，不进 igniti）
+func FromLynxService(s lynx.Service) igniti.Unit {
+	return igniti.NewUnit(
 		func(ctx context.Context) error {
 			// lynx 的 Start(ctx) 阻塞；它的 ctx 取消不是停止信号（框架在 Stop 之后才 cancel），
 			// 所以真正的停止靠 Shutdown → s.Stop
@@ -302,22 +302,22 @@ func FromLynxService(s lynx.Service) ignite.Unit {
 }
 ```
 
-**硬边界：`Init(AppContext)` 是最大障碍。** lynx 组件在 `Init` 里向框架要 Config / Bus / Logger，桥接器只能给它一个 AppContext 实现——这等于把服务定位器重新引回 ignite 进程。所以规则是：
+**硬边界：`Init(AppContext)` 是最大障碍。** lynx 组件在 `Init` 里向框架要 Config / Bus / Logger，桥接器只能给它一个 AppContext 实现——这等于把服务定位器重新引回 igniti 进程。所以规则是：
 
 - `Init` 不使用 AppContext（或只读 logger）的 Service → 可直接桥接。
 - `Init` 依赖 AppContext 的 Service（HTTP server、debug、registry registrar、scheduler…）→ **必须先改成构造函数注入**，再桥接。
-- 桥接期**不要同时跑** `lynx.App.Run()` 和 `ignite.Run`——两套信号处理与关停序列会打架。要么整个进程走 lynx，要么整个进程走 ignite（被桥接的 lynx Service 只是"被托管的 unit"，不再有 lynx App）。
+- 桥接期**不要同时跑** `lynx.App.Run()` 和 `igniti.Run`——两套信号处理与关停序列会打架。要么整个进程走 lynx，要么整个进程走 igniti（被桥接的 lynx Service 只是"被托管的 unit"，不再有 lynx App）。
 
 ### 5.2 新组件先在老应用里跑（反向桥接）
 
 ```go
-func ToLynxService(u ignite.Unit) lynx.Service {
+func ToLynxService(u igniti.Unit) lynx.Service {
 	return &lynxServiceAdapter{u: u}
 }
 
-type lynxServiceAdapter struct{ u ignite.Unit }
+type lynxServiceAdapter struct{ u igniti.Unit }
 
-func (a *lynxServiceAdapter) Name() string                    { return "ignite-unit" }
+func (a *lynxServiceAdapter) Name() string                    { return "igniti-unit" }
 func (a *lynxServiceAdapter) Init(lynx.AppContext) error       { return nil } // 依赖已在构造函数里
 func (a *lynxServiceAdapter) Start(ctx context.Context) error  { return a.u.Run(ctx) }
 func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shutdown(ctx) }
@@ -328,12 +328,12 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 1. 删全局：`lynx.Get()` / `eventbus.Default()` / `slog.SetDefault` → 构造函数参数。
 2. `app.Config().GetString(...)` → 强类型 `cfg` 字段；需要动态的改 `*config.Store[T]`。
 3. 每个 `Service` → `Unit`（`Run` / `Shutdown`）；`Init` 里的依赖搬进构造函数。
-4. `OnDrain` / `Drainer` → `ignite.WithDrain(...)`。
+4. `OnDrain` / `Drainer` → `igniti.WithDrain(...)`。
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
-7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到驱动 `ConsumerConfig.Group`。
-8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
-9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
+7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `igniti.Run`；Group 移到驱动 `ConsumerConfig.Group`。
+8. `lynx.*` 事件订阅 → `igniti.WithEvents(...)` / 结构化 `slog`。
+9. `WithIsolated` / `lynxtest` → 删除，换 `ignititest`。
 10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/basics/ordered`。
 
 ## 7. 消息包版本升级速查（v0.1 `Bus` 与分支 v0.2 `Router` → 现行分层模型）
@@ -342,8 +342,8 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 
 | 旧 API（v0.1 `main` 或已废弃的 v0.2 分支） | 现行 API | 迁移要点 |
 |---|---|---|
-| `import "github.com/deeplooplabs/ignite/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"` | 目录与 module path 改为 `contrib/messaging-kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
-| `messaging.New(driver)` → `*messaging.Bus`；`ignitekafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `broker, _ := kafka.NewBroker(kafka.Config{Brokers, ...})`；`s, _ := broker.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Broker` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
+| `import "github.com/deeplooplabs/igniti/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"` | 目录与 module path 改为 `contrib/messaging-kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
+| `messaging.New(driver)` → `*messaging.Bus`；`ignitikafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `broker, _ := kafka.NewBroker(kafka.Config{Brokers, ...})`；`s, _ := broker.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Broker` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
 | `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))`（返回 `(*Broker, error)`） → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
 | `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
 | `WithGroup("g")`（订阅选项） | `kafka.ConsumerConfig{Group: "g"}` 或 `memory.ConsumerConfig{Group: "g"}` | Group 在构造 `Receiver` 时固定；同一逻辑 topic 只能 `Subscribe` 一次（不再跨调用合并 fanout）；广播用不同 Group 的不同 `Receiver` |
@@ -369,7 +369,7 @@ v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、Error
 | `WithOverflow`、`OverflowPolicy`、`OverflowBlock`/`OverflowDrop`、`WithOverflowHandler` | 删除；只保留纯背压（`WithBuffer(n)` 槽满即停拉，不丢消息） | 至少一次底座不允许框架替业务丢弃并 Ack 消息 |
 | `msg.Nack(ctx)`、`Acknowledger.Nack`、`ErrNacked` | 表达"没处理好"直接 `return err`（走同一 `ErrorHandler` 路径） | `Acknowledger` 收敛为单方法 `Ack(ctx) error`；`AckManual` 下只需显式 `msg.Ack` |
 | 29 个公开哨兵（`ErrInvalidTopic`、`ErrNil*`、`ErrPublisherClosed`、`ErrSubscriberRunning`、`ErrSubscriberClosed`、`ErrAlreadyStarted`、`ErrDuplicateTopic`、`ErrDuplicateHandle`、`ErrIsolationHandlerRequired`、`ErrNacked`、`ErrSubscriptionStopped`、`ErrInvalidReceiverStream`、`ErrPartitionOrderingUnsupported`、`ErrInvalid*`、`ErrOverflow*` 等） | 收敛为 **6 个**：`ErrClosed`、`ErrUnknownTopic`、`ErrDuplicateSubscription`、`ErrNoSubscriptions`、`ErrNotAcknowledged`、`ErrDrainTimeout`；其余返回带上下文的普通 error | 关闭类统一判断 `errors.Is(err, messaging.ErrClosed)`；参数校验错误看具体消息中的 topic 与实收参数值，不做 `errors.Is` |
-| `WithReceiverCloseTimeout(0)` 静默取默认 10s | `WithReceiverCloseTimeout(0)` 表示零预算（立即到期）；负数报错并清理句柄 | 与 ignite「显式 0 生效、不静默折叠」规则一致 |
+| `WithReceiverCloseTimeout(0)` 静默取默认 10s | `WithReceiverCloseTimeout(0)` 表示零预算（立即到期）；负数报错并清理句柄 | 与 igniti「显式 0 生效、不静默折叠」规则一致 |
 | `ConsumerConfig.AllowAutoTopicCreation`（消费端主动 `CreateTopics`） | 删除字段（消费者只探测等待，绝不主动建 topic） | 防止 topic 拼错时消费者用默认分区/副本参数建出空 topic；`ProducerConfig.AllowAutoTopicCreation` 改为普通 `bool`（去掉 `*bool` 解引用） |
 
 ### 7.4 从 `4c41c25` 类型改名升级（`Publishers` / `Subscriptions`）

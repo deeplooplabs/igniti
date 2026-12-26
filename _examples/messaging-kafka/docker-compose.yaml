@@ -6,7 +6,7 @@
 services:
   kafka:
     image: apache/kafka:3.8.1
-    container_name: ignite-example-kafka
+    container_name: igniti-example-kafka
     ports:
       - "${KAFKA_PORT:-19092}:9092" # 宿主机外部访问端口（默认 19092 对齐仓库 IT，可用 KAFKA_PORT 覆盖）
     environment:

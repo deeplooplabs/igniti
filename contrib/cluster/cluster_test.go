@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/contrib/cluster"
+	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/cluster"
 )
 
 type unitShape interface {

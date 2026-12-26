@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/cluster"
-	"github.com/deeplooplabs/ignite/contrib/registry"
+	"github.com/deeplooplabs/igniti/contrib/cluster"
+	"github.com/deeplooplabs/igniti/contrib/registry"
 )
 
 type termSpan struct {

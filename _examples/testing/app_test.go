@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/basics/health"
-	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/ignitetest"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/basics/health"
+	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/ignititest"
 )
 
 // 范式 1：用公开 clock.Fake 测时间逻辑，全程零 sleep 赌时间。
@@ -27,7 +27,7 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 
 	deps := Deps{
 		Clock:   fclk,
-		Logger:  ignitetest.Logger(t), // 日志接到 t.Log：go test -v 可见，且与普通测试并行互不污染
+		Logger:  ignititest.Logger(t), // 日志接到 t.Log：go test -v 可见，且与普通测试并行互不污染
 		OnArmed: func() { armed <- struct{}{} },
 		OnBeat:  func() { beats <- struct{}{} },
 	}
@@ -35,7 +35,7 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Config{Interval: time.Second}, deps, ignite.WithSignals(), ignite.WithLogger(deps.Logger))
+		done <- run(ctx, Config{Interval: time.Second}, deps, igniti.WithSignals(), igniti.WithLogger(deps.Logger))
 	}()
 
 	for i := 1; i <= 3; i++ {
@@ -63,10 +63,10 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 	}
 }
 
-// 范式 2：用 httptest + 同一 *ignite.Health 测探针状态机，不用真的监听端口。
-// 同时演示 ignitetest.Run 的经典定位：测试期间断言运行状态，测试结束自动取消并断言优雅退出返回 nil。
+// 范式 2：用 httptest + 同一 *igniti.Health 测探针状态机，不用真的监听端口。
+// 同时演示 ignititest.Run 的经典定位：测试期间断言运行状态，测试结束自动取消并断言优雅退出返回 nil。
 func TestHealthStatesWithHttptest(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	var backendDown atomic.Bool
 	readiness, err := health.ReadinessHandler(h) // 默认选项下不可能失败
 	if err != nil {
@@ -78,8 +78,8 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 	assertProbe(t, readiness, http.StatusServiceUnavailable, "starting", "")
 	assertProbe(t, liveness, http.StatusOK, "", "")
 
-	rec := ignitetest.Events()
-	ignitetest.Run(t, func(ctx context.Context) error {
+	rec := ignititest.Events()
+	ignititest.Run(t, func(ctx context.Context) error {
 		return run(ctx, Config{Interval: time.Hour}, Deps{
 			Health: h,
 			Clock:  clock.Real(), // 本测试 Interval=1h 不会触发心跳
@@ -89,8 +89,8 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 				}
 				return nil
 			},
-			Logger: ignitetest.Logger(t),
-		}, ignite.WithSignals(), ignite.WithEvents(rec.Sink()))
+			Logger: ignititest.Logger(t),
+		}, igniti.WithSignals(), igniti.WithEvents(rec.Sink()))
 	})
 
 	// 框架在发 EventAppRunning 之前已把 Health 置为 StateRunning，因此等到事件后状态是确定的。
@@ -104,7 +104,7 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 }
 
 // 范式 3：需要断言"关停之后"的最终状态（LIFO 顺序、收尾结果）时，自己持有 ctx/cancel 和 done channel。
-// 原因：ignitetest.Run 的 cancel 发生在 t.Cleanup 里（即测试函数体结束之后），测试函数体内拿不到停机后的状态。
+// 原因：ignititest.Run 的 cancel 发生在 t.Cleanup 里（即测试函数体结束之后），测试函数体内拿不到停机后的状态。
 func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	var (
 		mu    sync.Mutex
@@ -116,22 +116,22 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 		mu.Unlock()
 	}
 
-	evRec := ignitetest.Events()
+	evRec := ignititest.Events()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignitetest.Logger(t),
+			Logger: ignititest.Logger(t),
 			Drain:  func(context.Context) error { appendStep("drain"); return nil },
-			Closers: []ignite.Closer{
-				ignite.CloseFunc(func(context.Context) error { appendStep("close:first"); return nil }),
-				ignite.CloseFunc(func(context.Context) error { appendStep("close:second"); return nil }),
+			Closers: []igniti.Closer{
+				igniti.CloseFunc(func(context.Context) error { appendStep("close:first"); return nil }),
+				igniti.CloseFunc(func(context.Context) error { appendStep("close:second"); return nil }),
 			},
-		}, ignite.WithSignals(), ignite.WithEvents(evRec.Sink()))
+		}, igniti.WithSignals(), igniti.WithEvents(evRec.Sink()))
 	}()
 
-	// 必须等 EventAppRunning 之后再取消：ignite.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
+	// 必须等 EventAppRunning 之后再取消：igniti.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
 	evRec.Wait(t, 2*time.Second, 1)
 	cancel()
 	select {
@@ -152,23 +152,23 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	}
 
 	kinds := evRec.Kinds()
-	if len(kinds) == 0 || kinds[len(kinds)-1] != ignite.EventAppExited {
+	if len(kinds) == 0 || kinds[len(kinds)-1] != igniti.EventAppExited {
 		t.Fatalf("last event must be EventAppExited, got kinds: %v", kinds)
 	}
 }
 
-// 范式 4：预期返回错误/panic 的测试直接调用 run 断言返回值，不要套 ignitetest.Run（它会把非 nil error 当成测试失败报错）。
+// 范式 4：预期返回错误/panic 的测试直接调用 run 断言返回值，不要套 ignititest.Run（它会把非 nil error 当成测试失败报错）。
 func TestExpectedFailureAndPanicContained(t *testing.T) {
 	errBoom := errors.New("dependency permanently broken")
 
 	t.Run("error", func(t *testing.T) {
 		err := run(context.Background(), Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignitetest.Logger(t),
-			ExtraUnits: []ignite.Unit{
-				ignite.Named("broken", ignite.UnitFunc(func(context.Context) error { return errBoom })),
+			Logger: ignititest.Logger(t),
+			ExtraUnits: []igniti.Unit{
+				igniti.Named("broken", igniti.UnitFunc(func(context.Context) error { return errBoom })),
 			},
-		}, ignite.WithSignals())
+		}, igniti.WithSignals())
 		if !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "broken") {
 			t.Fatalf("run error = %v, want wrapping errBoom and unit name", err)
 		}
@@ -178,11 +178,11 @@ func TestExpectedFailureAndPanicContained(t *testing.T) {
 		// 单个 Unit panic 不会崩掉宿主测试进程：内核 recover 成带堆栈的错误并触发全应用关停。
 		err := run(context.Background(), Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignitetest.Logger(t),
-			ExtraUnits: []ignite.Unit{
-				ignite.Named("panicker", ignite.UnitFunc(func(context.Context) error { panic("kaboom") })),
+			Logger: ignititest.Logger(t),
+			ExtraUnits: []igniti.Unit{
+				igniti.Named("panicker", igniti.UnitFunc(func(context.Context) error { panic("kaboom") })),
 			},
-		}, ignite.WithSignals())
+		}, igniti.WithSignals())
 		if err == nil || !strings.Contains(err.Error(), "kaboom") {
 			t.Fatalf("expected recovered panic error containing kaboom, got: %v", err)
 		}
@@ -197,12 +197,12 @@ func TestParallelSafeWithoutGlobalRestores(t *testing.T) {
 			t.Parallel()
 			fclk := clock.NewFake(time.Unix(0, 0))
 			armed := make(chan struct{}, 4)
-			ignitetest.Run(t, func(ctx context.Context) error {
+			ignititest.Run(t, func(ctx context.Context) error {
 				return run(ctx, Config{Interval: time.Minute}, Deps{
 					Clock:   fclk,
-					Logger:  ignitetest.Logger(t),
+					Logger:  ignititest.Logger(t),
 					OnArmed: func() { armed <- struct{}{} },
-				}, ignite.WithSignals(), ignite.WithLogger(ignitetest.Logger(t)))
+				}, igniti.WithSignals(), igniti.WithLogger(ignititest.Logger(t)))
 			})
 			select {
 			case <-armed: // 确认定时器已在各自的 Fake 时钟上注册

@@ -13,16 +13,16 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	ignitegrpc "github.com/deeplooplabs/ignite/contrib/grpc"
+	ignitigrpc "github.com/deeplooplabs/igniti/contrib/grpc"
 )
 
-// 不 import ignite：用结构化接口断言证明满足 Unit 形状。
+// 不 import igniti：用结构化接口断言证明满足 Unit 形状。
 type unitShape interface {
 	Run(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
 
-var _ unitShape = (*ignitegrpc.Unit)(nil)
+var _ unitShape = (*ignitigrpc.Unit)(nil)
 
 // jsonCodec 让测试不需要 protoc 生成代码即可测真实 gRPC 收发。
 type jsonCodec struct{}
@@ -67,7 +67,7 @@ func echoSayHandler(srv any, ctx context.Context, dec func(any) error, intercept
 	return interceptor(ctx, in, info, handler)
 }
 
-func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, error)) (*ignitegrpc.Unit, net.Listener, *grpc.ClientConn, chan error) {
+func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, error)) (*ignitigrpc.Unit, net.Listener, *grpc.ClientConn, chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -75,7 +75,7 @@ func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, e
 	}
 	srv := grpc.NewServer(grpc.ForceServerCodec(jsonCodec{}))
 	srv.RegisterService(&echoDesc, &echoImpl{fn: fn})
-	u := ignitegrpc.New(srv, ln)
+	u := ignitigrpc.New(srv, ln)
 
 	conn, err := grpc.NewClient("passthrough:///"+ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -224,10 +224,10 @@ func TestUnit_BudgetExpiryForcesStop(t *testing.T) {
 }
 
 func TestUnit_RequiresServerAndListener(t *testing.T) {
-	if err := ignitegrpc.New(nil, nil).Run(context.Background()); err == nil {
+	if err := ignitigrpc.New(nil, nil).Run(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := ignitegrpc.New(nil, nil).Shutdown(context.Background()); err != nil {
+	if err := ignitigrpc.New(nil, nil).Shutdown(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

@@ -1,3 +1,3 @@
-module github.com/deeplooplabs/ignite/contrib/registry
+module github.com/deeplooplabs/igniti/contrib/registry
 
 go 1.25

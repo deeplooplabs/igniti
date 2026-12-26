@@ -23,7 +23,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 )
 
 // MetadataOffset 是 memory 写入 Message.Metadata 的日志位点键（int64）。
@@ -58,7 +58,7 @@ type ConsumerConfig struct {
 	// memory 允许空字符串作为组名（注意：Kafka 要求非空 Group，跨驱动代码应始终显式给出非空 Group）。
 	Group string
 	// StartFromLatest 决定该 Group 首次创建时的起始位置：
-	// false（默认，对齐 ignite Kafka 配置默认 earliest）从最早保留的日志开始读；true 从最新位置开始读。
+	// false（默认，对齐 igniti Kafka 配置默认 earliest）从最早保留的日志开始读；true 从最新位置开始读。
 	// 只对首次创建的 Group 生效，已存在 Group 总是从上次提交的进度继续。
 	StartFromLatest bool
 }

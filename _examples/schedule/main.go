@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/contrib/schedule"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/schedule"
 )
 
 // memLocker 是 schedule.Locker 的内存演示实现。
@@ -130,7 +130,7 @@ func buildScheduler(cfg Config, deps Deps) (*schedule.Scheduler, error) {
 	return sched, nil
 }
 
-func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...ignite.Option) error {
+func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...igniti.Option) error {
 	if deps.Logger == nil {
 		deps.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
@@ -138,15 +138,15 @@ func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...ignite.Option)
 	if err != nil {
 		return err
 	}
-	opts := []ignite.Option{
-		ignite.WithLogger(deps.Logger),
+	opts := []igniti.Option{
+		igniti.WithLogger(deps.Logger),
 		// 停止语义：Shutdown 停止新触发、取消任务 ctx 并等在途任务退出；预算就是 ShutdownTimeout。
 		// 因此必须给 ShutdownTimeout 留出大于常见任务收尾时间的余量（示例默认 10s）。
-		ignite.WithShutdownTimeout(10 * time.Second),
-		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
+		igniti.WithShutdownTimeout(10 * time.Second),
+		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
-	return ignite.Run(ctx, []ignite.Unit{ignite.Named("scheduler", sched)}, opts...)
+	return igniti.Run(ctx, []igniti.Unit{igniti.Named("scheduler", sched)}, opts...)
 }
 
 func main() {

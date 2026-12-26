@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/clock"
 )
 
 // ElectOption 配置 MemoryElector。

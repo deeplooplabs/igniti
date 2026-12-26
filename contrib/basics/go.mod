@@ -1,5 +1,5 @@
-module github.com/deeplooplabs/ignite/contrib/basics
+module github.com/deeplooplabs/igniti/contrib/basics
 
 go 1.25
 
-require github.com/deeplooplabs/ignite v0.1.0
+require github.com/deeplooplabs/igniti v0.1.0

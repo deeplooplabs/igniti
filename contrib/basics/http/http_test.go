@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
 )
 
-// 不 import ignite：用结构化接口断言即可证明满足 Unit 形状。
+// 不 import igniti：用结构化接口断言即可证明满足 Unit 形状。
 type unitShape interface {
 	Run(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
 
-var _ unitShape = (*ignitehttp.Unit)(nil)
+var _ unitShape = (*ignitihttp.Unit)(nil)
 
 func TestNew_ServeAndShutdown(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -29,7 +29,7 @@ func TestNew_ServeAndShutdown(t *testing.T) {
 	mux.HandleFunc("GET /", func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		_, _ = w.Write([]byte("hello"))
 	})
-	unit := ignitehttp.New(&nethttp.Server{Handler: mux}, ln)
+	unit := ignitihttp.New(&nethttp.Server{Handler: mux}, ln)
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- unit.Run(context.Background()) }()
@@ -66,10 +66,10 @@ func TestNew_ServeAndShutdown(t *testing.T) {
 }
 
 func TestNew_RequiresServerAndListener(t *testing.T) {
-	if err := ignitehttp.New(nil, nil).Run(context.Background()); err == nil {
+	if err := ignitihttp.New(nil, nil).Run(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := ignitehttp.New(nil, nil).Shutdown(context.Background()); err != nil {
+	if err := ignitihttp.New(nil, nil).Shutdown(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

@@ -1,10 +1,10 @@
 // Package log 提供 slog 日志接线件：显式 Config 构造 handler、静态/动态级别解析、
-// 输出端 Flushable 适配与结构化 Closer（满足 ignite.Closer），以及请求级日志属性
+// 输出端 Flushable 适配与结构化 Closer（满足 igniti.Closer），以及请求级日志属性
 // 的上下文传播（WithAttrs / AttrsFrom / NewAttrsHandler）。
 //
-// 边界（与 ignite 核心一致）：
-//   - 不 import 核心 ignite，零第三方依赖，仅标准库。包名为 log，import 时建议起别名：
-//     ignitelog "github.com/deeplooplabs/ignite/contrib/basics/log"。
+// 边界（与 igniti 核心一致）：
+//   - 不 import 核心 igniti，零第三方依赖，仅标准库。包名为 log，import 时建议起别名：
+//     ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"。
 //   - 不读环境变量、不读 os.Args、不读配置文件：所有输入由调用方通过 Config 显式传入；
 //     不调用 slog.SetDefault，不提供 logger-in-ctx（logger 是应用级单例，走构造参数/依赖注入）。
 //     请求级 []slog.Attr 仍走 context（ctx 只放 request-scoped 数据）。
@@ -15,16 +15,16 @@
 //
 // 典型接线：
 //
-//	h, flush, err := ignitelog.NewHandler(ignitelog.StdlibJSON, ignitelog.Config{
+//	h, flush, err := ignitilog.NewHandler(ignitilog.StdlibJSON, ignitilog.Config{
 //		Level:  "info",
 //		Writer: os.Stderr,
 //	})
 //	if err != nil {
 //		return err
 //	}
-//	logger := slog.New(ignitelog.NewAttrsHandler(h))
-//	// 关停时刷出（或交给框架：ignite.WithClosers(ignitelog.Closer{F: flush})）
-//	defer func() { _ = ignitelog.Closer{F: flush}.Close(context.Background()) }()
+//	logger := slog.New(ignitilog.NewAttrsHandler(h))
+//	// 关停时刷出（或交给框架：igniti.WithClosers(ignitilog.Closer{F: flush})）
+//	defer func() { _ = ignitilog.Closer{F: flush}.Close(context.Background()) }()
 package log
 
 import (

@@ -1,4 +1,4 @@
-package ignite_test
+package igniti_test
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/ignitetest"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/ignititest"
 )
 
 var discardLog = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -59,8 +59,8 @@ func waitFor(t testing.TB, timeout time.Duration, cond func() bool) {
 }
 
 // blockingUnit 运行到 ctx 取消，并把生命周期记进 order。
-func blockingUnit(o *order, name string) ignite.Unit {
-	return ignite.Named(name, ignite.NewUnit(
+func blockingUnit(o *order, name string) igniti.Unit {
+	return igniti.Named(name, igniti.NewUnit(
 		func(ctx context.Context) error {
 			o.add(name + ":run")
 			<-ctx.Done()
@@ -75,14 +75,14 @@ func blockingUnit(o *order, name string) ignite.Unit {
 }
 
 func TestRun_NoUnits(t *testing.T) {
-	err := ignite.Run(context.Background(), nil, ignite.WithSignals())
-	if !errors.Is(err, ignite.ErrNoUnits) {
+	err := igniti.Run(context.Background(), nil, igniti.WithSignals())
+	if !errors.Is(err, igniti.ErrNoUnits) {
 		t.Fatalf("Run() = %v, want ErrNoUnits", err)
 	}
 }
 
 func TestRun_NilUnit(t *testing.T) {
-	err := ignite.Run(context.Background(), []ignite.Unit{nil}, ignite.WithSignals())
+	err := igniti.Run(context.Background(), []igniti.Unit{nil}, igniti.WithSignals())
 	if err == nil || !strings.Contains(err.Error(), "units[0] is nil") {
 		t.Fatalf("Run() = %v, want nil-unit error", err)
 	}
@@ -90,14 +90,14 @@ func TestRun_NilUnit(t *testing.T) {
 
 func TestRun_NaturalCompletion(t *testing.T) {
 	var shutdowns atomic.Int32
-	newOne := func() ignite.Unit {
-		return ignite.NewUnit(
+	newOne := func() igniti.Unit {
+		return igniti.NewUnit(
 			func(ctx context.Context) error { return nil },
 			func(ctx context.Context) error { shutdowns.Add(1); return nil },
 		)
 	}
 
-	if err := ignite.Run(context.Background(), []ignite.Unit{newOne(), newOne()}, ignite.WithSignals()); err != nil {
+	if err := igniti.Run(context.Background(), []igniti.Unit{newOne(), newOne()}, igniti.WithSignals()); err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
 	if got := shutdowns.Load(); got != 2 {
@@ -109,17 +109,17 @@ func TestRun_UnitFailureTriggersShutdown(t *testing.T) {
 	sentinel := errors.New("boom")
 	var o order
 
-	failing := ignite.Named("failing", ignite.NewUnit(
+	failing := igniti.Named("failing", igniti.NewUnit(
 		func(ctx context.Context) error { return sentinel },
 		func(ctx context.Context) error { o.add("failing:shutdown"); return nil },
 	))
 
 	start := time.Now()
-	err := ignite.Run(context.Background(),
-		[]ignite.Unit{failing, blockingUnit(&o, "other")},
-		ignite.WithSignals(),
-		ignite.WithDrainTimeout(300*time.Millisecond), // 异常路径必须跳过窗口
-		ignite.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
+	err := igniti.Run(context.Background(),
+		[]igniti.Unit{failing, blockingUnit(&o, "other")},
+		igniti.WithSignals(),
+		igniti.WithDrainTimeout(300*time.Millisecond), // 异常路径必须跳过窗口
+		igniti.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
 	)
 	elapsed := time.Since(start)
 
@@ -138,12 +138,12 @@ func TestRun_UnitFailureTriggersShutdown(t *testing.T) {
 }
 
 func TestRun_PanicRecovered(t *testing.T) {
-	panicky := ignite.Named("panicky", ignite.NewUnit(
+	panicky := igniti.Named("panicky", igniti.NewUnit(
 		func(ctx context.Context) error { panic("kaboom") },
 		nil,
 	))
 
-	err := ignite.Run(context.Background(), []ignite.Unit{panicky}, ignite.WithSignals())
+	err := igniti.Run(context.Background(), []igniti.Unit{panicky}, igniti.WithSignals())
 	if err == nil {
 		t.Fatal("Run() = nil, want panic error")
 	}
@@ -161,14 +161,14 @@ func TestRun_GracefulOrderAndDrainWindow(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- ignite.Run(ctx,
-			[]ignite.Unit{blockingUnit(&o, "a"), blockingUnit(&o, "b")},
-			ignite.WithSignals(),
-			ignite.WithDrainTimeout(30*time.Millisecond),
-			ignite.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
-			ignite.WithClosers(
-				ignite.CloseFunc(func(ctx context.Context) error { o.add("close1"); return nil }),
-				ignite.CloseFunc(func(ctx context.Context) error { o.add("close2"); return nil }),
+		done <- igniti.Run(ctx,
+			[]igniti.Unit{blockingUnit(&o, "a"), blockingUnit(&o, "b")},
+			igniti.WithSignals(),
+			igniti.WithDrainTimeout(30*time.Millisecond),
+			igniti.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
+			igniti.WithClosers(
+				igniti.CloseFunc(func(ctx context.Context) error { o.add("close1"); return nil }),
+				igniti.CloseFunc(func(ctx context.Context) error { o.add("close2"); return nil }),
 			),
 		)
 	}()
@@ -212,10 +212,10 @@ func TestRun_DrainTimeoutZeroDoesNotWait(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- ignite.Run(ctx,
-			[]ignite.Unit{blockingUnit(&o, "a")},
-			ignite.WithSignals(),
-			ignite.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
+		done <- igniti.Run(ctx,
+			[]igniti.Unit{blockingUnit(&o, "a")},
+			igniti.WithSignals(),
+			igniti.WithDrain(func(ctx context.Context) error { o.add("drain"); return nil }),
 		)
 	}()
 
@@ -236,11 +236,11 @@ func TestRun_DrainTimeoutZeroDoesNotWait(t *testing.T) {
 func TestRun_ShutdownExactlyOnce(t *testing.T) {
 	var early, late atomic.Int32
 
-	earlyUnit := ignite.Named("early", ignite.NewUnit(
+	earlyUnit := igniti.Named("early", igniti.NewUnit(
 		func(ctx context.Context) error { return nil }, // 立刻返回
 		func(ctx context.Context) error { early.Add(1); return nil },
 	))
-	lateUnit := ignite.Named("late", ignite.NewUnit(
+	lateUnit := igniti.Named("late", igniti.NewUnit(
 		func(ctx context.Context) error { <-ctx.Done(); return nil },
 		func(ctx context.Context) error { late.Add(1); return nil },
 	))
@@ -248,7 +248,7 @@ func TestRun_ShutdownExactlyOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{earlyUnit, lateUnit}, ignite.WithSignals())
+		done <- igniti.Run(ctx, []igniti.Unit{earlyUnit, lateUnit}, igniti.WithSignals())
 	}()
 
 	time.Sleep(20 * time.Millisecond) // 让 early 先自然返回
@@ -265,7 +265,7 @@ func TestRun_ShutdownExactlyOnce(t *testing.T) {
 }
 
 func TestRun_BoundedWhenUnitIgnoresShutdown(t *testing.T) {
-	stuck := ignite.NewUnit(
+	stuck := igniti.NewUnit(
 		func(ctx context.Context) error { select {} }, // 永不返回，忽略 ctx
 		func(ctx context.Context) error { select {} }, // Shutdown 也卡死
 	)
@@ -277,10 +277,10 @@ func TestRun_BoundedWhenUnitIgnoresShutdown(t *testing.T) {
 	}()
 
 	start := time.Now()
-	err := ignite.Run(ctx, []ignite.Unit{stuck},
-		ignite.WithSignals(),
-		ignite.WithShutdownTimeout(50*time.Millisecond),
-		ignite.WithCloseTimeout(50*time.Millisecond),
+	err := igniti.Run(ctx, []igniti.Unit{stuck},
+		igniti.WithSignals(),
+		igniti.WithShutdownTimeout(50*time.Millisecond),
+		igniti.WithCloseTimeout(50*time.Millisecond),
 	)
 	elapsed := time.Since(start)
 
@@ -297,7 +297,7 @@ func TestRun_BoundedWhenUnitIgnoresShutdown(t *testing.T) {
 
 func TestRun_PreCanceledContextFailsFast(t *testing.T) {
 	var ran atomic.Bool
-	u := ignite.UnitFunc(func(ctx context.Context) error {
+	u := igniti.UnitFunc(func(ctx context.Context) error {
 		ran.Store(true)
 		return nil
 	})
@@ -305,7 +305,7 @@ func TestRun_PreCanceledContextFailsFast(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // 调用 Run 之前已取消
 
-	err := ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals())
+	err := igniti.Run(ctx, []igniti.Unit{u}, igniti.WithSignals())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run(已取消 ctx) = %v, want context.Canceled", err)
 	}
@@ -316,7 +316,7 @@ func TestRun_PreCanceledContextFailsFast(t *testing.T) {
 
 func TestRun_CanceledNormalized(t *testing.T) {
 	started := make(chan struct{})
-	u := ignite.NewUnit(
+	u := igniti.NewUnit(
 		func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
@@ -327,7 +327,7 @@ func TestRun_CanceledNormalized(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals()) }()
+	go func() { done <- igniti.Run(ctx, []igniti.Unit{u}, igniti.WithSignals()) }()
 	<-started
 	cancel()
 
@@ -340,7 +340,7 @@ func TestRun_CausePropagation(t *testing.T) {
 	sentinel := errors.New("disk full")
 	var gotCause error
 
-	watcher := ignite.NewUnit(
+	watcher := igniti.NewUnit(
 		func(ctx context.Context) error {
 			<-ctx.Done()
 			gotCause = context.Cause(ctx)
@@ -348,9 +348,9 @@ func TestRun_CausePropagation(t *testing.T) {
 		},
 		nil,
 	)
-	failing := ignite.NewUnit(func(ctx context.Context) error { return sentinel }, nil)
+	failing := igniti.NewUnit(func(ctx context.Context) error { return sentinel }, nil)
 
-	err := ignite.Run(context.Background(), []ignite.Unit{failing, watcher}, ignite.WithSignals())
+	err := igniti.Run(context.Background(), []igniti.Unit{failing, watcher}, igniti.WithSignals())
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("Run() = %v, want wrapped %v", err, sentinel)
 	}
@@ -366,7 +366,7 @@ func TestRun_CallerCancelCauseReturned(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")}, ignite.WithSignals())
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")}, igniti.WithSignals())
 	}()
 
 	waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
@@ -379,16 +379,16 @@ func TestRun_CallerCancelCauseReturned(t *testing.T) {
 }
 
 func TestRun_EventsSequence(t *testing.T) {
-	rec := ignitetest.Events()
+	rec := ignititest.Events()
 	var o order
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx,
-			[]ignite.Unit{blockingUnit(&o, "a"), blockingUnit(&o, "b")},
-			ignite.WithSignals(),
-			ignite.WithEvents(rec.Sink()),
+		done <- igniti.Run(ctx,
+			[]igniti.Unit{blockingUnit(&o, "a"), blockingUnit(&o, "b")},
+			igniti.WithSignals(),
+			igniti.WithEvents(rec.Sink()),
 		)
 	}()
 
@@ -402,14 +402,14 @@ func TestRun_EventsSequence(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("没有收到任何事件")
 	}
-	if all[0].Kind != ignite.EventAppRunning {
+	if all[0].Kind != igniti.EventAppRunning {
 		t.Errorf("首个事件 = %v, want app.running", all[0].Kind)
 	}
-	if last := all[len(all)-1]; last.Kind != ignite.EventAppExited {
+	if last := all[len(all)-1]; last.Kind != igniti.EventAppExited {
 		t.Errorf("末个事件 = %v, want app.exited", last.Kind)
 	}
 
-	idx := func(k ignite.EventKind) int {
+	idx := func(k igniti.EventKind) int {
 		for i, ev := range all {
 			if ev.Kind == k {
 				return i
@@ -417,7 +417,7 @@ func TestRun_EventsSequence(t *testing.T) {
 		}
 		return -1
 	}
-	draining, stopping, closing, exited := idx(ignite.EventAppDraining), idx(ignite.EventAppStopping), idx(ignite.EventAppClosing), idx(ignite.EventAppExited)
+	draining, stopping, closing, exited := idx(igniti.EventAppDraining), idx(igniti.EventAppStopping), idx(igniti.EventAppClosing), idx(igniti.EventAppExited)
 	if draining < 0 || stopping < 0 || closing < 0 || exited < 0 {
 		t.Fatalf("缺少应用级事件：%v", rec.Kinds())
 	}
@@ -428,13 +428,13 @@ func TestRun_EventsSequence(t *testing.T) {
 	var starts, exits, shutdowns, shutdownDone int
 	for _, ev := range all {
 		switch ev.Kind {
-		case ignite.EventUnitStart:
+		case igniti.EventUnitStart:
 			starts++
-		case ignite.EventUnitExit:
+		case igniti.EventUnitExit:
 			exits++
-		case ignite.EventUnitShutdown:
+		case igniti.EventUnitShutdown:
 			shutdowns++
-		case ignite.EventUnitShutdownDone:
+		case igniti.EventUnitShutdownDone:
 			shutdownDone++
 		}
 	}
@@ -444,18 +444,18 @@ func TestRun_EventsSequence(t *testing.T) {
 
 	// 顺序保证：所有 UnitStart 在 AppDraining 之前；所有 UnitShutdown 在 AppStopping 之后、AppClosing 之前。
 	for i, ev := range all {
-		if ev.Kind == ignite.EventUnitStart && i > idx(ignite.EventAppDraining) {
+		if ev.Kind == igniti.EventUnitStart && i > idx(igniti.EventAppDraining) {
 			t.Errorf("UnitStart 出现在 AppDraining 之后")
 		}
-		if ev.Kind == ignite.EventUnitShutdown && (i < stopping || i > closing) {
+		if ev.Kind == igniti.EventUnitShutdown && (i < stopping || i > closing) {
 			t.Errorf("UnitShutdown 出现在 [%d, %d] 区间之外：i=%d", stopping, closing, i)
 		}
 	}
 }
 
 func TestRun_HealthStateTransitions(t *testing.T) {
-	h := ignite.NewHealth()
-	if h.State() != ignite.StateStarting {
+	h := igniti.NewHealth()
+	if h.State() != igniti.StateStarting {
 		t.Fatalf("初始状态 = %v, want starting", h.State())
 	}
 
@@ -463,12 +463,12 @@ func TestRun_HealthStateTransitions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
-			ignite.WithSignals(), ignite.WithHealth(h))
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")},
+			igniti.WithSignals(), igniti.WithHealth(h))
 	}()
 
 	waitFor(t, time.Second, func() bool { return o.indexOf("a:run") >= 0 })
-	if h.State() != ignite.StateRunning {
+	if h.State() != igniti.StateRunning {
 		t.Errorf("运行中状态 = %v, want running", h.State())
 	}
 
@@ -476,22 +476,22 @@ func TestRun_HealthStateTransitions(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
-	if h.State() != ignite.StateDraining {
+	if h.State() != igniti.StateDraining {
 		t.Errorf("关停后状态 = %v, want draining（单向不可回退）", h.State())
 	}
 }
 
 func TestUnitFuncAndNamed(t *testing.T) {
-	u := ignite.UnitFunc(func(ctx context.Context) error { return nil })
+	u := igniti.UnitFunc(func(ctx context.Context) error { return nil })
 	if err := u.Shutdown(context.Background()); err != nil {
 		t.Fatalf("UnitFunc 的 Shutdown 应为 no-op，实际 %v", err)
 	}
 
-	named := ignite.Named("x", u)
+	named := igniti.Named("x", u)
 	if err := named.Run(context.Background()); err != nil {
 		t.Fatalf("Named.Run() = %v", err)
 	}
-	if got := ignite.Named("x", nil); got != nil {
+	if got := igniti.Named("x", nil); got != nil {
 		t.Errorf("Named(name, nil) = %v, want nil", got)
 	}
 }
@@ -502,11 +502,11 @@ func TestRun_DrainBudgetParallelAndFuncTimeout(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
-				ignite.WithSignals(), ignite.WithLogger(discardLog),
-				ignite.WithDrainTimeout(0),
-				ignite.WithDrainFuncTimeout(40*time.Millisecond),
-				ignite.WithDrain(func(dctx context.Context) error {
+			done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")},
+				igniti.WithSignals(), igniti.WithLogger(discardLog),
+				igniti.WithDrainTimeout(0),
+				igniti.WithDrainFuncTimeout(40*time.Millisecond),
+				igniti.WithDrain(func(dctx context.Context) error {
 					<-dctx.Done() // 模拟卡到预算到期的注销动作
 					return dctx.Err()
 				}),
@@ -530,11 +530,11 @@ func TestRun_DrainBudgetParallelAndFuncTimeout(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
-				ignite.WithSignals(), ignite.WithLogger(discardLog),
-				ignite.WithDrainTimeout(100*time.Millisecond),
-				ignite.WithDrainFuncTimeout(500*time.Millisecond),
-				ignite.WithDrain(func(dctx context.Context) error {
+			done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")},
+				igniti.WithSignals(), igniti.WithLogger(discardLog),
+				igniti.WithDrainTimeout(100*time.Millisecond),
+				igniti.WithDrainFuncTimeout(500*time.Millisecond),
+				igniti.WithDrain(func(dctx context.Context) error {
 					select {
 					case <-time.After(150 * time.Millisecond):
 						return nil
@@ -570,11 +570,11 @@ func TestRun_DrainBudgetParallelAndFuncTimeout(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
-				ignite.WithSignals(), ignite.WithLogger(discardLog),
-				ignite.WithDrainTimeout(0),
-				ignite.WithDrainFuncTimeout(0),
-				ignite.WithDrain(func(dctx context.Context) error {
+			done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")},
+				igniti.WithSignals(), igniti.WithLogger(discardLog),
+				igniti.WithDrainTimeout(0),
+				igniti.WithDrainFuncTimeout(0),
+				igniti.WithDrain(func(dctx context.Context) error {
 					defer fnReturned.Done()
 					<-release
 					return nil
@@ -599,11 +599,11 @@ func TestRun_NegativeTimeoutIgnored(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit(&o, "a")},
-			ignite.WithSignals(), ignite.WithLogger(discardLog),
-			ignite.WithDrainTimeout(-10*time.Millisecond),
-			ignite.WithDrainFuncTimeout(-1), // 负数应忽略，保持默认 3s，因此 60ms 的 drain 函数会完整跑完
-			ignite.WithDrain(func(dctx context.Context) error {
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit(&o, "a")},
+			igniti.WithSignals(), igniti.WithLogger(discardLog),
+			igniti.WithDrainTimeout(-10*time.Millisecond),
+			igniti.WithDrainFuncTimeout(-1), // 负数应忽略，保持默认 3s，因此 60ms 的 drain 函数会完整跑完
+			igniti.WithDrain(func(dctx context.Context) error {
 				select {
 				case <-time.After(60 * time.Millisecond):
 					o.add("drain-done")
@@ -628,7 +628,7 @@ func TestRun_ShutdownTimeoutExplicitZero(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	started := make(chan struct{})
-	u := ignite.NewUnit(
+	u := igniti.NewUnit(
 		func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
@@ -643,9 +643,9 @@ func TestRun_ShutdownTimeoutExplicitZero(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{u},
-			ignite.WithSignals(), ignite.WithLogger(discardLog),
-			ignite.WithShutdownTimeout(0))
+		done <- igniti.Run(ctx, []igniti.Unit{u},
+			igniti.WithSignals(), igniti.WithLogger(discardLog),
+			igniti.WithShutdownTimeout(0))
 	}()
 	<-started
 
@@ -666,7 +666,7 @@ func TestRun_GracefulCausePassedToUnits(t *testing.T) {
 	causeCh := make(chan error, 1)
 	started := make(chan struct{})
 
-	u := ignite.UnitFunc(func(ctx context.Context) error {
+	u := igniti.UnitFunc(func(ctx context.Context) error {
 		close(started) // 确保 unit 已在 Run 内运行后再触发外部取消
 		<-ctx.Done()
 		causeCh <- context.Cause(ctx)
@@ -675,7 +675,7 @@ func TestRun_GracefulCausePassedToUnits(t *testing.T) {
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ignite.Run(ctx, []ignite.Unit{u}, ignite.WithSignals(), ignite.WithLogger(discardLog)) }()
+	go func() { done <- igniti.Run(ctx, []igniti.Unit{u}, igniti.WithSignals(), igniti.WithLogger(discardLog)) }()
 	<-started
 	cancel(myReason)
 
@@ -694,7 +694,7 @@ func TestRun_GracefulCausePassedToUnits(t *testing.T) {
 
 func TestRun_SelfCanceledErrorDuringDrainNotSwallowed(t *testing.T) {
 	release := make(chan struct{})
-	u := ignite.UnitFunc(func(ctx context.Context) error {
+	u := igniti.UnitFunc(func(ctx context.Context) error {
 		select {
 		case <-release:
 			// workCtx 尚未取消时，unit 因自身内部原因返回包装过的 Canceled：必须视为真失败
@@ -707,10 +707,10 @@ func TestRun_SelfCanceledErrorDuringDrainNotSwallowed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{u},
-			ignite.WithSignals(), ignite.WithLogger(discardLog),
-			ignite.WithDrainTimeout(60*time.Millisecond), // 留足 drain 窗口让 unit 先返回
-			ignite.WithDrain(func(dctx context.Context) error {
+		done <- igniti.Run(ctx, []igniti.Unit{u},
+			igniti.WithSignals(), igniti.WithLogger(discardLog),
+			igniti.WithDrainTimeout(60*time.Millisecond), // 留足 drain 窗口让 unit 先返回
+			igniti.WithDrain(func(dctx context.Context) error {
 				close(release)
 				return nil
 			}),
@@ -727,13 +727,13 @@ func TestRun_SelfCanceledErrorDuringDrainNotSwallowed(t *testing.T) {
 
 func TestRun_BudgetBoundaryNoFalseTimeout(t *testing.T) {
 	for iter := 0; iter < 25; iter++ {
-		units := make([]ignite.Unit, 8)
+		units := make([]igniti.Unit, 8)
 		for i := range units {
 			if i%2 == 0 {
 				// 提前自然完成的 unit（触发前已退出）
-				units[i] = ignite.UnitFunc(func(ctx context.Context) error { return nil })
+				units[i] = igniti.UnitFunc(func(ctx context.Context) error { return nil })
 			} else {
-				units[i] = ignite.NewUnit(
+				units[i] = igniti.NewUnit(
 					func(ctx context.Context) error {
 						<-ctx.Done()
 						return ctx.Err()
@@ -745,7 +745,7 @@ func TestRun_BudgetBoundaryNoFalseTimeout(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- ignite.Run(ctx, units, ignite.WithSignals(), ignite.WithLogger(discardLog))
+			done <- igniti.Run(ctx, units, igniti.WithSignals(), igniti.WithLogger(discardLog))
 		}()
 		// 给部分 goroutine 先启动/退出的交错时间，然后取消
 		time.Sleep(time.Duration(iter%5+1) * time.Millisecond)
@@ -759,21 +759,21 @@ func TestRun_BudgetBoundaryNoFalseTimeout(t *testing.T) {
 func TestRun_NoEventsAfterExited(t *testing.T) {
 	release := make(chan struct{})
 	runReturned := make(chan struct{})
-	u := ignite.UnitFunc(func(ctx context.Context) error {
+	u := igniti.UnitFunc(func(ctx context.Context) error {
 		defer close(runReturned)
 		<-release // 忽略 workCtx 取消，超出 ShutdownTimeout
 		return nil
 	})
 
-	rec := ignitetest.Events()
+	rec := ignititest.Events()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{u},
-			ignite.WithSignals(), ignite.WithLogger(discardLog),
-			ignite.WithShutdownTimeout(30*time.Millisecond),
-			ignite.WithCloseTimeout(30*time.Millisecond),
-			ignite.WithEvents(rec.Sink()),
+		done <- igniti.Run(ctx, []igniti.Unit{u},
+			igniti.WithSignals(), igniti.WithLogger(discardLog),
+			igniti.WithShutdownTimeout(30*time.Millisecond),
+			igniti.WithCloseTimeout(30*time.Millisecond),
+			igniti.WithEvents(rec.Sink()),
 		)
 	}()
 	time.Sleep(10 * time.Millisecond)
@@ -784,7 +784,7 @@ func TestRun_NoEventsAfterExited(t *testing.T) {
 		t.Fatal("卡死 unit 应导致超时错误")
 	}
 	all := rec.All()
-	if len(all) == 0 || all[len(all)-1].Kind != ignite.EventAppExited {
+	if len(all) == 0 || all[len(all)-1].Kind != igniti.EventAppExited {
 		t.Fatalf("Run 返回时最后一个事件应为 AppExited，实际 %v", rec.Kinds())
 	}
 	n := len(all)
@@ -793,26 +793,26 @@ func TestRun_NoEventsAfterExited(t *testing.T) {
 	<-runReturned
 	time.Sleep(50 * time.Millisecond)
 
-	if after := rec.All(); len(after) != n || after[len(after)-1].Kind != ignite.EventAppExited {
+	if after := rec.All(); len(after) != n || after[len(after)-1].Kind != igniti.EventAppExited {
 		t.Fatalf("Run 返回后 sink 不应再收到迟到事件：之前 %d 个，之后 %d 个，Kinds=%v", n, len(after), rec.Kinds())
 	}
 }
 
 func TestRun_SinksSerializedAndGroupedOrder(t *testing.T) {
 	const n = 20
-	var events []ignite.Event // 故意不加锁：验证框架串行调用 sink（-race 下若并发调用会立刻报 race）
+	var events []igniti.Event // 故意不加锁：验证框架串行调用 sink（-race 下若并发调用会立刻报 race）
 
-	sink := func(ev ignite.Event) {
+	sink := func(ev igniti.Event) {
 		time.Sleep(10 * time.Microsecond) // 拉长 sink 占用时间，放大并发调用的可观测性
 		events = append(events, ev)
 	}
 
-	units := make([]ignite.Unit, n)
+	units := make([]igniti.Unit, n)
 	for i := range units {
-		units[i] = ignite.Named(fmt.Sprintf("u%02d", i), ignite.UnitFunc(func(ctx context.Context) error { return nil }))
+		units[i] = igniti.Named(fmt.Sprintf("u%02d", i), igniti.UnitFunc(func(ctx context.Context) error { return nil }))
 	}
-	if err := ignite.Run(context.Background(), units,
-		ignite.WithSignals(), ignite.WithLogger(discardLog), ignite.WithEvents(sink)); err != nil {
+	if err := igniti.Run(context.Background(), units,
+		igniti.WithSignals(), igniti.WithLogger(discardLog), igniti.WithEvents(sink)); err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
 
@@ -823,34 +823,34 @@ func TestRun_SinksSerializedAndGroupedOrder(t *testing.T) {
 	if len(events) != wantLen {
 		t.Fatalf("事件总数 = %d, want %d", len(events), wantLen)
 	}
-	assertKind := func(i int, k ignite.EventKind) {
+	assertKind := func(i int, k igniti.EventKind) {
 		t.Helper()
 		if events[i].Kind != k {
 			t.Fatalf("events[%d].Kind = %v, want %v（序列：%v）", i, events[i].Kind, k, kindsOf(events))
 		}
 	}
-	assertKind(0, ignite.EventAppRunning)
+	assertKind(0, igniti.EventAppRunning)
 	for i := 0; i < n; i++ {
-		assertKind(1+i, ignite.EventUnitStart)
+		assertKind(1+i, igniti.EventUnitStart)
 		if got, want := events[1+i].Unit, fmt.Sprintf("u%02d", i); got != want {
 			t.Fatalf("UnitStart 顺序错：got %q, want %q", got, want)
 		}
-		assertKind(1+n+i, ignite.EventUnitExit)
+		assertKind(1+n+i, igniti.EventUnitExit)
 	}
-	assertKind(1+2*n, ignite.EventAppDraining)
-	assertKind(2+2*n, ignite.EventAppStopping)
+	assertKind(1+2*n, igniti.EventAppDraining)
+	assertKind(2+2*n, igniti.EventAppStopping)
 	for i := 0; i < n; i++ {
-		assertKind(3+2*n+i, ignite.EventUnitShutdown)
+		assertKind(3+2*n+i, igniti.EventUnitShutdown)
 		if got, want := events[3+2*n+i].Unit, fmt.Sprintf("u%02d", i); got != want {
 			t.Fatalf("UnitShutdown 顺序错：got %q, want %q", got, want)
 		}
-		assertKind(3+3*n+i, ignite.EventUnitShutdownDone)
+		assertKind(3+3*n+i, igniti.EventUnitShutdownDone)
 	}
-	assertKind(3+4*n, ignite.EventAppClosing)
-	assertKind(4+4*n, ignite.EventAppExited)
+	assertKind(3+4*n, igniti.EventAppClosing)
+	assertKind(4+4*n, igniti.EventAppExited)
 }
 
-func kindsOf(evs []ignite.Event) []string {
+func kindsOf(evs []igniti.Event) []string {
 	out := make([]string, len(evs))
 	for i, ev := range evs {
 		out[i] = ev.Kind.String()
@@ -861,18 +861,18 @@ func kindsOf(evs []ignite.Event) []string {
 func TestRun_NaturalCompletionRunsDrainFnsWithoutWindow(t *testing.T) {
 	var o order
 	start := time.Now()
-	err := ignite.Run(context.Background(), []ignite.Unit{
-		ignite.UnitFunc(func(ctx context.Context) error { return nil }),
+	err := igniti.Run(context.Background(), []igniti.Unit{
+		igniti.UnitFunc(func(ctx context.Context) error { return nil }),
 	},
-		ignite.WithSignals(), ignite.WithLogger(discardLog),
-		ignite.WithDrainTimeout(500*time.Millisecond), // 窗口只在优雅路径等，自然完成不等这 500ms
-		ignite.WithDrainFuncTimeout(time.Second),
-		ignite.WithDrain(func(dctx context.Context) error {
+		igniti.WithSignals(), igniti.WithLogger(discardLog),
+		igniti.WithDrainTimeout(500*time.Millisecond), // 窗口只在优雅路径等，自然完成不等这 500ms
+		igniti.WithDrainFuncTimeout(time.Second),
+		igniti.WithDrain(func(dctx context.Context) error {
 			time.Sleep(20 * time.Millisecond)
 			o.add("drain")
 			return nil
 		}),
-		ignite.WithClosers(ignite.CloseFunc(func(ctx context.Context) error {
+		igniti.WithClosers(igniti.CloseFunc(func(ctx context.Context) error {
 			o.add("close")
 			return nil
 		})),
@@ -891,14 +891,14 @@ func TestRun_NaturalCompletionRunsDrainFnsWithoutWindow(t *testing.T) {
 
 func TestRun_PanicStackIncludedEverywhere(t *testing.T) {
 	// Shutdown panic + Closer panic（Run 正常返回走自然完成路径）
-	u := ignite.NewUnit(
+	u := igniti.NewUnit(
 		func(ctx context.Context) error { return nil },
 		func(ctx context.Context) error { panic("shutdown-boom") },
 	)
-	c := ignite.CloseFunc(func(ctx context.Context) error { panic("close-boom") })
+	c := igniti.CloseFunc(func(ctx context.Context) error { panic("close-boom") })
 
-	err := ignite.Run(context.Background(), []ignite.Unit{u},
-		ignite.WithSignals(), ignite.WithLogger(discardLog), ignite.WithClosers(c))
+	err := igniti.Run(context.Background(), []igniti.Unit{u},
+		igniti.WithSignals(), igniti.WithLogger(discardLog), igniti.WithClosers(c))
 	if err == nil {
 		t.Fatal("应有 panic 错误聚合返回")
 	}
@@ -917,7 +917,7 @@ func TestRun_PanicStackIncludedEverywhere(t *testing.T) {
 func TestRun_LateShutdownBoundaryRaceFree(t *testing.T) {
 	for iter := 0; iter < 30; iter++ {
 		shutdownReturned := make(chan struct{})
-		u := ignite.NewUnit(
+		u := igniti.NewUnit(
 			func(ctx context.Context) error {
 				<-ctx.Done()
 				return nil
@@ -933,9 +933,9 @@ func TestRun_LateShutdownBoundaryRaceFree(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- ignite.Run(ctx, []ignite.Unit{u},
-				ignite.WithSignals(), ignite.WithLogger(discardLog),
-				ignite.WithShutdownTimeout(15*time.Millisecond),
+			done <- igniti.Run(ctx, []igniti.Unit{u},
+				igniti.WithSignals(), igniti.WithLogger(discardLog),
+				igniti.WithShutdownTimeout(15*time.Millisecond),
 			)
 		}()
 		time.Sleep(3 * time.Millisecond)
@@ -960,12 +960,12 @@ func TestRun_LateShutdownBoundaryRaceFree(t *testing.T) {
 	}
 }
 
-// 确定性迟到场景：Shutdown 一直等到 ignite.Run 已经返回之后才返回，
+// 确定性迟到场景：Shutdown 一直等到 igniti.Run 已经返回之后才返回，
 // 此时其错误绝不能污染已生成的 Run 结果，且向通道投递结果绝不能卡死（有缓冲 channel 吸收）。
 func TestRun_StragglerShutdownAfterRunReturned(t *testing.T) {
 	allowFinish := make(chan struct{})
 	shutdownReturned := make(chan struct{})
-	u := ignite.NewUnit(
+	u := igniti.NewUnit(
 		func(ctx context.Context) error {
 			<-ctx.Done()
 			return nil
@@ -981,9 +981,9 @@ func TestRun_StragglerShutdownAfterRunReturned(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{u},
-			ignite.WithSignals(), ignite.WithLogger(discardLog),
-			ignite.WithShutdownTimeout(20*time.Millisecond),
+		done <- igniti.Run(ctx, []igniti.Unit{u},
+			igniti.WithSignals(), igniti.WithLogger(discardLog),
+			igniti.WithShutdownTimeout(20*time.Millisecond),
 		)
 	}()
 	time.Sleep(5 * time.Millisecond)

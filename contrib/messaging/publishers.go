@@ -13,11 +13,11 @@ import (
 // Publishers 是一组按逻辑名注册的 Publisher 集合，并统一拥有底层 Sender 的生命周期。
 //
 // 注册表在构造后不可变。Publishers 拥有传入 Sender 句柄的生命周期（拥有权随调用转移，包括构造失败时的清理）：
-//   - 成功：由 Close(ctx) 统一关闭全部 Sender（可把 Publishers 传给 ignite.WithClosers，Close(ctx) 签名天然满足）；
+//   - 成功：由 Close(ctx) 统一关闭全部 Sender（可把 Publishers 传给 igniti.WithClosers，Close(ctx) 签名天然满足）；
 //     底层共享连接（如 kafka.Client）不归 Publishers 关闭，由用户在组装层自行关闭；
 //   - 失败：Publishers 立即在有界预算内关闭全部非 nil Sender 并把关闭错误并入返回错误，调用方失败后再也不要关它们。
 //
-// Publishers 没有后台 goroutine、没有 Run/Start，不是 ignite.Unit。
+// Publishers 没有后台 goroutine、没有 Run/Start，不是 igniti.Unit。
 type Publishers struct {
 	publishers map[string]*Publisher
 	topics     []Topic // 已按 logical/physical 排序，关闭与遍历顺序稳定

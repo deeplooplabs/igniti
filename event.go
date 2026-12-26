@@ -1,4 +1,4 @@
-package ignite
+package igniti
 
 import (
 	"fmt"
@@ -121,7 +121,7 @@ func (e *emitter) emit(kind EventKind, unit string, err error) {
 func (e *emitter) callSink(sink func(Event), ev Event) {
 	defer func() {
 		if r := recover(); r != nil && e.logger != nil {
-			e.logger.Error("ignite: event sink panicked", "ignite.event", ev.Kind.String(), "panic", r)
+			e.logger.Error("igniti: event sink panicked", "igniti.event", ev.Kind.String(), "panic", r)
 		}
 	}()
 	sink(ev)
@@ -131,14 +131,14 @@ func (e *emitter) log(ev Event) {
 	if e.logger == nil {
 		return
 	}
-	attrs := []any{"ignite.event", ev.Kind.String()}
+	attrs := []any{"igniti.event", ev.Kind.String()}
 	if ev.Unit != "" {
 		attrs = append(attrs, "unit", ev.Unit)
 	}
 	if ev.Err != nil {
 		attrs = append(attrs, "err", ev.Err)
-		e.logger.Error("ignite lifecycle", attrs...)
+		e.logger.Error("igniti lifecycle", attrs...)
 		return
 	}
-	e.logger.Info("ignite lifecycle", attrs...)
+	e.logger.Info("igniti lifecycle", attrs...)
 }

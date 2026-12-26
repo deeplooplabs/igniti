@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/messaging"
-	kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
+	kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"
 	segkafka "github.com/segmentio/kafka-go"
 )
 
@@ -23,9 +23,9 @@ func discardLogger() *slog.Logger {
 
 func itBrokers(t *testing.T) []string {
 	t.Helper()
-	v := os.Getenv("IGNITE_KAFKA_BROKERS")
+	v := os.Getenv("IGNITI_KAFKA_BROKERS")
 	if v == "" {
-		t.Skip("未设置 IGNITE_KAFKA_BROKERS，跳过真实 Kafka 集成测试（可先 docker compose up -d 后设 IGNITE_KAFKA_BROKERS=127.0.0.1:19092）")
+		t.Skip("未设置 IGNITI_KAFKA_BROKERS，跳过真实 Kafka 集成测试（可先 docker compose up -d 后设 IGNITI_KAFKA_BROKERS=127.0.0.1:19092）")
 	}
 	return strings.Split(v, ",")
 }
@@ -128,7 +128,7 @@ func TestKafkaRetryDLQAndOffsetFlush(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, stats, ignite.WithSignals())
+		done <- run(ctx, cfg, logger, stats, igniti.WithSignals())
 	}()
 
 	// 真实 broker 首次组加入 + 消费 + 进程内重试 + DLQ 投递 + DLQ 组消费，给足 45s 上限。
@@ -190,7 +190,7 @@ func TestKafkaRetryDLQAndOffsetFlush(t *testing.T) {
 }
 
 // TestConsumerDoesNotCreateMissingTopic 验证：
-// ① 物理 topic 不存在时订阅快速失败报错（交给 ignite fail-fast），而不是交给 kafka.Reader 永久空转卡死；
+// ① 物理 topic 不存在时订阅快速失败报错（交给 igniti fail-fast），而不是交给 kafka.Reader 永久空转卡死；
 // ② 启动与探测全程没有隐式创建这个 topic。
 func TestConsumerDoesNotCreateMissingTopic(t *testing.T) {
 	brokers := itBrokers(t)
@@ -223,7 +223,7 @@ func TestConsumerDoesNotCreateMissingTopic(t *testing.T) {
 	}
 
 	start := time.Now()
-	err = ignite.Run(context.Background(), []ignite.Unit{subs}, ignite.WithSignals(), ignite.WithLogger(discardLogger()))
+	err = igniti.Run(context.Background(), []igniti.Unit{subs}, igniti.WithSignals(), igniti.WithLogger(discardLogger()))
 	if err == nil {
 		t.Fatal("expected error for nonexistent topic, got nil")
 	}

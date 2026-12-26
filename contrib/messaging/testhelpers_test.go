@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/messaging"
+	"github.com/deeplooplabs/igniti/contrib/messaging"
 )
 
 // quietLogger 返回静默日志器：默认 logger 已改为 slog.Default()，触发失败路径的测试需要静默时显式注入。

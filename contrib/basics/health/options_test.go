@@ -7,24 +7,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/basics/health"
 )
 
-// waitRunning 用 ignite.Run 把 Health 推到 StateRunning（探针只有 running 态才会执行检查项）。
-func waitRunning(t *testing.T, h *ignite.Health) (cancel func(), wait func()) {
+// waitRunning 用 igniti.Run 把 Health 推到 StateRunning（探针只有 running 态才会执行检查项）。
+func waitRunning(t *testing.T, h *igniti.Health) (cancel func(), wait func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ignite.Run(ctx, []ignite.Unit{blockingUnit()},
-			ignite.WithSignals(), ignite.WithHealth(h))
+		done <- igniti.Run(ctx, []igniti.Unit{blockingUnit()},
+			igniti.WithSignals(), igniti.WithHealth(h))
 	}()
 	deadline := time.Now().Add(2 * time.Second)
-	for h.State() != ignite.StateRunning && time.Now().Before(deadline) {
+	for h.State() != igniti.StateRunning && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if h.State() != ignite.StateRunning {
+	if h.State() != igniti.StateRunning {
 		cancel()
 		t.Fatal("未进入 running 状态")
 	}
@@ -39,7 +39,7 @@ func waitRunning(t *testing.T, h *ignite.Health) (cancel func(), wait func()) {
 }
 
 // 卡死到 ctx 取消的检查项：预算生效时它会拖满预算（或立刻以 ctx 错误收场）。
-func stuckCheck(t *testing.T, h *ignite.Health) {
+func stuckCheck(t *testing.T, h *igniti.Health) {
 	t.Helper()
 	if err := h.Add("stuck", func(ctx context.Context) error {
 		<-ctx.Done()
@@ -50,7 +50,7 @@ func stuckCheck(t *testing.T, h *ignite.Health) {
 }
 
 func TestReadinessHandler_NegativeCheckTimeoutIsError(t *testing.T) {
-	hdl, err := health.ReadinessHandler(ignite.NewHealth(), health.WithCheckTimeout(-time.Second))
+	hdl, err := health.ReadinessHandler(igniti.NewHealth(), health.WithCheckTimeout(-time.Second))
 	if err == nil {
 		t.Fatal("ReadinessHandler(负数预算) = nil error, want error")
 	}
@@ -64,7 +64,7 @@ func TestReadinessHandler_NegativeCheckTimeoutIsError(t *testing.T) {
 }
 
 func TestReadinessHandler_ZeroCheckTimeoutIsZeroBudget(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	stuckCheck(t, h)
 	_, wait := waitRunning(t, h)
 	defer wait()
@@ -86,7 +86,7 @@ func TestReadinessHandler_ZeroCheckTimeoutIsZeroBudget(t *testing.T) {
 }
 
 func TestReadinessHandler_DefaultCheckTimeoutIsTwoSeconds(t *testing.T) {
-	h := ignite.NewHealth()
+	h := igniti.NewHealth()
 	if health.DefaultCheckTimeout != 2*time.Second {
 		t.Fatalf("DefaultCheckTimeout = %v, want 2s", health.DefaultCheckTimeout)
 	}

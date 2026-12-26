@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/deeplooplabs/ignite/contrib/basics/debug"
+	"github.com/deeplooplabs/igniti/contrib/basics/debug"
 )
 
 func TestDebug_VersionAndPprof(t *testing.T) {

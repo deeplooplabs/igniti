@@ -24,17 +24,19 @@ use (
 	./contrib/messaging-kafka
 	./contrib/registry
 	./contrib/schedule
+	./contrib/web
 )
 
 replace (
-	github.com/deeplooplabs/ignite v0.1.0 => .
-	github.com/deeplooplabs/ignite/contrib/basics v0.1.0 => ./contrib/basics
-	github.com/deeplooplabs/ignite/contrib/clock v0.1.0 => ./contrib/clock
-	github.com/deeplooplabs/ignite/contrib/cluster v0.1.0 => ./contrib/cluster
-	github.com/deeplooplabs/ignite/contrib/config v0.1.0 => ./contrib/config
-	github.com/deeplooplabs/ignite/contrib/grpc v0.1.0 => ./contrib/grpc
-	github.com/deeplooplabs/ignite/contrib/messaging v0.1.0 => ./contrib/messaging
-	github.com/deeplooplabs/ignite/contrib/messaging-kafka v0.1.0 => ./contrib/messaging-kafka
-	github.com/deeplooplabs/ignite/contrib/registry v0.1.0 => ./contrib/registry
-	github.com/deeplooplabs/ignite/contrib/schedule v0.1.0 => ./contrib/schedule
+	github.com/deeplooplabs/igniti v0.1.0 => .
+	github.com/deeplooplabs/igniti/contrib/basics v0.1.0 => ./contrib/basics
+	github.com/deeplooplabs/igniti/contrib/clock v0.1.0 => ./contrib/clock
+	github.com/deeplooplabs/igniti/contrib/cluster v0.1.0 => ./contrib/cluster
+	github.com/deeplooplabs/igniti/contrib/config v0.1.0 => ./contrib/config
+	github.com/deeplooplabs/igniti/contrib/grpc v0.1.0 => ./contrib/grpc
+	github.com/deeplooplabs/igniti/contrib/messaging v0.1.0 => ./contrib/messaging
+	github.com/deeplooplabs/igniti/contrib/messaging-kafka v0.1.0 => ./contrib/messaging-kafka
+	github.com/deeplooplabs/igniti/contrib/registry v0.1.0 => ./contrib/registry
+	github.com/deeplooplabs/igniti/contrib/schedule v0.1.0 => ./contrib/schedule
+	github.com/deeplooplabs/igniti/contrib/web v0.1.0 => ./contrib/web
 )

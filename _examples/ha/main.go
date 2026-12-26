@@ -1,5 +1,5 @@
 // 命令 ha 演示高可用常见组合：服务注册 + 摘流注销 + Leader 选举单活任务。
-// 单进程内起两个互相独立的 ignite.Run 模拟两个节点，观察节点 1 优雅下线后节点 2 接管、全程无双跑。
+// 单进程内起两个互相独立的 igniti.Run 模拟两个节点，观察节点 1 优雅下线后节点 2 接管、全程无双跑。
 package main
 
 import (
@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/cluster"
-	"github.com/deeplooplabs/ignite/contrib/registry"
-	"github.com/deeplooplabs/ignite/contrib/schedule"
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/cluster"
+	"github.com/deeplooplabs/igniti/contrib/registry"
+	"github.com/deeplooplabs/igniti/contrib/schedule"
 )
 
 type NodeConfig struct {
@@ -38,9 +38,9 @@ type NodeDeps struct {
 	OnTerm func(nodeID string, start bool)
 }
 
-// runNode 启动并管理一个独立节点的完整生命周期（一次独立的 ignite.Run）。
+// runNode 启动并管理一个独立节点的完整生命周期（一次独立的 igniti.Run）。
 // 真实跨进程部署时每个 OS 进程调用一次 runNode；本示例为了用内存后端演示选主切换，在同一进程起两个。
-func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ignite.Option) error {
+func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...igniti.Option) error {
 	if deps.Logger == nil {
 		deps.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
@@ -89,7 +89,7 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 			return err
 		}
 		// Scheduler 本身就是 Unit 语义的 Run：阻塞到 termCtx 取消并等在途任务收尾后返回 nil，天然符合 TermFunc 契约。
-		// 这里不再嵌套调用 ignite.Run，避免在任期内部再开一套信号监听与预算状态机。
+		// 这里不再嵌套调用 igniti.Run，避免在任期内部再开一套信号监听与预算状态机。
 		return leaderSched.Run(termCtx)
 	}
 
@@ -102,24 +102,24 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 		return err
 	}
 
-	units := []ignite.Unit{
-		ignite.Named("registrar", reg),
-		ignite.Named("singleton", leader),
+	units := []igniti.Unit{
+		igniti.Named("registrar", reg),
+		igniti.Named("singleton", leader),
 	}
 
 	// WithDrain(reg.Deregister)：停机第 2 阶段先把实例从注册中心注销（同时立刻停止心跳续期，防止刚注销又被心跳刷活），
 	// 再配合 WithDrainTimeout 给上游调用方的服务发现缓存留出传播时间；此时 worker / 任务还在跑，服务还没断！
 	// 第 3 阶段才停止 Singleton 和 Registrar（Shutdown 内部也会调幂等的 Deregister，不会重复报错）。
-	opts := []ignite.Option{
-		ignite.WithLogger(deps.Logger),
-		ignite.WithDrain(reg.Deregister),
-		ignite.WithDrainTimeout(cfg.DrainTimeout),
-		ignite.WithShutdownTimeout(10 * time.Second),
+	opts := []igniti.Option{
+		igniti.WithLogger(deps.Logger),
+		igniti.WithDrain(reg.Deregister),
+		igniti.WithDrainTimeout(cfg.DrainTimeout),
+		igniti.WithShutdownTimeout(10 * time.Second),
 		// 内嵌/多实例共进程时关闭内建信号，让信号统一由最外层 main 管；单进程独立部署时可改为 WithSignals(SIGINT, SIGTERM)。
-		ignite.WithSignals(),
+		igniti.WithSignals(),
 	}
 	opts = append(opts, extraOpts...)
-	return ignite.Run(ctx, units, opts...)
+	return igniti.Run(ctx, units, opts...)
 }
 
 func main() {

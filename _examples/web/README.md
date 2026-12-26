@@ -1,6 +1,6 @@
-# web：HTTP 微服务 + contrib/basics/web 中间件链 + contrib/basics/log 日志接线
+# web：HTTP 微服务 + contrib/web 中间件链 + contrib/basics/log 日志接线
 
-演示一个生产形态 HTTP 服务的完整 ignite 装配，零黑魔法、显式接线：业务端口用 `contrib/basics/web`（请求 ID、访问日志、panic 恢复、请求体上限、请求超时、JSON 与 Problem 响应、探针挂载），日志用 `contrib/basics/log`（JSON handler、动态级别、关停刷出）。
+演示一个生产形态 HTTP 服务的完整 igniti 装配，零黑魔法、显式接线：业务端口用 `contrib/web`（请求 ID、访问日志、panic 恢复、请求体上限、请求超时、JSON 与 Problem 响应、探针挂载），日志用 `contrib/basics/log`（JSON handler、动态级别、关停刷出）。
 
 ## 运行
 
@@ -53,7 +53,7 @@ curl http://127.0.0.1:19091/loglevel
 curl "http://127.0.0.1:19091/debug/pprof/goroutine?debug=1" | head -20
 ```
 
-日志是 stderr 上的 JSON（`ignitelog.StdlibJSON`）：每条请求完成后有一条 `web: request` 访问日志（method / path / status / bytes / duration / request_id）。改过 `/loglevel` 后再 `Ctrl+C` 可看到 Debug 级生命周期事件。
+日志是 stderr 上的 JSON（`ignitilog.StdlibJSON`）：每条请求完成后有一条 `web: request` 访问日志（method / path / status / bytes / duration / request_id）。改过 `/loglevel` 后再 `Ctrl+C` 可看到 Debug 级生命周期事件。
 
 然后按 `Ctrl+C`（或 `kill -TERM <pid>`）观察关停日志顺序：
 
@@ -67,7 +67,7 @@ curl "http://127.0.0.1:19091/debug/pprof/goroutine?debug=1" | head -20
 - **提前 `net.Listen`**：端口被占用在 `main` 装配阶段就同步报错退出，不会启动一半再挂；`ln.Addr()` 立即可知。本目录测试因此可以用 `127.0.0.1:0` 免端口冲突。
 - **`web.NewServer` 带安全默认值**：`ReadHeaderTimeout` / `IdleTimeout` 默认开启，示例显式 `web.WithReadHeaderTimeout(5s)`；两个 server（业务与运维）都经它构造。运维 mux 不套 `web.Timeout`（pprof 的 trace 是流式响应，Timeout 会缓冲整个响应）。
 - **不用 `http.DefaultServeMux`**：`net/http/pprof` 的 `init()` 会往 `DefaultServeMux` 注册路由，暴露它会把 pprof 泄到公网。`contrib/basics/debug` 内部使用独立 `ServeMux`，直接作为 `Handler` 传给 `http.Server`。
-- **信号显式声明**：`ignite.WithSignals(os.Interrupt, syscall.SIGTERM)`。内核默认也是这两个信号；显式 `WithSignals()`（空参）则关闭信号监听。
+- **信号显式声明**：`igniti.WithSignals(os.Interrupt, syscall.SIGTERM)`。内核默认也是这两个信号；显式 `WithSignals()`（空参）则关闭信号监听。
 - **配置不做暗管**：`CONFIG_FILE` 由 `main` 显式读取后传给 `config.WithFile`，框架自己不读 `os.Args`、不搜当前目录。
 
 ## 测试

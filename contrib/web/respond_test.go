@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/ignite/contrib/basics/web"
+	"github.com/deeplooplabs/igniti/contrib/web"
 )
 
 func silentLogger() *slog.Logger {
