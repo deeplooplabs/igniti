@@ -135,32 +135,32 @@ dispatch:
 		close(slot)
 	}
 
-	drained := make(chan struct{})
+	inflightDone := make(chan struct{})
 	go func() {
 		wg.Wait()
-		close(drained)
+		close(inflightDone)
 	}()
 
 	// —— 排空窗口：在途 handler 不被普通停止信号打断，超过 InflightTimeout 或 forceCtx 才取消 handlerCtx ——
-	var drainErr error
+	var inflightErr error
 	if s.sub.inflightTimeout == 0 {
 		// 显式零预算：若已全部完成则不报错；未完成则立即取消在途 handler。
 		select {
-		case <-drained:
+		case <-inflightDone:
 		default:
 			cancelHandlers()
 			if forceCtx.Err() == nil {
-				drainErr = fmt.Errorf("%w (inflight timeout is 0)", ErrInflightTimeout)
+				inflightErr = fmt.Errorf("%w (inflight timeout is 0)", ErrInflightTimeout)
 			}
 		}
 	} else {
 		timer := time.NewTimer(s.sub.inflightTimeout)
 		select {
-		case <-drained:
+		case <-inflightDone:
 			timer.Stop()
 		case <-timer.C:
 			cancelHandlers()
-			drainErr = fmt.Errorf("%w after %s", ErrInflightTimeout, s.sub.inflightTimeout)
+			inflightErr = fmt.Errorf("%w after %s", ErrInflightTimeout, s.sub.inflightTimeout)
 		case <-forceCtx.Done():
 			timer.Stop()
 			cancelHandlers()
@@ -173,7 +173,7 @@ dispatch:
 
 	// 有界等待 worker 真正退出与错误通道读完（防御 handler 忽略 ctx 或驱动违反通道关闭契约）。
 	select {
-	case <-drained:
+	case <-inflightDone:
 	case <-time.After(workerExitGrace):
 		if m.logger != nil {
 			m.logger.Error("messaging: handlers did not exit after cancellation grace; proceeding to close subscription",
@@ -191,7 +191,7 @@ dispatch:
 	if err == nil && msgChClosed && runCtx.Err() == nil && !m.shutdownRequested() {
 		err = fmt.Errorf("messaging: subscription stopped unexpectedly: %s", s.topic)
 	}
-	return errors.Join(err, drainErr, closeErr)
+	return errors.Join(err, inflightErr, closeErr)
 }
 
 func (m *Subscriptions) closeHandleBounded(h *receiverHandle) error {
