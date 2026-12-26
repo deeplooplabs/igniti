@@ -146,7 +146,7 @@ func TestKafkaRetryDLQAndOffsetFlush(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// 触发优雅关停：drain 等在途 handler → Receiver.Close Flush 连续前缀位点 → 关 Publisher → 关共享 Client。
+	// 触发优雅关停：drain 等在途 handler → Receiver.Close Flush 连续前缀位点 → 关 Publisher → 关共享 Broker。
 	cancel()
 	select {
 	case err := <-done:
@@ -196,14 +196,14 @@ func TestConsumerDoesNotCreateMissingTopic(t *testing.T) {
 	brokers := itBrokers(t)
 	missingTopic := fmt.Sprintf("ex-missing-%d", time.Now().UnixNano())
 
-	kc, err := kafka.NewClient(kafka.Config{Brokers: brokers})
+	broker, err := kafka.NewBroker(kafka.Config{Brokers: brokers})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = kc.Close(context.Background()) }()
+	defer func() { _ = broker.Close(context.Background()) }()
 
 	// TopicReadyTimeout 传负数：只探测一次不等待，topic 不存在立即报错。
-	recv, err := kc.NewReceiver(kafka.ConsumerConfig{
+	recv, err := broker.NewReceiver(kafka.ConsumerConfig{
 		Topic:             missingTopic,
 		Group:             "ex-missing-group",
 		TopicReadyTimeout: -1,

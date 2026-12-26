@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -14,12 +15,12 @@ import (
 	"github.com/segmentio/kafka-go/sasl"
 )
 
-// Client 是显式的 Kafka 连接与句柄工厂。
+// Broker 是显式的 Kafka 连接与句柄工厂。
 //
 //   - 持有共享的 kafka.Transport 与 Dialer（配置相同的 Sender 由此共享底层连接，无包级全局池）；
 //   - 通过 NewSender / NewReceiver 创建绑定单个物理 topic 的句柄，供上层 Publishers / Subscriptions 组装接管；
 //   - Close(ctx) 关闭所有仍存活的派生句柄并释放 Transport 空闲连接，可注册到 ignite.WithClosers 或 defer。
-type Client struct {
+type Broker struct {
 	cfg       Config
 	tlsCfg    *tls.Config
 	saslMech  sasl.Mechanism
@@ -55,22 +56,22 @@ type writerAPI interface {
 	Close() error
 }
 
-// Option 配置 Client。
-type Option func(*Client)
+// Option 配置 Broker。
+type Option func(*Broker)
 
 // WithLogger 设置驱动日志记录器。未注入（不传或传 nil）时读 slog.Default()，从不修改它。
 // kafka-go 自身的 Logger / ErrorLogger 也会桥接到它上面。
 func WithLogger(l *slog.Logger) Option {
-	return func(c *Client) {
+	return func(b *Broker) {
 		if l != nil {
-			c.logger = l
+			b.logger = l
 		}
 	}
 }
 
-// NewClient 创建 Kafka Client 并同步校验连接、认证与 TLS CA 参数，不立即连接 broker（惰性连接；
-// 需要启动即确认集群连通时显式调用 Ping(ctx) 或把 client.Ping 注册进 ignite.Health）。
-func NewClient(cfg Config, opts ...Option) (*Client, error) {
+// NewBroker 创建 Kafka Broker 并同步校验连接、认证与 TLS CA 参数，不立即连接 broker（惰性连接；
+// 需要启动即确认集群连通时显式调用 Ping(ctx) 或把 broker.Ping 注册进 ignite.Health）。
+func NewBroker(cfg Config, opts ...Option) (*Broker, error) {
 	nc, err := cfg.normalized()
 	if err != nil {
 		return nil, err
@@ -87,7 +88,7 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		}
 	}
 
-	c := &Client{
+	b := &Broker{
 		cfg:       nc,
 		tlsCfg:    tlsCfg,
 		saslMech:  saslMech,
@@ -98,13 +99,13 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 	}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(c)
+			opt(b)
 		}
 	}
 
 	// MetadataTTL 必须显式设置：kafka-go 零值默认缓存 negative metadata 6 秒，topic 自动创建后重试会
 	// 一直读到过期的 UnknownTopic。这里设为 3s。
-	c.transport = &segkafka.Transport{
+	b.transport = &segkafka.Transport{
 		ClientID:    nc.ClientID,
 		DialTimeout: nc.DialTimeout,
 		IdleTimeout: 60 * time.Second,
@@ -112,7 +113,7 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		TLS:         tlsCfg,
 		SASL:        saslMech,
 	}
-	c.dialer = &segkafka.Dialer{
+	b.dialer = &segkafka.Dialer{
 		Timeout:       nc.DialTimeout,
 		DualStack:     true,
 		ClientID:      nc.ClientID,
@@ -120,7 +121,7 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		SASLMechanism: saslMech,
 	}
 
-	c.openReader = func(rc segafkaConfig) (r readerAPI, err error) {
+	b.openReader = func(rc segafkaConfig) (r readerAPI, err error) {
 		defer func() {
 			if p := recover(); p != nil {
 				r, err = nil, fmt.Errorf("kafka: build reader for topic %q group %q: %v", rc.Topic, rc.GroupID, p)
@@ -128,9 +129,9 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		}()
 		return segkafka.NewReader(rc), nil
 	}
-	c.openWriter = func(pcfg ProducerConfig, tr *segkafka.Transport) writerAPI {
+	b.openWriter = func(pcfg ProducerConfig, tr *segkafka.Transport) writerAPI {
 		return &segkafka.Writer{
-			Addr:                   segkafka.TCP(c.cfg.Brokers...),
+			Addr:                   segkafka.TCP(b.cfg.Brokers...),
 			Topic:                  "", // 按每条消息的 Topic 字段写入，Writer 绑定与 Topic 覆盖均明确
 			Balancer:               &segkafka.Murmur2Balancer{},
 			RequiredAcks:           segkafka.RequiredAcks(pcfg.RequiredAcks),
@@ -144,23 +145,23 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 			Compression:            compressionOf(pcfg.Compression),
 			AllowAutoTopicCreation: pcfg.AllowAutoTopicCreation,
 			Transport:              tr,
-			Logger:                 kafkaLogger{l: c.logger, level: slog.LevelDebug},
-			ErrorLogger:            kafkaLogger{l: c.logger, level: slog.LevelWarn},
+			Logger:                 kafkaLogger{l: b.logger, level: slog.LevelDebug},
+			ErrorLogger:            kafkaLogger{l: b.logger, level: slog.LevelWarn},
 		}
 	}
-	c.probePartitions = c.probePartitionsReal
-	return c, nil
+	b.probePartitions = b.probePartitionsReal
+	return b, nil
 }
 
 // Ping 检查与 Kafka 集群的连通性及认证握手（依次尝试所有 broker，任一成功即通过）。
-func (c *Client) Ping(ctx context.Context) error {
+func (b *Broker) Ping(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("kafka: nil context")
 	}
-	if c.isClosed() {
+	if b.isClosed() {
 		return messaging.ErrClosed
 	}
-	if err := c.dialAny(ctx, 0, func(conn *segkafka.Conn) error {
+	if err := b.dialAny(ctx, 0, func(conn *segkafka.Conn) error {
 		if _, err := conn.Brokers(); err != nil {
 			return fmt.Errorf("kafka: metadata: %w", err)
 		}
@@ -174,27 +175,34 @@ func (c *Client) Ping(ctx context.Context) error {
 // Close 关闭全部仍存活的派生 Sender/Receiver，并关闭 Transport 空闲连接。
 // 尊重 ctx 预算（预算到期返回 ctx.Err()，后台关闭继续完成）；幂等且并发安全。
 // 派生 Sender/Receiver 的关闭错误由各自 Close 的首个调用者报告，这里不上报。
-func (c *Client) Close(ctx context.Context) error {
-	if c == nil {
+func (b *Broker) Close(ctx context.Context) error {
+	if b == nil {
 		return nil
 	}
 	if ctx == nil {
 		return errors.New("kafka: nil context")
 	}
-	c.closeOnce.Do(func() {
-		c.mu.Lock()
-		c.closed = true
-		senders := make([]*Sender, 0, len(c.senders))
-		for s := range c.senders {
+	b.closeOnce.Do(func() {
+		b.mu.Lock()
+		b.closed = true
+		senders := make([]*Sender, 0, len(b.senders))
+		for s := range b.senders {
 			senders = append(senders, s)
 		}
-		receivers := make([]*Receiver, 0, len(c.receivers))
-		for r := range c.receivers {
+		receivers := make([]*Receiver, 0, len(b.receivers))
+		for r := range b.receivers {
 			receivers = append(receivers, r)
 		}
-		c.mu.Unlock()
+		b.mu.Unlock()
 
 		go func() {
+			// 无论关闭流程是否 panic，都要放行等待方（否则后续 Close 只能等 ctx 到期）。
+			defer close(b.closeDone)
+			defer func() {
+				if p := recover(); p != nil {
+					b.logger.Error("kafka: close panicked", "panic", p, "stack", string(debug.Stack()))
+				}
+			}()
 			var wg sync.WaitGroup
 			for _, s := range senders {
 				wg.Add(1)
@@ -211,65 +219,64 @@ func (c *Client) Close(ctx context.Context) error {
 				}(r)
 			}
 			wg.Wait()
-			c.transport.CloseIdleConnections()
-			close(c.closeDone)
+			b.transport.CloseIdleConnections()
 		}()
 	})
 	select {
-	case <-c.closeDone:
+	case <-b.closeDone:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (c *Client) isClosed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.closed
+func (b *Broker) isClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
 }
 
-func (c *Client) registerSender(s *Sender) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+func (b *Broker) registerSender(s *Sender) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
 		return messaging.ErrClosed
 	}
-	c.senders[s] = struct{}{}
+	b.senders[s] = struct{}{}
 	return nil
 }
 
-func (c *Client) removeSender(s *Sender) {
-	c.mu.Lock()
-	delete(c.senders, s)
-	c.mu.Unlock()
+func (b *Broker) removeSender(s *Sender) {
+	b.mu.Lock()
+	delete(b.senders, s)
+	b.mu.Unlock()
 }
 
-func (c *Client) registerReceiver(r *Receiver) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+func (b *Broker) registerReceiver(r *Receiver) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
 		return messaging.ErrClosed
 	}
-	c.receivers[r] = struct{}{}
+	b.receivers[r] = struct{}{}
 	return nil
 }
 
-func (c *Client) removeReceiver(r *Receiver) {
-	c.mu.Lock()
-	delete(c.receivers, r)
-	c.mu.Unlock()
+func (b *Broker) removeReceiver(r *Receiver) {
+	b.mu.Lock()
+	delete(b.receivers, r)
+	b.mu.Unlock()
 }
 
-func (c *Client) dialAny(ctx context.Context, perBrokerTimeout time.Duration, fn func(conn *segkafka.Conn) error) error {
+func (b *Broker) dialAny(ctx context.Context, perBrokerTimeout time.Duration, fn func(conn *segkafka.Conn) error) error {
 	var lastErr error
-	for _, addr := range c.cfg.Brokers {
+	for _, addr := range b.cfg.Brokers {
 		dctx := ctx
 		var cancel context.CancelFunc
 		if perBrokerTimeout > 0 {
 			dctx, cancel = context.WithTimeout(ctx, perBrokerTimeout)
 		}
-		conn, err := c.dialer.DialContext(dctx, "tcp", addr)
+		conn, err := b.dialer.DialContext(dctx, "tcp", addr)
 		if err != nil {
 			if cancel != nil {
 				cancel()

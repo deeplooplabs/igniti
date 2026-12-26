@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -18,7 +19,7 @@ type closerLike interface {
 	Close(ctx context.Context) error
 }
 
-var _ closerLike = (*Client)(nil)
+var _ closerLike = (*Broker)(nil)
 
 // fakeReader 实现 readerAPI，记录每次 CommitMessages 与 Close 的先后顺序。
 type fakeReader struct {
@@ -123,44 +124,44 @@ func (w *fakeWriter) counts() (int, int) {
 	return w.calls, w.closes
 }
 
-// quietLogger 供需要静默的测试显式注入：Client 未注入日志器时默认读 slog.Default()，不再静默丢弃。
+// quietLogger 供需要静默的测试显式注入：Broker 未注入日志器时默认读 slog.Default()，不再静默丢弃。
 func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func newTestClient(t *testing.T) *Client {
+func newTestBroker(t *testing.T) *Broker {
 	t.Helper()
-	c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(quietLogger()))
+	b, err := NewBroker(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(quietLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 默认所有 topic 就绪探测成功，避免任何真实网络
-	c.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
+	b.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
 		return []segkafka.Partition{{Topic: "t", ID: 0}}, nil
 	}
-	t.Cleanup(func() { _ = c.Close(context.Background()) })
-	return c
+	t.Cleanup(func() { _ = b.Close(context.Background()) })
+	return b
 }
 
 func TestConfigValidation(t *testing.T) {
-	if _, err := NewClient(Config{}); !errors.Is(err, ErrNoBrokers) {
+	if _, err := NewBroker(Config{}); !errors.Is(err, ErrNoBrokers) {
 		t.Fatalf("empty brokers want ErrNoBrokers, got %v", err)
 	}
-	if _, err := NewClient(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Username: "u", Mechanism: "BOGUS"}}); err == nil {
-		t.Fatal("unsupported SASL mechanism must fail at NewClient")
+	if _, err := NewBroker(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Username: "u", Mechanism: "BOGUS"}}); err == nil {
+		t.Fatal("unsupported SASL mechanism must fail at NewBroker")
 	}
-	if _, err := NewClient(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Mechanism: "PLAIN"}}); err == nil {
+	if _, err := NewBroker(Config{Brokers: []string{"b"}, SASL: &SASLConfig{Mechanism: "PLAIN"}}); err == nil {
 		t.Fatal("missing SASL username must fail")
 	}
-	if _, err := NewClient(Config{Brokers: []string{"b"}, TLS: &TLSConfig{Enabled: true, CAFile: "/nonexistent/ca.pem"}}); err == nil {
+	if _, err := NewBroker(Config{Brokers: []string{"b"}, TLS: &TLSConfig{Enabled: true, CAFile: "/nonexistent/ca.pem"}}); err == nil {
 		t.Fatal("missing CA file must fail at construction, not runtime")
 	}
 
-	c := newTestClient(t)
-	if _, err := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: ""}); !errors.Is(err, ErrGroupRequired) {
+	b := newTestBroker(t)
+	if _, err := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: ""}); !errors.Is(err, ErrGroupRequired) {
 		t.Fatalf("empty group must fail at NewReceiver with ErrGroupRequired, got %v", err)
 	}
-	if _, err := c.NewReceiver(ConsumerConfig{Group: "g"}); !errors.Is(err, ErrTopicRequired) {
+	if _, err := b.NewReceiver(ConsumerConfig{Group: "g"}); !errors.Is(err, ErrTopicRequired) {
 		t.Fatalf("empty topic must fail with ErrTopicRequired, got %v", err)
 	}
 	badConsumers := []ConsumerConfig{
@@ -171,24 +172,24 @@ func TestConfigValidation(t *testing.T) {
 		{Topic: "t", Group: "g", CommitInterval: -time.Second},
 	}
 	for i, cfg := range badConsumers {
-		if _, err := c.NewReceiver(cfg); err == nil {
+		if _, err := b.NewReceiver(cfg); err == nil {
 			t.Fatalf("bad consumer config #%d must be rejected at construction (avoid kafka-go panic)", i)
 		}
 	}
-	if _, err := c.NewSender(ProducerConfig{}); !errors.Is(err, ErrTopicRequired) {
+	if _, err := b.NewSender(ProducerConfig{}); !errors.Is(err, ErrTopicRequired) {
 		t.Fatalf("sender empty topic want ErrTopicRequired, got %v", err)
 	}
-	if _, err := c.NewSender(ProducerConfig{Topic: "t", RequiredAcks: 7}); err == nil {
+	if _, err := b.NewSender(ProducerConfig{Topic: "t", RequiredAcks: 7}); err == nil {
 		t.Fatal("invalid RequiredAcks must be rejected")
 	}
 
 	// 默认不开启隐式自动建 topic
 	var gotPCfg ProducerConfig
-	c.openWriter = func(cfg ProducerConfig, _ *segkafka.Transport) writerAPI {
+	b.openWriter = func(cfg ProducerConfig, _ *segkafka.Transport) writerAPI {
 		gotPCfg = cfg
 		return &fakeWriter{}
 	}
-	if _, err := c.NewSender(ProducerConfig{Topic: "t"}); err != nil {
+	if _, err := b.NewSender(ProducerConfig{Topic: "t"}); err != nil {
 		t.Fatal(err)
 	}
 	if gotPCfg.AllowAutoTopicCreation {
@@ -197,12 +198,12 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestSenderBehaviorAndErrors(t *testing.T) {
-	c := newTestClient(t)
+	b := newTestBroker(t)
 
 	t.Run("不注入额外 header、空 Key 传 nil、复制用户字节切片", func(t *testing.T) {
 		fw := &fakeWriter{}
-		c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
-		s, err := c.NewSender(ProducerConfig{Topic: "orders-v1", BatchSize: 1})
+		b.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+		s, err := b.NewSender(ProducerConfig{Topic: "orders-v1", BatchSize: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +232,7 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 			t.Fatal("empty Send must be no-op")
 		}
 
-		// 并发 Close 只关闭 Writer 一次，且不关闭共享 Client
+		// 并发 Close 只关闭 Writer 一次，且不关闭共享 Broker
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
 			wg.Add(1)
@@ -248,8 +249,8 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 
 	t.Run("UnknownTopic 有界重试与超时、WriteErrors 映射为 SendError 且保留原错误链", func(t *testing.T) {
 		fw := &fakeWriter{}
-		c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
-		s, err := c.NewSender(ProducerConfig{Topic: "t"})
+		b.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+		s, err := b.NewSender(ProducerConfig{Topic: "t"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +271,7 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 		fw2 := &fakeWriter{writeFn: func(int, []segkafka.Message) error {
 			return segkafka.WriteErrors{segkafka.UnknownTopicOrPartition, nil}
 		}}
-		c2 := newTestClient(t)
+		c2 := newTestBroker(t)
 		c2.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw2 }
 		s2, _ := c2.NewSender(ProducerConfig{Topic: "t", TopicReadyTimeout: -1})
 		err = s2.Send(context.Background(), messaging.NewMessage([]byte("a")), messaging.NewMessage([]byte("b")))
@@ -283,7 +284,7 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 		// 非 UnknownTopic 普通错误：整批错误，不包成误导性的全成功 SendError
 		plainErr := errors.New("broker unavailable")
 		fw3 := &fakeWriter{writeFn: func(int, []segkafka.Message) error { return plainErr }}
-		c3 := newTestClient(t)
+		c3 := newTestBroker(t)
 		c3.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw3 }
 		s3, _ := c3.NewSender(ProducerConfig{Topic: "t"})
 		err = s3.Send(context.Background(), messaging.NewMessage([]byte("x")))
@@ -294,11 +295,11 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 }
 
 func TestSenderCloseLeaderReportsErrorFollowersReturnNil(t *testing.T) {
-	c := newTestClient(t)
+	b := newTestBroker(t)
 	closeErr := errors.New("writer close failed")
 	fw := &fakeWriter{closeErr: closeErr}
-	c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
-	s, err := c.NewSender(ProducerConfig{Topic: "t"})
+	b.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+	s, err := b.NewSender(ProducerConfig{Topic: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,16 +331,16 @@ func TestSenderCloseLeaderReportsErrorFollowersReturnNil(t *testing.T) {
 
 func TestClientLoggerDefault(t *testing.T) {
 	t.Run("未注入与 WithLogger(nil) 都使用 slog.Default()", func(t *testing.T) {
-		c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}})
+		b, err := NewBroker(Config{Brokers: []string{"127.0.0.1:9092"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = c.Close(context.Background()) })
-		if c.logger != slog.Default() {
+		t.Cleanup(func() { _ = b.Close(context.Background()) })
+		if b.logger != slog.Default() {
 			t.Fatal("client without WithLogger must use slog.Default()")
 		}
 
-		c2, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(nil))
+		c2, err := NewBroker(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,12 +352,12 @@ func TestClientLoggerDefault(t *testing.T) {
 
 	t.Run("显式注入的 logger 生效", func(t *testing.T) {
 		custom := quietLogger()
-		c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(custom))
+		b, err := NewBroker(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(custom))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = c.Close(context.Background()) })
-		if c.logger != custom {
+		t.Cleanup(func() { _ = b.Close(context.Background()) })
+		if b.logger != custom {
 			t.Fatal("explicit logger must be kept")
 		}
 	})
@@ -429,16 +430,16 @@ func TestOffsetTrackerAndCommitter(t *testing.T) {
 
 func TestReceiverTopicReadinessAndPumps(t *testing.T) {
 	t.Run("topic 未就绪超预算立即报错且不创建 Reader", func(t *testing.T) {
-		c := newTestClient(t)
-		c.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
+		b := newTestBroker(t)
+		b.probePartitions = func(context.Context, string) ([]segkafka.Partition, error) {
 			return nil, errNoPartitions
 		}
 		opened := atomic.Int32{}
-		c.openReader = func(segafkaConfig) (readerAPI, error) {
+		b.openReader = func(segafkaConfig) (readerAPI, error) {
 			opened.Add(1)
 			return &fakeReader{}, nil
 		}
-		r, err := c.NewReceiver(ConsumerConfig{Topic: "missing-topic", Group: "g", TopicReadyTimeout: 80 * time.Millisecond})
+		r, err := b.NewReceiver(ConsumerConfig{Topic: "missing-topic", Group: "g", TopicReadyTimeout: 80 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -453,7 +454,7 @@ func TestReceiverTopicReadinessAndPumps(t *testing.T) {
 	})
 
 	t.Run("可恢复拉取失败内部退避重试不走 errCh、不重建 Reader；致命错误走 errCh", func(t *testing.T) {
-		c := newTestClient(t)
+		b := newTestBroker(t)
 		rf := &fakeReader{}
 		rf.fetchFn = func(_ context.Context, call int) (segkafka.Message, error) {
 			switch call {
@@ -468,14 +469,14 @@ func TestReceiverTopicReadinessAndPumps(t *testing.T) {
 			}
 		}
 		opens := atomic.Int32{}
-		c.openReader = func(cfg segafkaConfig) (readerAPI, error) {
+		b.openReader = func(cfg segafkaConfig) (readerAPI, error) {
 			opens.Add(1)
 			if cfg.CommitInterval != 0 || cfg.GroupID != "g" || cfg.Topic != "orders" {
 				t.Errorf("unexpected ReaderConfig: %+v", cfg)
 			}
 			return rf, nil
 		}
-		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g",
+		r, _ := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g",
 			ReconnectMinBackoff: 5 * time.Millisecond, ReconnectMaxBackoff: 20 * time.Millisecond})
 		mc, ec, err := r.Receive(context.Background())
 		if err != nil {
@@ -515,7 +516,7 @@ func TestReceiverTopicReadinessAndPumps(t *testing.T) {
 		ccancel()
 
 		// 致命错误 SASL/授权失败 → 立即走 errCh
-		c2 := newTestClient(t)
+		c2 := newTestBroker(t)
 		rf2 := &fakeReader{fetchFn: func(context.Context, int) (segkafka.Message, error) {
 			return segkafka.Message{}, segkafka.TopicAuthorizationFailed
 		}}
@@ -539,7 +540,7 @@ func TestReceiverTopicReadinessAndPumps(t *testing.T) {
 
 func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 	t.Run("并发乱序完成 + 停机排空后 Flush：只提交连续已确认前缀，关闭晚于最终提交", func(t *testing.T) {
-		c := newTestClient(t)
+		b := newTestBroker(t)
 		rf := &fakeReader{}
 		rf.fetchFn = func(ctx context.Context, call int) (segkafka.Message, error) {
 			if call <= 3 {
@@ -551,8 +552,8 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 			<-ctx.Done()
 			return segkafka.Message{}, ctx.Err()
 		}
-		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
-		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
 		sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("orders", "orders"): r,
 		})
@@ -625,7 +626,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 	})
 
 	t.Run("消息处理失败默认不 Ack：Flush 停在失败消息之前，不跳位点", func(t *testing.T) {
-		c := newTestClient(t)
+		b := newTestBroker(t)
 		rf := &fakeReader{}
 		rf.fetchFn = func(ctx context.Context, call int) (segkafka.Message, error) {
 			if call <= 3 {
@@ -634,8 +635,8 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 			<-ctx.Done()
 			return segkafka.Message{}, ctx.Err()
 		}
-		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
-		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
 		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("orders", "orders"): r,
 		})
@@ -663,7 +664,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 	})
 
 	t.Run("Close 开始后 Ack 为 no-op 且并发安全", func(t *testing.T) {
-		c := newTestClient(t)
+		b := newTestBroker(t)
 		rf := &fakeReader{fetchFn: func(ctx context.Context, call int) (segkafka.Message, error) {
 			if call == 1 {
 				return segkafka.Message{Topic: "orders", Partition: 0, Offset: 5, Value: []byte("x")}, nil
@@ -671,8 +672,8 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 			<-ctx.Done()
 			return segkafka.Message{}, ctx.Err()
 		}}
-		c.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
-		r, _ := c.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, _ := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
 		mc, _, err := r.Receive(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -696,6 +697,174 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		_ = m.Ack(ctx)
 		if rf.closeCount() != 1 {
 			t.Fatalf("Reader.Close called %d times, want 1", rf.closeCount())
+		}
+	})
+}
+
+// logBuffer 是并发安全的日志捕获，供断言 recover 分支确实记了日志。
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// panicCommitReader 的提交一律 panic，用来验证提交路径上的 recover。
+type panicCommitReader struct {
+	*fakeReader
+	commits atomic.Int32
+}
+
+func (r *panicCommitReader) CommitMessages(context.Context, ...segkafka.Message) error {
+	r.commits.Add(1)
+	panic("commit exploded")
+}
+
+// panicCloseReader / panicCloseWriter 只在关闭时 panic，其余行为沿用假实现。
+type panicCloseReader struct{ *fakeReader }
+
+func (r *panicCloseReader) Close() error { panic("reader close exploded") }
+
+type panicCloseWriter struct{ fakeWriter }
+
+func (w *panicCloseWriter) Close() error { panic("writer close exploded") }
+
+// 驱动自起的 goroutine 出了 panic 不打崩进程：能交还调用方的转成带堆栈的错误，不能的记 Error 日志。
+func TestSelfSpawnedGoroutinesRecoverPanics(t *testing.T) {
+	t.Run("泵 panic：转成带堆栈的致命错误经 errCh 上报，通道按契约关闭，Close 仍能完成", func(t *testing.T) {
+		b := newTestBroker(t)
+		rf := &fakeReader{}
+		rf.fetchFn = func(context.Context, int) (segkafka.Message, error) { panic("kafka-go exploded") }
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return rf, nil }
+		r, err := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mc, ec, err := r.Receive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := <-mc; ok {
+			t.Fatal("msgCh must be closed after the pump panicked")
+		}
+		e, ok := <-ec
+		if !ok || e == nil {
+			t.Fatalf("pump panic must be reported on errCh, got %v ok=%v", e, ok)
+		}
+		if !containsSub(e.Error(), "pump panicked") || !containsSub(e.Error(), "kafka-go exploded") ||
+			!containsSub(e.Error(), "goroutine ") {
+			t.Fatalf("panic error must carry the panic value and a stack, got %v", e)
+		}
+		if _, stillOpen := <-ec; stillOpen {
+			t.Fatal("errCh must be closed after reporting the panic")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Fatalf("Close after a pump panic must still finish, got %v", err)
+		}
+		if rf.closeCount() != 1 {
+			t.Fatalf("Reader.Close called %d times, want 1", rf.closeCount())
+		}
+	})
+
+	t.Run("提交循环 panic：记 Error 并停止周期提交；Close 的最后一次 Flush 仍会执行，它也 panic 时转成关闭错误且照样关闭 Reader", func(t *testing.T) {
+		logs := &logBuffer{}
+		b := newTestBroker(t)
+		b.logger = slog.New(slog.NewTextHandler(logs, nil))
+		rf := &fakeReader{}
+		rf.fetchFn = func(ctx context.Context, call int) (segkafka.Message, error) {
+			if call == 1 {
+				return segkafka.Message{Topic: "orders", Partition: 0, Offset: 5, Value: []byte("pay")}, nil
+			}
+			<-ctx.Done()
+			return segkafka.Message{}, ctx.Err()
+		}
+		pr := &panicCommitReader{fakeReader: rf}
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return pr, nil }
+		r, err := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mc, _, err := r.Receive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, ok := <-mc
+		if !ok {
+			t.Fatal("expected the first fetched message")
+		}
+		if err := m.Ack(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		// CommitInterval 默认 0：Ack 推进连续前缀后立即唤醒提交循环，提交函数在那里 panic。
+		deadline := time.Now().Add(2 * time.Second)
+		for pr.commits.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if pr.commits.Load() == 0 {
+			t.Fatal("commit loop never attempted a commit")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		err = r.Close(ctx)
+		if err == nil || !containsSub(err.Error(), "flush offsets") || !containsSub(err.Error(), "commit exploded") {
+			t.Fatalf("Close must report the Flush panic as an error, got %v", err)
+		}
+		if !containsSub(logs.String(), "commit loop panicked") {
+			t.Fatalf("commit loop panic must be logged at Error level, got logs: %s", logs.String())
+		}
+		if rf.closeCount() != 1 {
+			t.Fatalf("Reader must still be closed after a Flush panic, got %d", rf.closeCount())
+		}
+	})
+
+	t.Run("Reader 关闭 panic：记日志，不升级为关闭错误", func(t *testing.T) {
+		logs := &logBuffer{}
+		b := newTestBroker(t)
+		b.logger = slog.New(slog.NewTextHandler(logs, nil))
+		pr := &panicCloseReader{fakeReader: &fakeReader{}}
+		b.openReader = func(segafkaConfig) (readerAPI, error) { return pr, nil }
+		r, err := b.NewReceiver(ConsumerConfig{Topic: "orders", Group: "g"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := r.Receive(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Fatalf("Close must succeed when only Reader.Close panics, got %v", err)
+		}
+		if !containsSub(logs.String(), "reader close panicked") {
+			t.Fatalf("reader close panic must be logged, got logs: %s", logs.String())
+		}
+	})
+
+	t.Run("Sender 关闭 panic：转成关闭错误交还首个调用者，后到者返回 nil", func(t *testing.T) {
+		b := newTestBroker(t)
+		b.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return &panicCloseWriter{} }
+		s, err := b.NewSender(ProducerConfig{Topic: "orders-v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.Close(context.Background())
+		if err == nil || !containsSub(err.Error(), "close writer") || !containsSub(err.Error(), "writer close exploded") {
+			t.Fatalf("Close must report the writer close panic, got %v", err)
+		}
+		if err := s.Close(context.Background()); err != nil {
+			t.Fatalf("later Close callers must return nil, got %v", err)
 		}
 	})
 }

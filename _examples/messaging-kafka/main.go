@@ -1,5 +1,5 @@
 // 命令 messaging-kafka 演示真实 Kafka 下的生产消费：
-// 显式共享 kafka.Client、topic 预建（绝不主动建 topic）、Group 非空、
+// 显式共享 kafka.Broker、topic 预建（绝不主动建 topic）、Group 非空、
 // Retry + DLQ、WithClosers LIFO 所有权顺序与停机位点 Flush 预算协调。
 package main
 
@@ -149,17 +149,17 @@ func main() {
 }
 
 func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...ignite.Option) error {
-	// 1) 显式共享 Client：持有 Transport / Dialer，无全局连接池；显式 import 避免与标准库 kafka 混淆。
-	kc, err := kafka.NewClient(cfg.Kafka, kafka.WithLogger(logger))
+	// 1) 显式共享 Broker：持有 Transport / Dialer，无全局连接池；显式 import 避免与标准库 kafka 混淆。
+	broker, err := kafka.NewBroker(cfg.Kafka, kafka.WithLogger(logger))
 	if err != nil {
 		return err
 	}
-	// defer 兜底装配中途失败；正常运行时由 WithClosers(kc, pubs) 关闭（Client.Close 幂等）。
-	defer func() { _ = kc.Close(context.Background()) }()
+	// defer 兜底装配中途失败；正常运行时由 WithClosers(broker, pubs) 关闭（Broker.Close 幂等）。
+	defer func() { _ = broker.Close(context.Background()) }()
 
 	// 启动前同步探测 broker 连通性：连不上立刻给出清晰报错，而不是等消费组在后台空转。
 	pingCtx, cancelPing := context.WithTimeout(ctx, 10*time.Second)
-	err = kc.Ping(pingCtx)
+	err = broker.Ping(pingCtx)
 	cancelPing()
 	if err != nil {
 		return fmt.Errorf("kafka ping %v failed（先在本目录执行 docker compose up -d 启动并预建 topic）: %w", cfg.Kafka.Brokers, err)
@@ -167,11 +167,11 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 
 	// 2) 每个物理 topic 一个 Sender。AllowAutoTopicCreation 保持默认 false：
 	// topic 由 docker compose 的 init-topics 服务（或部署流水线）预建，程序自己绝不偷偷建 topic。
-	orderSender, err := kc.NewSender(kafka.ProducerConfig{Topic: cfg.OrdersPhysical})
+	orderSender, err := broker.NewSender(kafka.ProducerConfig{Topic: cfg.OrdersPhysical})
 	if err != nil {
 		return err
 	}
-	dlqSender, err := kc.NewSender(kafka.ProducerConfig{Topic: cfg.DLQPhysical}) // DLQ 也是同步确认（默认 RequiredAcks=-1）
+	dlqSender, err := broker.NewSender(kafka.ProducerConfig{Topic: cfg.DLQPhysical}) // DLQ 也是同步确认（默认 RequiredAcks=-1）
 	if err != nil {
 		return err
 	}
@@ -184,13 +184,13 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		dlqTopic:    dlqSender,
 	}, messaging.WithPublisherLogger(logger))
 	if err != nil {
-		return err // NewPublishers 失败已代关 Sender；defer 的 kc.Close 兜底释放 Transport
+		return err // NewPublishers 失败已代关 Sender；defer 的 broker.Close 兜底释放 Transport
 	}
 	defer func() { _ = pubs.Close(context.Background()) }()
 
 	// 3) 每个物理 topic + Group 一个 Receiver。Group 必须非空（否则构造时直接报 ErrGroupRequired）；
 	// 消费者绝不主动建 topic：topic 不存在时会在 TopicReadyTimeout（默认 30s，负数=只探测一次）内有界报错，不永久卡死。
-	orderRecv, err := kc.NewReceiver(kafka.ConsumerConfig{
+	orderRecv, err := broker.NewReceiver(kafka.ConsumerConfig{
 		Topic:       cfg.OrdersPhysical,
 		Group:       cfg.Group,
 		StartOffset: "earliest",
@@ -198,7 +198,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	if err != nil {
 		return err
 	}
-	dlqRecv, err := kc.NewReceiver(kafka.ConsumerConfig{
+	dlqRecv, err := broker.NewReceiver(kafka.ConsumerConfig{
 		Topic:       cfg.DLQPhysical,
 		Group:       cfg.DLQGroup,
 		StartOffset: "earliest",
@@ -291,13 +291,13 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		ignite.WithLogger(logger),
 		ignite.WithShutdownTimeout(cfg.ShutdownTimeout), // >= InflightTimeout + ReceiverCloseTimeout，保证位点来得及 Flush
 		// 所有权与关闭顺序（唯一责任）：
-		//   - kc（共享 Client）与 pubs（Sender 集合）都是用户的被动资源 → 放 WithClosers；
-		//   - WithClosers 是 LIFO：写 (kc, pubs) → 先 pubs.Close（关 Sender）再 kc.Close（关共享 Transport）；
+		//   - broker（共享 Broker）与 pubs（Sender 集合）都是用户的被动资源 → 放 WithClosers；
+		//   - WithClosers 是 LIFO：写 (broker, pubs) → 先 pubs.Close（关 Sender）再 broker.Close（关共享 Transport）；
 		//   - Receiver 归 subs 所有：由 runner 在排空完成后统一 Close（含最终位点 Flush + 退组），绝不再单独传进 WithClosers。
-		ignite.WithClosers(kc, pubs),
+		ignite.WithClosers(broker, pubs),
 		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
-	logger.Info("starting kafka messaging demo; press Ctrl+C to drain and flush offsets")
+	logger.Info("starting kafka messaging demo; press Ctrl+C to stop gracefully (in-flight handlers finish, then offsets are flushed)")
 	return ignite.Run(ctx, []ignite.Unit{ignite.Named("kafka-order-consumer", subs), producer}, opts...)
 }
