@@ -1,15 +1,15 @@
 # `_examples/`：常见场景可运行示例
 
-每个子目录都是**独立的 Go module**（`module` 路径严格等于目录路径，`go 1.25`，`go.mod` 内不写 `replace`），只声明自己实际用到的依赖。目录名以 `_` 开头，因此从仓库根目录执行 `go build ./...` / `go test ./...` 不会把示例拉进核心模块；而仓库的 `hack/test.sh` 通过 `**/go.mod` 自动发现这 8 个模块并逐个进入目录执行测试（它们也都列在根 `go.work` 的 `use` 里）。
+每个子目录都是**独立的 Go module**（`module` 路径严格等于目录路径，`go 1.25`，`go.mod` 内不写 `replace`），只声明自己实际用到的依赖。目录名以 `_` 开头，因此从仓库根目录执行 `go build ./...` / `go test ./...` 不会把示例拉进核心模块；而仓库的 `scripts/test.sh` 通过 `**/go.mod` 自动发现这 8 个模块并逐个进入目录执行测试（它们也都列在根 `go.work` 的 `use` 里）。
 
 ## 场景一览
 
 | 目录 | 场景 | 外部依赖 | 你将学到 |
 |---|---|---|---|
-| [`http/`](./http/) | HTTP 微服务 + 健康探针 + 摘流优雅关停 + 运维端口 | 无（直接可跑） | `config.Load`（默认 < 显式 yaml < env）、提前 `net.Listen`、`contrib/basics/http`、`contrib/basics/health` 三态探针、独立端口 `contrib/basics/debug`（`/loglevel` 接 `slog.LevelVar`）、`WithDrain` + `WithDrainTimeout`、`WithClosers` 在所有 Unit 停止后才关资源 |
+| [`web/`](./web/) | HTTP 微服务 + 健康探针 + 摘流优雅关停 + 运维端口 | 无（直接可跑） | `config.Load`（默认 < 显式 yaml < env）、提前 `net.Listen`、`contrib/basics/web` 中间件链（`RequestID`/`AccessLog`/`Recover`/`MaxBody`/`Timeout`）与 `web.Handle`/`JSON`/`Decode`、`web.NewServer` + `contrib/basics/http`、`web.MountHealth` 三态探针、`contrib/basics/log` JSON 日志与关停刷出、独立端口 `contrib/basics/debug`（`/loglevel` 接 `slog.LevelVar`）、`WithDrain` + `WithDrainTimeout`、`WithClosers` LIFO 且日志刷出在最后 |
 | [`lifecycle/`](./lifecycle/) | 自定义 Unit 生命周期、自然完成与异常关停 | 无 | 返回 `nil` 不拖死其他 Unit、`WithCancelCause` 与 `context.Cause(workCtx)`、异常失败跳过 drain 但仍执行 Shutdown/Closer、LIFO 关闭顺序、`ignitetest` 事件断言 |
 | [`messaging/`](./messaging/) | 消息生产消费、Retry + DLQ、顺序并发 | 无（内存驱动） | `Publishers`（Closer）与 `Subscriptions`（Unit）双轨分工、`SubscribeTyped`、`OrderByKey`、显式 Header 零自动注入、`Retry` + `DLQErrorHandler`（`<logical>.DLT`）全链路、停机预算公式 |
-| [`messaging-kafka/`](./messaging-kafka/) | 真实 Kafka 生产消费、位点提交 | Docker（自带 `docker-compose.yaml`） | 显式 `kafka.Client` 共享 Transport 与 `Ping`、`WithClosers(kc, pubs)` LIFO、topic 预建（驱动绝不主动建 topic）、连续前缀位点与停机 Flush（附真实 broker 集成测试） |
+| [`messaging-kafka/`](./messaging-kafka/) | 真实 Kafka 生产消费、位点提交 | Docker（自带 `docker-compose.yaml`） | 显式 `kafka.Broker` 共享 Transport 与 `Ping`、`WithClosers(broker, pubs)` LIFO、topic 预建（驱动绝不主动建 topic）、连续前缀位点与停机 Flush（附真实 broker 集成测试） |
 | [`schedule/`](./schedule/) | 定时任务调度 | 无 | `Scheduler` 即 Unit、`Every` 与 `Cron`（5 段标准 cron / `@every`）、`WithExclusive` 防本机重入、`WithTaskTimeout`、`WithLock` 跨实例锁接缝、`clock.Fake` 确定性测试 |
 | [`ha/`](./ha/) | 高可用：服务注册摘流 + Leader 选举单活 | 无（内存后端演示接缝） | `registry.Registrar` + `WithDrain(reg.Deregister)` 先注销停心跳再传播、`cluster.Singleton` 任期退出后才换主不双跑、每任期新建 `Scheduler`、多 `ignite.Run` 共进程时统一管信号 |
 | [`grpc/`](./grpc/) | gRPC 服务与优雅关停 | 无 | `contrib/grpc`（`ignitegrpc.New`）、免 protoc 手写 `ServiceDesc` + codec、提前 `Listen` 与 Serve 前注册、`GracefulStop` 与预算耗尽强制 `Stop` 的两层契约 |
@@ -20,7 +20,7 @@
 在**对应示例目录**下执行（Go 会自动向上找到仓库根的 `go.work` 使用本地源码）：
 
 ```bash
-cd _examples/http
+cd _examples/web
 go run .
 go test -race ./...      # 每个示例都带测试；messaging-kafka 的真实 broker 测试默认 skip，见其 README
 ```

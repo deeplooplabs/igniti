@@ -458,7 +458,7 @@ func (r *receiverHandle) Close(ctx context.Context) error {
 	r.mu.Unlock()
 
 	if sess != nil {
-		// 第一步置 closed：从此刻起该会话的 Ack 一律 no-op（与取消在途 drain 后的确认失效边界一致）。
+		// 第一步置 closed：从此刻起该会话的 Ack 一律 no-op（与核心结束排空后的确认失效边界一致）。
 		r.broker.mu.Lock()
 		sess.closed = true
 		r.broker.mu.Unlock()

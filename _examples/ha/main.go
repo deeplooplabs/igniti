@@ -88,7 +88,7 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 		}, schedule.Named("leader-only-job"), schedule.WithImmediate()); err != nil {
 			return err
 		}
-		// Scheduler 本身就是 Unit 语义的 Run：阻塞到 termCtx 取消并完成在途 drain 后返回 nil，天然符合 TermFunc 契约。
+		// Scheduler 本身就是 Unit 语义的 Run：阻塞到 termCtx 取消并等在途任务收尾后返回 nil，天然符合 TermFunc 契约。
 		// 这里不再嵌套调用 ignite.Run，避免在任期内部再开一套信号监听与预算状态机。
 		return leaderSched.Run(termCtx)
 	}

@@ -10,8 +10,8 @@
 # 单个 module 失败不中断：全部跑完后汇总失败项并以非零退出。
 # 否则第一个失败会掩盖其后所有模块的状态（"脚本停在第 3 个"不等于"其余都通过"）。
 #
-# 默认给每个 module 加 -timeout=120s（防止测试死锁无限挂住 CI）；显式传 -timeout 时以传入值为准。
-# 用法：hack/test.sh [额外的 go test 参数，如 -race]
+# 默认给每个 module 加 -timeout=120s（防止测试死锁无限挂住整轮验证）；显式传 -timeout 时以传入值为准。
+# 用法：scripts/test.sh [额外的 go test 参数，如 -race]
 set -uo pipefail
 shopt -s globstar nullglob
 

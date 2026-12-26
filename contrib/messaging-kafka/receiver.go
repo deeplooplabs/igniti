@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,7 @@ var errNoPartitions = errors.New("kafka: topic has no partitions yet")
 // 职责：只负责拉取、会话/重平衡、绑定确认句柄、登记连续前缀位点与退避恢复；不感知业务 handler、
 // 并发 worker 数、顺序模式、AckMode 或排空窗口（全部由核心 Subscriptions 决定）。
 type Receiver struct {
-	client *Client
+	broker *Broker
 	cfg    ConsumerConfig
 
 	// closing 是确认的失效边界：置位后的 Ack 为 no-op 且返回 nil。原子量供热路径读取。
@@ -39,13 +40,13 @@ var (
 )
 
 // NewReceiver 创建消费泵并校验配置（Group 必填非空、session/heartbeat 参数自洽等）。构造时不连接 broker。
-func (c *Client) NewReceiver(cfg ConsumerConfig) (*Receiver, error) {
+func (b *Broker) NewReceiver(cfg ConsumerConfig) (*Receiver, error) {
 	ccfg, err := resolveConsumer(cfg)
 	if err != nil {
 		return nil, err
 	}
-	r := &Receiver{client: c, cfg: ccfg}
-	if err := c.registerReceiver(r); err != nil {
+	r := &Receiver{broker: b, cfg: ccfg}
+	if err := b.registerReceiver(r); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -83,7 +84,7 @@ func (r *Receiver) Receive(ctx context.Context) (<-chan *messaging.Message, <-ch
 		return nil, nil, fmt.Errorf("kafka: topic %q not ready for consumption (group %q): %w", r.cfg.Topic, r.cfg.Group, err)
 	}
 
-	reader, err := r.client.openReader(r.readerConfig())
+	reader, err := r.broker.openReader(r.readerConfig())
 	if err != nil {
 		if ctx.Err() != nil || r.closing.Load() {
 			mc, ec := closedStreamChannels()
@@ -97,8 +98,11 @@ func (r *Receiver) Receive(ctx context.Context) (<-chan *messaging.Message, <-ch
 	s := &readSession{
 		reader:    reader,
 		tracker:   tr,
-		committer: newOffsetCommitter(tr, commitFunc(reader, r.cfg.Topic, r.cfg.Group), r.cfg.CommitInterval, r.cfg.CommitTimeout, r.client.logger),
+		committer: newOffsetCommitter(tr, commitFunc(reader, r.cfg.Topic, r.cfg.Group), r.cfg.CommitInterval, r.cfg.CommitTimeout, r.broker.logger),
 		cancel:    cancel,
+		logger:    r.broker.logger,
+		topic:     r.cfg.Topic,
+		group:     r.cfg.Group,
 		pumpDone:  make(chan struct{}),
 		closeDone: make(chan struct{}),
 	}
@@ -121,7 +125,7 @@ func (r *Receiver) Receive(ctx context.Context) (<-chan *messaging.Message, <-ch
 	// Close 在排空后执行的最后一次 Flush 提交。
 	go s.committer.Run(pumpCtx)
 	go func() {
-		r.pump(pumpCtx, s, msgCh, errCh)
+		r.runPump(pumpCtx, s, msgCh, errCh)
 		// 契约顺序：泵退出路径上先关消息通道、再关错误通道、最后关 pumpDone。
 		close(msgCh)
 		close(errCh)
@@ -132,10 +136,10 @@ func (r *Receiver) Receive(ctx context.Context) (<-chan *messaging.Message, <-ch
 
 func (r *Receiver) readerConfig() segafkaConfig {
 	return segafkaConfig{
-		Brokers:               r.client.cfg.Brokers,
+		Brokers:               r.broker.cfg.Brokers,
 		GroupID:               r.cfg.Group,
 		Topic:                 r.cfg.Topic,
-		Dialer:                r.client.dialer,
+		Dialer:                r.broker.dialer,
 		StartOffset:           startOffsetOf(r.cfg.StartOffset),
 		CommitInterval:        0, // 固定 0：CommitMessages 同步等待 broker 应答，消除异步提交模糊窗口
 		MinBytes:              r.cfg.MinBytes,
@@ -145,8 +149,8 @@ func (r *Receiver) readerConfig() segafkaConfig {
 		SessionTimeout:        r.cfg.SessionTimeout,
 		RebalanceTimeout:      r.cfg.RebalanceTimeout,
 		WatchPartitionChanges: true,
-		Logger:                kafkaLogger{l: r.client.logger, level: slog.LevelDebug},
-		ErrorLogger:           kafkaLogger{l: r.client.logger, level: slog.LevelWarn},
+		Logger:                kafkaLogger{l: r.broker.logger, level: slog.LevelDebug},
+		ErrorLogger:           kafkaLogger{l: r.broker.logger, level: slog.LevelWarn},
 	}
 }
 
@@ -161,7 +165,7 @@ func (r *Receiver) Close(ctx context.Context) error {
 		return errors.New("kafka: nil context")
 	}
 	r.closing.Store(true) // 第一步置 closing：此后 Ack 一律 no-op
-	r.client.removeReceiver(r)
+	r.broker.removeReceiver(r)
 
 	r.mu.Lock()
 	s := r.sess
@@ -178,10 +182,13 @@ type readSession struct {
 	tracker   *offsetTracker
 	committer *offsetCommitter
 	cancel    context.CancelFunc
+	logger    *slog.Logger
+	topic     string
+	group     string
 	pumpDone  chan struct{}
+	closeDone chan struct{}
 
 	closeOnce sync.Once
-	closeDone chan struct{}
 	closeErr  error
 }
 
@@ -191,7 +198,7 @@ func (s *readSession) close(ctx context.Context) error {
 		leader = true
 		go func() {
 			// closeErr 在 close(s.closeDone) 之前写入，读方在 <-s.closeDone 之后读，channel 建立 happens-before。
-			s.closeErr = s.doClose()
+			s.closeErr = s.closeSafely()
 			close(s.closeDone)
 		}()
 	})
@@ -204,6 +211,17 @@ func (s *readSession) close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// closeSafely 执行 doClose 并兜底 panic：关闭流程里的 panic 不打崩进程，
+// 而是转成带堆栈的关闭错误交还首个调用者。
+func (s *readSession) closeSafely() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("kafka: close reader for topic %q (group %q) panicked: %v\n%s", s.topic, s.group, p, debug.Stack())
+		}
+	}()
+	return s.doClose()
 }
 
 func (s *readSession) doClose() error {
@@ -219,14 +237,21 @@ func (s *readSession) doClose() error {
 
 	// 最后一次提交在泵与周期提交都停止后执行，覆盖排空窗口内完成的全部 Ack。
 	flushCtx, cancelFlush := context.WithTimeout(context.Background(), commitTimeout)
-	flushErr := s.committer.Flush(flushCtx)
+	flushErr := s.flushSafely(flushCtx)
 	cancelFlush()
 
 	// Reader 活到最后一次 Flush 之后；Close（退组）用 goroutine + 超时兜底，避免 broker 慢响应无限期挂住。
 	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
+		defer func() {
+			if p := recover(); p != nil {
+				// Reader 关闭时的 panic 发生在最后一次 Flush 之后，位点提交不受影响：记日志，不升级为关闭错误。
+				s.logger.Error("kafka: reader close panicked", "topic", s.topic, "group", s.group,
+					"panic", p, "stack", string(debug.Stack()))
+			}
+		}()
 		_ = s.reader.Close()
-		close(readerDone)
 	}()
 	timer := time.NewTimer(commitTimeout)
 	defer timer.Stop()
@@ -239,6 +264,29 @@ func (s *readSession) doClose() error {
 		return errors.New("kafka: timed out closing reader")
 	}
 	return flushErr
+}
+
+// flushSafely 执行最后一次 Flush 并兜底 panic：panic 转成关闭错误返回，
+// 保证其后的 Reader 关闭（退组）仍然执行，不因提交路径的 panic 泄漏 Reader。
+func (s *readSession) flushSafely(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("kafka: flush offsets for topic %q (group %q) panicked: %v\n%s", s.topic, s.group, p, debug.Stack())
+		}
+	}()
+	return s.committer.Flush(ctx)
+}
+
+// runPump 跑泵并兜底 panic：驱动或 kafka-go 在拉取路径上的 panic 不打崩进程，而是转成一条带堆栈的
+// 致命错误经 errCh 交还调用方（与认证失败等致命错误走同一条路），随后按契约顺序关闭两个通道。
+// 已登记但未 Ack 的记录不会被提交，重启后重投。
+func (r *Receiver) runPump(pumpCtx context.Context, s *readSession, msgCh chan<- *messaging.Message, errCh chan<- error) {
+	defer func() {
+		if p := recover(); p != nil {
+			reportStreamError(errCh, fmt.Errorf("kafka: pump panicked (topic %q, group %q): %v\n%s", r.cfg.Topic, r.cfg.Group, p, debug.Stack()))
+		}
+	}()
+	r.pump(pumpCtx, s, msgCh, errCh)
 }
 
 func (r *Receiver) pump(pumpCtx context.Context, s *readSession, msgCh chan<- *messaging.Message, errCh chan<- error) {
@@ -263,7 +311,7 @@ func (r *Receiver) pump(pumpCtx context.Context, s *readSession, msgCh chan<- *m
 			// 其余（broker 暂时不可达、rebalance、coordinator 未就绪、topic 尚未创建等）属正常运维事件：
 			// 内部退避重试并打 WARN，订阅不退出，绝不因短暂断连重启整个应用。
 			// 非 EOF 错误绝不重建 Reader，避免 leave/joinGroup 风暴。
-			r.client.logger.Warn("kafka: fetch message failed, retrying with backoff",
+			r.broker.logger.Warn("kafka: fetch message failed, retrying with backoff",
 				"topic", r.cfg.Topic, "group", r.cfg.Group, "err", err, "backoff", backoff.String())
 			if !sleepCtx(pumpCtx, backoff) {
 				return
@@ -327,7 +375,7 @@ func (r *Receiver) ensureTopic(ctx context.Context) error {
 }
 
 func (r *Receiver) probeOnce(ctx context.Context) error {
-	parts, err := r.client.probePartitions(ctx, r.cfg.Topic)
+	parts, err := r.broker.probePartitions(ctx, r.cfg.Topic)
 	if err != nil {
 		return err
 	}
@@ -337,21 +385,21 @@ func (r *Receiver) probeOnce(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) probePartitionsReal(ctx context.Context, topic string) ([]segkafka.Partition, error) {
+func (b *Broker) probePartitionsReal(ctx context.Context, topic string) ([]segkafka.Partition, error) {
 	// 不能用 conn.ReadPartitions：kafka-go v0.4.51 在协议 v6 中把 AllowAutoTopicCreation 写死为 true，
-	// 会把探测变成"隐式自动建 topic"！Client.Metadata 未设置该字段（默认 false），只读不建。
-	// 同时复用 c.transport 保证 SASL / TLS / ClientID 配置生效。
+	// 会把探测变成"隐式自动建 topic"！kafka-go 的 Client.Metadata 未设置该字段（默认 false），只读不建。
+	// 同时复用 b.transport 保证 SASL / TLS / ClientID 配置生效。
 	var lastErr error
-	for _, addr := range c.cfg.Brokers {
+	for _, addr := range b.cfg.Brokers {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		kc := &segkafka.Client{
+		meta := &segkafka.Client{
 			Addr:      segkafka.TCP(addr),
 			Timeout:   3 * time.Second,
-			Transport: c.transport,
+			Transport: b.transport,
 		}
-		res, err := kc.Metadata(ctx, &segkafka.MetadataRequest{Topics: []string{topic}})
+		res, err := meta.Metadata(ctx, &segkafka.MetadataRequest{Topics: []string{topic}})
 		if err != nil {
 			lastErr = err
 			continue

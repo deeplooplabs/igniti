@@ -23,7 +23,7 @@ func itBrokers(t *testing.T) []string {
 	t.Helper()
 	v := os.Getenv("IGNITE_KAFKA_BROKERS")
 	if v == "" {
-		t.Skip("设置 IGNITE_KAFKA_BROKERS 后运行真实 Kafka 集成测试（或执行 hack/kafka-it.sh）")
+		t.Skip("设置 IGNITE_KAFKA_BROKERS 后运行真实 Kafka 集成测试（或执行 scripts/kafka-it.sh）")
 	}
 	return strings.Split(v, ",")
 }
@@ -37,33 +37,33 @@ func itLogger() *slog.Logger {
 
 func uniqSuffix() string { return fmt.Sprintf("%d", time.Now().UnixNano()) }
 
-func newITClient(t *testing.T) *ignitekafka.Client {
+func newITBroker(t *testing.T) *ignitekafka.Broker {
 	t.Helper()
-	c, err := ignitekafka.NewClient(ignitekafka.Config{
+	b, err := ignitekafka.NewBroker(ignitekafka.Config{
 		Brokers:  itBrokers(t),
 		ClientID: "ignite-it",
 	}, ignitekafka.WithLogger(itLogger()))
 	if err != nil {
-		t.Fatalf("NewClient failed: %v", err)
+		t.Fatalf("NewBroker failed: %v", err)
 	}
 	t.Cleanup(func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = c.Close(cctx)
+		_ = b.Close(cctx)
 	})
-	return c
+	return b
 }
 
 func createTopic(t *testing.T, topic string, partitions int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	client := &segkafka.Client{
+	admin := &segkafka.Client{
 		Addr:    segkafka.TCP(itBrokers(t)...),
 		Timeout: 10 * time.Second,
 	}
 
-	resp, err := client.CreateTopics(ctx, &segkafka.CreateTopicsRequest{
+	resp, err := admin.CreateTopics(ctx, &segkafka.CreateTopicsRequest{
 		Topics: []segkafka.TopicConfig{{
 			Topic: topic, NumPartitions: partitions, ReplicationFactor: 1,
 		}},
@@ -100,16 +100,16 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	group := "billing-" + suffix
 	createTopic(t, physical, 3)
 
-	client := newITClient(t)
+	broker := newITBroker(t)
 	pingCtx, pingCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := client.Ping(pingCtx); err != nil {
+	if err := broker.Ping(pingCtx); err != nil {
 		pingCancel()
 		t.Fatalf("Ping failed: %v", err)
 	}
 	pingCancel()
 
-	// 两个 Sender 共享同一个 Client（共享底层 Transport，各自绑定不同物理 topic）
-	sender, err := client.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	// 两个 Sender 共享同一个 Broker（共享底层 Transport，各自绑定不同物理 topic）
+	sender, err := broker.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	}
 
 	// 消费组先订阅再发布，确保 60 条全部在订阅就绪后消费
-	recv, err := client.NewReceiver(ignitekafka.ConsumerConfig{
+	recv, err := broker.NewReceiver(ignitekafka.ConsumerConfig{
 		Topic: physical, Group: group, StartOffset: "earliest",
 	})
 	if err != nil {
@@ -204,7 +204,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	mu.Unlock()
 
 	// 同一消费组重启：位点已提交，不应再收到那 60 条旧消息
-	recv2, err := client.NewReceiver(ignitekafka.ConsumerConfig{
+	recv2, err := broker.NewReceiver(ignitekafka.ConsumerConfig{
 		Topic: physical, Group: group, StartOffset: "earliest",
 	})
 	if err != nil {
@@ -243,8 +243,8 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	group := "rg-" + suffix
 	createTopic(t, physical, 1) // 单分区确保严格全局顺序
 
-	client := newITClient(t)
-	sender, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	broker := newITBroker(t)
+	sender, _ := broker.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
 	for i := range 8 {
 		if err := sender.Send(ctx, messaging.NewMessage([]byte(fmt.Sprintf("m%d", i)), messaging.WithKey("k"))); err != nil {
 			t.Fatalf("send m%d failed: %v", i, err)
@@ -252,7 +252,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	}
 
 	// 第一轮：m0 成功，m1 失败（默认 ErrorHandler：不 Ack 停订阅）
-	r1, err := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r1, err := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	c1()
 
 	// 第二轮：同组重启，应从 m1 开始拿到 m1..m7（m0 不重复、m1 不丢、后面的不跳过）
-	r2, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r2, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic(physical, physical): r2,
 	}, messaging.WithSubscriberLogger(itLogger()))
@@ -326,7 +326,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	pmDLQ, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
 		messaging.NewTopic("redeliver.logical", physical): sender,
 		messaging.NewTopic("redeliver.logical.DLT", dlqPhysical): func() messaging.Sender {
-			s, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: dlqPhysical, BatchSize: 1})
+			s, _ := broker.NewSender(ignitekafka.ProducerConfig{Topic: dlqPhysical, BatchSize: 1})
 			return s
 		}(),
 	})
@@ -339,7 +339,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	for _, s := range []string{"n0", "n1"} {
 		_ = sender.Send(ctx, messaging.NewMessage([]byte(s), messaging.WithKey("k")))
 	}
-	r3c, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r3c, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic("redeliver.logical", physical): r3c,
 	},
@@ -376,7 +376,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	mu.Unlock()
 
 	// 验证死信 topic 中确实有原 payload 与错误头
-	dr, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: dlqPhysical, Group: "dlq-reader-" + suffix, StartOffset: "earliest"})
+	dr, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: dlqPhysical, Group: "dlq-reader-" + suffix, StartOffset: "earliest"})
 	// 直接用轻量 Receiver 读取一条死信
 	mc, _, err := dr.Receive(ctx)
 	if err != nil {
@@ -406,14 +406,14 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 	physical := "it-order-" + suffix
 	createTopic(t, physical, 4)
 
-	client := newITClient(t)
+	broker := newITBroker(t)
 
 	t.Run("OrderByPartition 每个分区内 offset 严格递增", func(t *testing.T) {
-		s, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 10})
+		s, _ := broker.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 10})
 		for range 200 {
 			_ = s.Send(ctx, messaging.NewMessage([]byte("v"))) // 无 Key → 分散到 4 个分区
 		}
-		r, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
+		r, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
 		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic(physical, physical): r,
 		}, messaging.WithSubscriberLogger(itLogger()))
@@ -453,12 +453,12 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 		sc()
 	})
 
-	t.Run("Kafka 空 Group 在 NewReceiver 装配期拒绝、缺失 topic 消费端绝不主动创建、Client.Close 兜底清理", func(t *testing.T) {
-		if _, err := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: ""}); !errors.Is(err, ignitekafka.ErrGroupRequired) {
+	t.Run("Kafka 空 Group 在 NewReceiver 装配期拒绝、缺失 topic 消费端绝不主动创建、Broker.Close 兜底清理", func(t *testing.T) {
+		if _, err := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: ""}); !errors.Is(err, ignitekafka.ErrGroupRequired) {
 			t.Fatalf("empty group want ErrGroupRequired, got %v", err)
 		}
 		missing := "nonexistent-topic-" + suffix
-		r, err := client.NewReceiver(ignitekafka.ConsumerConfig{
+		r, err := broker.NewReceiver(ignitekafka.ConsumerConfig{
 			Topic: missing, Group: "g-nonexist",
 			TopicReadyTimeout: 300 * time.Millisecond,
 		})
@@ -472,7 +472,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 		}
 		_ = r.Close(ctx)
 
-		// 用 Client.Metadata（不开启 AllowAutoTopicCreation）验证消费端探测与失败均未在 broker 上建出 topic
+		// 用 kafka-go 的 Client.Metadata（不开启 AllowAutoTopicCreation）验证消费端探测与失败均未在 broker 上建出 topic
 		metaClient := &segkafka.Client{Addr: segkafka.TCP(itBrokers(t)...), Timeout: 5 * time.Second}
 		mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		res, merr := metaClient.Metadata(mctx, &segkafka.MetadataRequest{Topics: []string{missing}})
@@ -487,7 +487,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 		}
 
 		// 生产者默认 AllowAutoTopicCreation=false 发往不存在 topic 也应在预算内报错而非死等
-		ps, _ := client.NewSender(ignitekafka.ProducerConfig{
+		ps, _ := broker.NewSender(ignitekafka.ProducerConfig{
 			Topic: missing, TopicReadyTimeout: 300 * time.Millisecond,
 		})
 		err = ps.Send(ctx, messaging.NewMessage([]byte("x")))
@@ -506,14 +506,14 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 	physical := "it-groups-" + suffix
 	createTopic(t, physical, 2)
 
-	client := newITClient(t)
-	s, _ := client.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	broker := newITBroker(t)
+	s, _ := broker.NewSender(ignitekafka.ProducerConfig{Topic: physical, BatchSize: 1})
 
 	// 组 G1 起两个独立 Subscriptions 模拟同组竞争实例？不同逻辑名注册同一物理 Receiver 不允许共享实例，
 	// 这里模拟真实跨进程：G1 两个独立 Receiver 实例（不同进程各自构造）竞争分区；G2 一个独立 Receiver 全量接收。
-	g1a, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
-	g1b, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
-	g2, _ := client.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g2-" + suffix})
+	g1a, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
+	g1b, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
+	g2, _ := broker.NewReceiver(ignitekafka.ConsumerConfig{Topic: physical, Group: "g2-" + suffix})
 
 	smA, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a", physical): g1a})
 	smB, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", physical): g1b})

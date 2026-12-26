@@ -2,7 +2,7 @@
 # 一键运行 Kafka 真实 broker 集成测试（自动通过 Docker 启动单节点 KRaft Kafka）。
 #
 # 用法：
-#   hack/kafka-it.sh [-race]      # 可选传入额外的 go test 参数
+#   scripts/kafka-it.sh [-race]      # 可选传入额外的 go test 参数
 #
 # 环境变量：
 #   KAFKA_IT_PORT   宿主机映射端口（默认 19092）

@@ -443,10 +443,11 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 ├─ *.go                核心：Unit / Closer / Health / Event / Run / options
 ├─ ignitetest/         核心的测试配套（同属核心 module）
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
-├─ hack/test.sh        逐 module 跑测试的脚本（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）
-├─ _examples/          常见场景示例：http/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/ testing/
+├─ scripts/            test.sh：逐 module 跑测试（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）；
+│                      kafka-it.sh：真实 Kafka 集成测试；doc-check.sh：文档标识符核对
+├─ _examples/          常见场景示例：web/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/ testing/
 │                      每个子目录各自独立 go.mod（module path == 目录路径，只 require 自己用到的模块）；
-│                      _ 前缀使根 module ./... 天然忽略它们，hack/test.sh 自动发现并逐模块测试
+│                      _ 前缀使根 module ./... 天然忽略它们，scripts/test.sh 自动发现并逐模块测试
 └─ contrib/
    ├─ basics/         module github.com/deeplooplabs/ignite/contrib/basics（核心扩展 module）
    │  │                require：仅核心 ignite（零第三方）
@@ -461,7 +462,7 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
    ├─ config/          独立 module（go.mod）：require yaml.v3
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
-   ├─ messaging-kafka/  独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Client + 连续前缀同步提交），不依赖私有 messaging-go
+   ├─ messaging-kafka/  独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 clock 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 clock 模块（零第三方）
@@ -490,8 +491,8 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 **测试纪律（多 module 最容易踩的坑）**：
 
 `./...` **不会跨 module 边界**。在仓库根跑 `go test ./...` 只会测核心 module，`contrib/config`、`contrib/messaging` 会被**静默跳过**。所以：
-- 本地与 CI 统一用 **`bash hack/test.sh`**（用 bash 内建 `globstar` **自动发现**所有 `go.mod` 逐 module 跑测试，校验每个模块目录都在 `go.work` 的 `use` 中，并对不依赖本地未发布模块的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。脚本默认追加 **`-timeout=120s`** 防止测试死锁无限挂起（显式传入 `-timeout` 时以传入值为准）。单个 module 失败不中断：跑完全部模块后汇总并以非零退出，避免第一个失败掩盖其余模块的状态。文档用 **`bash hack/doc-check.sh`** 核对：反引号里引用的自有标识符（如 `config.Load`）必须在代码中存在。
-- 新增独立 `go.mod` 时**只需把它加进 `go.work` 的 `use`**；若它 `require` 了本地尚未打 tag 的兄弟模块，在 `go.work` 里加对应的按版本 `replace`（`hack/test.sh` 会自动检查遗漏并跳过对它的 `GOWORK=off` 校验）。
+- 本地统一用 **`bash scripts/test.sh`**（用 bash 内建 `globstar` **自动发现**所有 `go.mod` 逐 module 跑测试，校验每个模块目录都在 `go.work` 的 `use` 中，并对不依赖本地未发布模块的 module 额外做 `GOWORK=off go build` 模拟下游独立拉取）。脚本默认追加 **`-timeout=120s`** 防止测试死锁无限挂起（显式传入 `-timeout` 时以传入值为准）。单个 module 失败不中断：跑完全部模块后汇总并以非零退出，避免第一个失败掩盖其余模块的状态。文档用 **`bash scripts/doc-check.sh`** 核对：反引号里引用的自有标识符（如 `config.Load`）必须在代码中存在。
+- 新增独立 `go.mod` 时**只需把它加进 `go.work` 的 `use`**；若它 `require` 了本地尚未打 tag 的兄弟模块，在 `go.work` 里加对应的按版本 `replace`（`scripts/test.sh` 会自动检查遗漏并跳过对它的 `GOWORK=off` 校验）。
 
 **为什么这么做（lynx 实测对照，非空谈）**：
 
@@ -546,9 +547,9 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 | `contrib/basics/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`NewFileSource(...) (*FileSource, error)`、`WithLogger`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
 | `contrib/messaging`（独立 module，含子包 `memory`） | `Topic`（`NewTopic(logical, physical)` 固定双参）、`Publishers`（`Close(ctx)`）/`Publisher`（`Publish`/`MarshalAndPublish`）、`Subscriptions`（`Run`/`Shutdown`，`Subscribe` 只返回 `error`）、`Sender`/`Receiver` 泵 SPI、`SubscribeTyped`/`HandleTyped`、`Retry`/`DLQErrorHandler` | **分层契约自建（不 import 也不依赖私有 `messaging-go`）**：详见 [MESSAGING.md](./MESSAGING.md)。`Group` 在 `Receiver` 配置固定（无 `WithGroup`/跨调用合并 fanout），一个逻辑 topic 一条订阅；驱动只产出无缓冲单流并绑单方法 `Acknowledger`；核心 runner 负责 `WithConcurrency`/`OrderAuto/Key/Partition` 派发（纯背压，无 `OverflowDrop`）、先排空后关 `Receiver`、`WithInflightTimeout`（取消后等在途的预算）、`AckAuto/AckManual`（仅 `Ack` 无 `Nack`）+ `Retry` 中间件 + `ErrorHandler`（默认失败不 Ack 停订阅保至少一次）；公开哨兵仅 6 个（其余返回带上下文普通 error）；零第三方、零根包 require（结构化满足 `Unit`/`Closer`），不提供自动写 header 开关、未注入 logger 时读 `slog.Default()`、从不修改它；`memory` 子包实现与 Kafka 同构的组位点/连续确认/重投语义 |
-| `contrib/messaging-kafka`（独立 module） | `kafka.NewClient(Config, ...)`（`Client.Close(ctx)`/`Ping(ctx)`）、`Client.NewSender(ProducerConfig)`、`Client.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`，导入路径 `github.com/deeplooplabs/ignite/contrib/messaging-kafka`，建议显式 `import kafka "..."`）。显式 `Client` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；连续已确认前缀位点簿记（内部类型 `offsetTracker`） + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算（消费者绝不主动 `CreateTopics`，`ConsumerConfig` 无自动建 topic 字段；生产端 `AllowAutoTopicCreation` 为普通 `bool` 默认 false）；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
+| `contrib/messaging-kafka`（独立 module） | `kafka.NewBroker(Config, ...)`（`Broker.Close(ctx)`/`Ping(ctx)`）、`Broker.NewSender(ProducerConfig)`、`Broker.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`，导入路径 `github.com/deeplooplabs/ignite/contrib/messaging-kafka`，建议显式 `import kafka "..."`）。显式 `Broker` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；连续已确认前缀位点簿记（内部类型 `offsetTracker`） + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算（消费者绝不主动 `CreateTopics`，`ConsumerConfig` 无自动建 topic 字段；生产端 `AllowAutoTopicCreation` 为普通 `bool` 默认 false）；自起的 goroutine 都有 panic 兜底（§15.4）；已通过 Docker 真实 Kafka 3.8.1 集成测试（`scripts/kafka-it.sh`） |
 | `contrib/basics/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...) (http.Handler, error)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
-| `contrib/basics/web`（扩展 module 内） | `Chain(h, mws...)`、`Middleware`、`RequestID()`/`RequestIDFromContext(ctx)`、`AccessLog(logger)`、`Recover(logger)`、`MaxBody(n)`、`Timeout(d)`、`JSON(w, status, v)`、`Decode(r, dst)`、`Problem`/`Errorf`/`DefaultErrorMapper`/`ErrorMapper`、`Handler`/`Handle(fn, opts...)`（`WithErrorMapper`/`WithHandlerLogger`）、`NewServer(handler, opts...) (*http.Server, error)`（`WithReadHeaderTimeout`/`WithReadTimeout`/`WithWriteTimeout`/`WithIdleTimeout`）、`MountHealth(mux, h)` | 标准库 `net/http` 形状（`Middleware` 即 `func(http.Handler) http.Handler`，零第三方，可与 chi/otelhttp 等混用）；`Chain` 首个参数最外层、nil 中间件跳过；`Problem` 为 RFC 9457 `application/problem+json` 且实现 `error`；`Decode` 严格（未知字段/多值/空体拒绝，不查 Content-Type、不设上限——上限用 `MaxBody`，超限→413）；`DefaultErrorMapper`：`*Problem` 原样、`*http.MaxBytesError`→413、`context.DeadlineExceeded`→504、其余→500 且不泄漏 detail（`Handle` 记 5xx 原始 error 日志，已写响应则不再改写）；`Timeout` 同标准库 `TimeoutHandler` 缓冲整响应、超时写 503 Problem、`d<=0` 透传，不支持 Flusher/Hijacker（流式/WebSocket 路由别套）；超时分支返回后才到达的 handler panic 记 Error 日志；`Recover` 已写响应时记日志后重 panic `http.ErrAbortHandler`；`NewServer` 默认 `ReadHeaderTimeout=10s`/`IdleTimeout=120s`、nil handler→404；`MountHealth` 挂 `GET /healthz/live` 与 `GET /healthz/ready`；不造路由器、不做绑定校验/鉴权/限流、不读全局 |
+| `contrib/basics/web`（扩展 module 内） | `Chain(h, mws...)`、`Middleware`、`RequestID()`/`RequestIDFromContext(ctx)`、`AccessLog(logger)`、`Recover(logger)`、`MaxBody(n)`、`Timeout(d)`、`JSON(w, status, v)`、`Decode(r, dst)`、`Problem`/`Errorf`/`DefaultErrorMapper`/`ErrorMapper`、`Handler`/`Handle(fn, opts...)`（`WithErrorMapper`/`WithHandlerLogger`）、`NewServer(handler, opts...) (*http.Server, error)`（`WithReadHeaderTimeout`/`WithReadTimeout`/`WithWriteTimeout`/`WithIdleTimeout`）、`MountHealth(mux, h)` | 标准库 `net/http` 形状（`Middleware` 即 `func(http.Handler) http.Handler`，零第三方，可与 chi/otelhttp 等混用）；`Chain` 首个参数最外层、nil 中间件跳过；`Problem` 为 RFC 9457 `application/problem+json` 且实现 `error`；`Decode` 严格（未知字段/多值/空体拒绝，不查 Content-Type、不设上限——上限用 `MaxBody`，超限→413）；`DefaultErrorMapper`：`*Problem` 原样、`*http.MaxBytesError`→413、`context.DeadlineExceeded`→504、其余→500 且不泄漏 detail（`Handle` 记 5xx 原始 error 日志，已写响应则不再改写）；`Timeout` 同标准库 `TimeoutHandler` 缓冲整响应、超时写 503 Problem、`d<=0` 透传，不支持 Flusher/Hijacker（流式/WebSocket 路由别套）；超时分支返回后才到达的 handler panic 记 Error 日志；`Recover` 已写响应时记日志后重 panic `http.ErrAbortHandler`；`NewServer` 默认 `ReadHeaderTimeout=10s`/`IdleTimeout=120s`、nil handler→404；`MountHealth` 挂 `GET /healthz/live` 与 `GET /healthz/ready`；不造路由器、不做绑定校验/鉴权/限流、不读全局；`MaxBody(n)` 的 `n < 0` 透传是 §15.2 的成文例外 |
 | `contrib/basics/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
 | `contrib/grpc`（独立 module） | `ignitegrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Run` 调 `Serve`（归一化 `ErrServerStopped`）；`Shutdown` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Shutdown` 的 ctx 决定优雅预算，重复/并发幂等 |
 | `contrib/schedule`（独立 module） | `schedule.New(opts...) (*Scheduler, error)`、`s.Cron(spec, fn, taskOpts...)`、`s.Every(d, fn, ...)`、`Remove(id)` | `Scheduler` 本身是 Unit（一次 Run）；无 `Init`；任务 ctx 派生自 Run 的 ctx（Shutdown 先停触发 → 取消任务 ctx → 在预算内等在途）；`WithExclusive` 本实例跳过重叠、`WithImmediate` 首次立即执行、`WithInflightTimeout` 取消后等在途的预算、`WithLock(Locker, key)` 显式跨实例互斥；cron 解析用 `robfig/cron/v3`（零传递依赖），时间源用 `clock.Clock`（Fake 可确定性测试） |
@@ -562,7 +563,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 
 ## 15. 约定与术语
 
-§1 的五条硬规矩管"做什么"，本节管全库通用的细则：核心与每个 contrib 包对同一个问题只给一个答案。新增选项、构造函数或错误时照此执行。各包的 `options_test.go` 盯住 §15.1 / §15.2 的边界，`hack/doc-check.sh` 盯住文档里引用的标识符。
+§1 的五条硬规矩管"做什么"，本节管全库通用的细则：核心与每个 contrib 包对同一个问题只给一个答案。新增选项、构造函数或错误时照此执行。各包的 `options_test.go` 盯住 §15.1 / §15.2 的边界，`scripts/doc-check.sh` 盯住文档里引用的标识符。
 
 ### 15.1 logger
 
@@ -586,7 +587,8 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 |---|---|
 | 核心的四个时长选项（`WithDrainTimeout` / `WithDrainFuncTimeout` / `WithShutdownTimeout` / `WithCloseTimeout`） | `d >= 0` 生效，负数忽略（§2、§10） |
 | `web.Timeout(d)` | `d <= 0` 表示不设超时（透传） |
-| `messaging.Retry(maxAttempts, delay)` | `maxAttempts < 1` 钳制为 1 |
+| `web.MaxBody(n)` | `n < 0` 表示不限制请求体大小（透传）。中间件构造函数不返回 error，与 `web.Timeout` 同样处理 |
+| `messaging.Retry(maxAttempts, delay)` | `maxAttempts < 1` 钳制为 1；`delay <= 0` 视为不等待 |
 
 ### 15.3 构造函数
 
@@ -601,7 +603,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 - **格式 `<包名>: <说明>`**，包装下层错误时写 `<包名>: <动作>: %w`：`config: empty file path`、`cluster: acquire "orders": …`、`http: shutdown: …`。
 - **前缀用包名，不是导入路径的末段**：`contrib/messaging-kafka` 下的包写 `kafka: …`，`contrib/messaging/memory` 写 `memory: …`。
 - 核心的运行期错误以对象标签开头（`unit <label>: …`、`closer <下标>: …`），装配与汇总类错误用 `ignite: …`。
-- **包内自起的 goroutine 出了 panic，既不让它打崩进程，也不静默吞掉。** 归某次调用所有的，recover 成带堆栈的错误交还调用方（核心 `safeRun`、`ordered` 的子 unit、`cluster` 的任期）；不归某次调用所有的常驻循环，记带堆栈的 Error 日志并结束该循环（`schedule` 的触发循环）。
+- **包内自起的 goroutine 出了 panic，既不让它打崩进程，也不静默吞掉。** 归某次调用所有的，recover 成带堆栈的错误交还调用方（核心 `safeRun`、`ordered` 的子 unit、`cluster` 的任期、kafka 驱动的泵——经 `errCh` 上报）；不归某次调用所有的常驻循环，记带堆栈的 Error 日志并结束该循环（`schedule` 的触发循环、kafka 驱动的提交循环）。
 
 ### 15.5 术语表
 
@@ -612,6 +614,6 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 | drain | §4.2 阶段 2：取消 `workCtx` **之前**的窗口，跑 `WithDrain` 动作、等 LB 传播（`WithDrainTimeout`）。这个词只属于核心 | 排水 |
 | 排空 / inflight | 取消**之后**等在途工作收尾；预算叫 `InflightTimeout`（`schedule` / `messaging`），或由 `Shutdown` 收到的 ctx 给出 | drain（指 contrib 的在途预算时） |
 | `Shutdown` | `Unit` 的收尾方法，带 deadline 的 ctx，框架恰好调用一次 | — |
-| `Close` | 资源的收尾方法（`Closer`、`Publishers`、`Sender`、`Receiver`、`Client`） | — |
+| `Close` | 资源的收尾方法（`Closer`、`Publishers`、`Sender`、`Receiver`、`Broker`） | — |
 | 位点 | 消息在分区日志里的位置 | 位移 |
 | 驱动 | 实现 `Sender` / `Receiver` SPI 的包（`messaging-kafka`、`messaging/memory`） | 引擎 |

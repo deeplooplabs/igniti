@@ -12,7 +12,7 @@
 // 与标准库或官方库同名的三个自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
 // （ignitehttp / ignitegrpc / ignitelog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
 //
-// 用法：go run hack/doccheck/main.go [额外的 markdown 文件...]
+// 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
 
 import (
@@ -133,7 +133,7 @@ func collectPackages(root string) (map[string]*pkgInfo, error) {
 		if d.IsDir() {
 			if path != root {
 				name := d.Name()
-				if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "hack" || name == "vendor" {
+				if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "scripts" || name == "vendor" {
 					return filepath.SkipDir
 				}
 			}

@@ -101,7 +101,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// 消息驱动：示例用与 Kafka 位点语义同构的内存驱动；生产换成 kafka.NewClient + Client.NewSender/NewReceiver
+	// 消息驱动：示例用与 Kafka 位点语义同构的内存驱动；生产换成 kafka.NewBroker + Broker.NewSender/NewReceiver
 	memBroker, err := memory.NewBroker()
 	if err != nil {
 		return err
@@ -273,7 +273,7 @@ func run(ctx context.Context) error {
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h),
 		ignite.WithDrain(reg.Deregister),
-		ignite.WithClosers(pm), // 若使用 kafka.Client 与 Publishers：写 WithClosers(kc, pm)（LIFO 先关 pm 后关 kc）
+		ignite.WithClosers(pm), // 若使用 kafka.Broker 与 Publishers：写 WithClosers(broker, pm)（LIFO 先关 pm 后关 broker）
 	)
 }
 ```
@@ -343,14 +343,14 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 | 旧 API（v0.1 `main` 或已废弃的 v0.2 分支） | 现行 API | 迁移要点 |
 |---|---|---|
 | `import "github.com/deeplooplabs/ignite/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"` | 目录与 module path 改为 `contrib/messaging-kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
-| `messaging.New(driver)` → `*messaging.Bus`；`ignitekafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `kc, _ := kafka.NewClient(kafka.Config{Brokers, ...})`；`s, _ := kc.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := kc.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Client` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
+| `messaging.New(driver)` → `*messaging.Bus`；`ignitekafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `broker, _ := kafka.NewBroker(kafka.Config{Brokers, ...})`；`s, _ := broker.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Broker` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
 | `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))`（返回 `(*Broker, error)`） → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
 | `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
 | `WithGroup("g")`（订阅选项） | `kafka.ConsumerConfig{Group: "g"}` 或 `memory.ConsumerConfig{Group: "g"}` | Group 在构造 `Receiver` 时固定；同一逻辑 topic 只能 `Subscribe` 一次（不再跨调用合并 fanout）；广播用不同 Group 的不同 `Receiver` |
 | `WithMembers(n)` / 空 Group 合并 fanout | `messaging.WithConcurrency(n)`（订阅选项） | 并发是纯核心 worker 数，不再创建 n 个后端消费成员 |
 | `WithMaxRedeliveries(n)` / `WithRedeliveryBackoff` / `WithOnExhausted` | `messaging.WithMiddleware(messaging.Retry(attempts, delay))` + `messaging.WithErrorHandler(...)` | 核心不再做内建循环重投：瞬时重试用 `Retry` 中间件（Ack 协议内层）；最终失败默认不 Ack 停订阅靠位点重投，或 `ErrorHandler`/`DLQErrorHandler` 处理返回 nil 后 Ack |
 | `WithDLQ(...)` / DLQ 钩子 | `messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, ""))`（死信 topic 需预先注册在 `pm`） | 死信投递失败原消息不 Ack、订阅失败退出；内置 `kafka.Sender` 默认同步确认保证死信落盘 |
-| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`Subscriptions`）直接放进 `units`；`pm` / `kc` 放进 `WithClosers` | `Subscriptions` 原生 `Run`/`Shutdown`；`WithClosers(kc, pm)` LIFO 先关 `pm` 后关 `kc` |
+| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`Subscriptions`）直接放进 `units`；`pm` / `broker` 放进 `WithClosers` | `Subscriptions` 原生 `Run`/`Shutdown`；`WithClosers(broker, pm)` LIFO 先关 `pm` 后关 `broker` |
 | `WithMarshaler(...)` 每次必填；`TypedMessage` 含 `Payload T` + `PayloadBytes []byte` | 默认 `JSONMarshaler`（`Publishers` / `Subscriptions` 级 `WithPublisherMarshaler`/`WithSubscriberMarshaler` 或 Topic 级 `WithTopicMarshaler` 配置）；`TypedMessage[T]` 内嵌 `*Message` 加 `Payload T` | 原始字节直接读 `tm.Message.Payload`（不再有 `PayloadBytes`）；需要非 JSON 解码用 `HandleTyped(m, h)` 或 `WithSubscriberMarshaler` |
 | 默认或手动注入 UUID `id` header / 自动建 topic | **都不自动做**（框架不提供自动写 header 开关，需要时自己 `WithHeader`；`ProducerConfig.AllowAutoTopicCreation` 为普通 `bool` 默认 `false`，消费者绝不主动建 topic） | 需要自定义 header 时显式 `WithHeader`；topic 由运维/迁移流程预建 |
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -137,6 +138,16 @@ func (c *offsetCommitter) Notify() {
 
 func (c *offsetCommitter) Run(ctx context.Context) {
 	defer close(c.done)
+	defer func() {
+		// 提交路径上的 panic 不打崩进程：记带堆栈的 Error 并结束周期提交循环。
+		// c.pending 里未提交成功的位点保留，Close 时的最后一次 Flush 仍会把它们提交出去。
+		if p := recover(); p != nil {
+			if c.logger != nil {
+				c.logger.Error("kafka: commit loop panicked, periodic commits stop until close",
+					"panic", p, "stack", string(debug.Stack()))
+			}
+		}
+	}()
 	var ticker *time.Ticker
 	var tickC <-chan time.Time
 	if c.interval > 0 {

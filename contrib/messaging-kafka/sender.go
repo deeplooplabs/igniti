@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -14,9 +15,9 @@ import (
 )
 
 // Sender 是基于 kafka-go Writer 的单物理 topic 发送句柄，实现 messaging.Sender。
-// 默认同步发送（WriteMessages 按配置的 RequiredAcks 等待 broker 确认）；共享 Client 的 Transport。
+// 默认同步发送（WriteMessages 按配置的 RequiredAcks 等待 broker 确认）；共享 Broker 的 Transport。
 type Sender struct {
-	client *Client
+	broker *Broker
 	cfg    ProducerConfig
 	writer writerAPI
 
@@ -29,22 +30,22 @@ type Sender struct {
 var _ messaging.Sender = (*Sender)(nil)
 
 // NewSender 创建一个绑定到 cfg.Topic 物理 topic 的发送句柄。构造时不连接 broker，参数非法立即报错。
-func (c *Client) NewSender(cfg ProducerConfig) (*Sender, error) {
+func (b *Broker) NewSender(cfg ProducerConfig) (*Sender, error) {
 	pcfg, err := resolveProducer(cfg)
 	if err != nil {
 		return nil, err
 	}
 	s := &Sender{
-		client:    c,
+		broker:    b,
 		cfg:       pcfg,
 		closeDone: make(chan struct{}),
 	}
-	if err := c.registerSender(s); err != nil {
+	if err := b.registerSender(s); err != nil {
 		return nil, err
 	}
-	w := c.openWriter(pcfg, c.transport)
+	w := b.openWriter(pcfg, b.transport)
 	if w == nil {
-		c.removeSender(s)
+		b.removeSender(s)
 		return nil, errors.New("kafka: open writer returned nil")
 	}
 	s.writer = w
@@ -61,7 +62,7 @@ func (s *Sender) Send(ctx context.Context, msgs ...*messaging.Message) error {
 	if ctx == nil {
 		return errors.New("kafka: nil context")
 	}
-	if s.closed.Load() || s.client.isClosed() {
+	if s.closed.Load() || s.broker.isClosed() {
 		return messaging.ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
@@ -121,7 +122,7 @@ func (s *Sender) Send(ctx context.Context, msgs ...*messaging.Message) error {
 	}
 }
 
-// Close 刷新并关闭 Writer。共享的 Transport 由 Client.Close 统一释放，这里不越权关闭。
+// Close 刷新并关闭 Writer。共享的 Transport 由 Broker.Close 统一释放，这里不越权关闭。
 // 尊重 ctx 预算；幂等且并发安全：首个调用者拿到 writer.Close 错误，后到者等完成后返回 nil
 // （关闭错误只报告一次，与 readSession.close 的语义一致）。
 func (s *Sender) Close(ctx context.Context) error {
@@ -132,9 +133,9 @@ func (s *Sender) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		leader = true
 		s.closed.Store(true)
-		s.client.removeSender(s)
+		s.broker.removeSender(s)
 		go func() {
-			s.closeErr = s.writer.Close()
+			s.closeErr = s.closeWriter()
 			close(s.closeDone)
 		}()
 	})
@@ -147,6 +148,16 @@ func (s *Sender) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// closeWriter 关闭 Writer 并兜底 panic：panic 不打崩进程，而是转成带堆栈的关闭错误交还首个调用者。
+func (s *Sender) closeWriter() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("kafka: close writer for topic %q panicked: %v\n%s", s.cfg.Topic, p, debug.Stack())
+		}
+	}()
+	return s.writer.Close()
 }
 
 // wrapSendError 把 kafka.WriteErrors 映射为标准的 messaging.SendError，同时保留原始错误在错误链中。

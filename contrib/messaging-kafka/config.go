@@ -4,8 +4,8 @@
 // 建议显式 import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"。
 //
 // 配置与分层原则：
-//   - Client 显式持有到一组 Kafka 集群的连接与认证配置（Transport / Dialer）。需要多集群就建多个 Client。
-//     同一个 Client 派生出的多个 Sender 共享底层 Transport，但各自持有独立 Writer、绑定单个物理 topic；
+//   - Broker 显式持有到一组 Kafka 集群的连接与认证配置（Transport / Dialer）。需要多集群就建多个 Broker。
+//     同一个 Broker 派生出的多个 Sender 共享底层 Transport，但各自持有独立 Writer、绑定单个物理 topic；
 //     不使用任何包级全局连接池；日志器未注入时读 slog.Default()，从不修改它，也不读环境变量。
 //   - ConsumerConfig.Group 在构造 Receiver 时必填并固定；并发度、顺序模式与排空窗口不是驱动参数，
 //     由核心订阅选项（WithConcurrency / WithOrdering / WithInflightTimeout）决定。
@@ -35,7 +35,7 @@ var (
 	ErrGroupRequired = errors.New("kafka: consumer group must not be empty")
 )
 
-// Config 是 Kafka Client 的连接与认证配置（可用 contrib/config 直接加载，含 yaml/json tag）。
+// Config 是 kafka.Broker 的连接与认证配置（可用 contrib/config 直接加载，含 yaml/json tag）。
 type Config struct {
 	Brokers     []string      `yaml:"brokers" json:"brokers"`
 	ClientID    string        `yaml:"client_id" json:"client_id"`
