@@ -68,7 +68,10 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 func TestHealthStatesWithHttptest(t *testing.T) {
 	h := ignite.NewHealth()
 	var backendDown atomic.Bool
-	readiness := health.ReadinessHandler(h)
+	readiness, err := health.ReadinessHandler(h) // 默认选项下不可能失败
+	if err != nil {
+		t.Fatalf("ReadinessHandler() = %v", err)
+	}
 	liveness := health.LivenessHandler(h)
 
 	// 未运行前：StateStarting → readiness 503，liveness 恒 200。

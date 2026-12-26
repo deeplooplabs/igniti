@@ -48,20 +48,19 @@ type TermFunc func(ctx context.Context) error
 type Option func(*Singleton)
 
 // WithLeaseTTL 设置租约 TTL（默认 15s）。
+// 0 = 无合法含义；d <= 0 非法，NewSingleton 时返回错误。
 func WithLeaseTTL(d time.Duration) Option {
 	return func(s *Singleton) {
-		if d > 0 {
-			s.ttl = d
-		}
+		s.ttl = d
 	}
 }
 
-// WithRenewInterval 设置续期间隔（默认 TTL/3）。
+// WithRenewInterval 设置续期间隔（未传时默认 TTL/3）。
+// 0 = 无合法含义；显式传入的 d <= 0 非法，NewSingleton 时返回错误。
 func WithRenewInterval(d time.Duration) Option {
 	return func(s *Singleton) {
-		if d > 0 {
-			s.renewEvery = d
-		}
+		s.renewEvery = d
+		s.renewSet = true
 	}
 }
 
@@ -85,24 +84,26 @@ func WithLogger(l *slog.Logger) Option {
 
 // Singleton 把"领导者选举 + 任期执行"包装成一个 Unit。
 type Singleton struct {
-	name      string
-	elector   Elector
-	term      TermFunc
-	ttl       time.Duration
+	name       string
+	elector    Elector
+	term       TermFunc
+	ttl        time.Duration
 	renewEvery time.Duration
-	clk       clock.Clock
-	log       *slog.Logger
+	renewSet   bool // 是否显式传入 WithRenewInterval（区分未传与显式 0）
+	clk        clock.Clock
+	log        *slog.Logger
 
-	mu      sync.Mutex
-	started bool
-	preStop bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	mu       sync.Mutex
+	started  bool
+	preStop  bool
+	cancel   context.CancelFunc
+	done     chan struct{}
 	doneOnce sync.Once
 }
 
 // NewSingleton 创建领导者单例运行单元。name 为选举键。
-func NewSingleton(name string, elector Elector, term TermFunc, opts ...Option) *Singleton {
+// 选项非法（如 lease TTL 或续期间隔 <= 0）时返回错误。
+func NewSingleton(name string, elector Elector, term TermFunc, opts ...Option) (*Singleton, error) {
 	s := &Singleton{
 		name:    name,
 		elector: elector,
@@ -117,10 +118,16 @@ func NewSingleton(name string, elector Elector, term TermFunc, opts ...Option) *
 			fn(s)
 		}
 	}
-	if s.renewEvery <= 0 {
+	if s.ttl <= 0 {
+		return nil, fmt.Errorf("cluster: lease ttl must be > 0, got %s", s.ttl)
+	}
+	if s.renewSet && s.renewEvery <= 0 {
+		return nil, fmt.Errorf("cluster: renew interval must be > 0, got %s", s.renewEvery)
+	}
+	if !s.renewSet {
 		s.renewEvery = s.ttl / 3
 	}
-	return s
+	return s, nil
 }
 
 // Run 阻塞竞选并执行任期，直到外部关停或任期自然结束/出错。
@@ -150,7 +157,7 @@ func (s *Singleton) Run(ctx context.Context) error {
 			if runCtx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil
 			}
-			return fmt.Errorf("cluster acquire %q: %w", s.name, err)
+			return fmt.Errorf("cluster: acquire %q: %w", s.name, err)
 		}
 		if runCtx.Err() != nil {
 			s.releaseQuietly(lease)
@@ -170,7 +177,7 @@ func (s *Singleton) Run(ctx context.Context) error {
 			continue
 		default:
 			if termErr != nil && !errors.Is(termErr, context.Canceled) {
-				return fmt.Errorf("cluster term %q: %w", s.name, termErr)
+				return fmt.Errorf("cluster: term %q: %w", s.name, termErr)
 			}
 			// 任期自然完成：释放租约并正常结束本 Unit（不影响其他并行 unit）
 			return nil
@@ -197,7 +204,7 @@ func (s *Singleton) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("cluster shutdown: %w", ctx.Err())
+		return fmt.Errorf("cluster: shutdown: %w", ctx.Err())
 	}
 }
 
@@ -211,7 +218,7 @@ func (s *Singleton) runTerm(runCtx context.Context, lease Lease) (termErr error,
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				termCh <- fmt.Errorf("term panicked: %v\n%s", r, debug.Stack())
+				termCh <- fmt.Errorf("cluster: term panicked: %v\n%s", r, debug.Stack())
 			}
 		}()
 		termCh <- s.term(termCtx)
@@ -261,6 +268,6 @@ func (s *Singleton) releaseQuietly(lease Lease) {
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
 	defer rcancel()
 	if err := lease.Release(rctx); err != nil {
-		s.log.Debug("cluster: release lease returned error", "election", s.name, "err", err)
+		s.log.Warn("cluster: release lease returned error", "election", s.name, "err", err)
 	}
 }

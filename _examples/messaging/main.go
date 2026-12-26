@@ -1,4 +1,4 @@
-// 命令 messaging 演示基于内存引擎的完整消息收发（零外部依赖，开箱即跑）：
+// 命令 messaging 演示基于内存驱动的完整消息收发（零外部依赖，开箱即跑）：
 // Publishers(Closer) 与 Subscriptions(Unit) 的正确轨道、Typed 订阅、按 Key 顺序并发、
 // 显式 Header（零自动注入）、Retry 中间件 + DLQ 死信队列与停机预算协调。
 package main
@@ -99,9 +99,9 @@ type Config struct {
 	RetryAttempts        int           // 总尝试次数（含首次）：3 = 首次 + 重试 2 次
 	RetryDelay           time.Duration // 每次重试前的固定等待
 	Concurrency          int           // 业务订阅 worker 并发数
-	DrainTimeout         time.Duration // 订阅停机排空窗口（等正在跑的 handler 完成）
+	InflightTimeout      time.Duration // 订阅停机排空窗口（等正在跑的 handler 完成）
 	ReceiverCloseTimeout time.Duration // 排空后关闭 Receiver（Flush 位点 + 退组）的预算
-	ShutdownTimeout      time.Duration // ignite 停止阶段总预算：应 >= DrainTimeout + ReceiverCloseTimeout
+	ShutdownTimeout      time.Duration // ignite 停止阶段总预算：应 >= InflightTimeout + ReceiverCloseTimeout
 }
 
 func defaultConfig() Config {
@@ -109,7 +109,7 @@ func defaultConfig() Config {
 		RetryAttempts:        3,
 		RetryDelay:           50 * time.Millisecond,
 		Concurrency:          4,
-		DrainTimeout:         3 * time.Second,
+		InflightTimeout:      3 * time.Second,
 		ReceiverCloseTimeout: 5 * time.Second,
 		ShutdownTimeout:      12 * time.Second, // 3s + 5s = 8s < 12s
 	}
@@ -126,10 +126,13 @@ func main() {
 }
 
 func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...ignite.Option) error {
-	// —— 组装段：只有这里看得到后端引擎（memory.Broker），业务 handler 只见 *Message / TypedMessage ——
-	broker := memory.NewBroker()
+	// —— 组装段：只有这里看得到后端驱动（memory.Broker），业务 handler 只见 *Message / TypedMessage ——
+	broker, err := memory.NewBroker()
+	if err != nil {
+		return err
+	}
 
-	// 逻辑名与物理名显式配对（NewTopic 固定双参）。逻辑名只在进程内用，物理名传给引擎。
+	// 逻辑名与物理名显式配对（NewTopic 固定双参）。逻辑名只在进程内用，物理名传给驱动。
 	ordersTopic := messaging.NewTopic(logicalOrders, "orders-v1")
 	dlqTopic := messaging.NewTopic(logicalDLQ, "orders-dlt-v1")
 
@@ -185,7 +188,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	},
 		messaging.WithConcurrency(cfg.Concurrency),
 		messaging.WithOrdering(messaging.OrderByKey), // 相同 Key（这里用 OrderID）严格串行，不同 Key 并行
-		messaging.WithDrainTimeout(cfg.DrainTimeout),
+		messaging.WithInflightTimeout(cfg.InflightTimeout),
 	)
 	if err != nil {
 		return err
@@ -204,7 +207,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		stats.noteDead(d)
 		logger.WarnContext(hctx, "DLQ message consumed", "key", d.Key, "origin", d.Origin, "reason", d.Reason)
 		return nil
-	}, messaging.WithDrainTimeout(cfg.DrainTimeout)); err != nil {
+	}, messaging.WithInflightTimeout(cfg.InflightTimeout)); err != nil {
 		return err
 	}
 
@@ -238,16 +241,16 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 
 	opts := []ignite.Option{
 		ignite.WithLogger(logger),
-		// 停机预算公式：ShutdownTimeout >= DrainTimeout + ReceiverCloseTimeout（这里 12s >= 3s + 5s），
-		// 保证 drain 窗口内完成的 Ack 有机会在 Receiver.Close 里 Flush 提交。
+		// 停机预算公式：ShutdownTimeout >= InflightTimeout + ReceiverCloseTimeout（这里 12s >= 3s + 5s），
+		// 保证排空窗口内完成的 Ack 有机会在 Receiver.Close 里 Flush 提交。
 		ignite.WithShutdownTimeout(cfg.ShutdownTimeout),
 		// subs 是 Unit 放进 units（框架负责 Run/Shutdown）；pubs 是 Closer 放进 WithClosers（Unit 停后才关）。
 		// 为什么把 pubs 关得比 subs 晚？① 其他业务 Unit 在收尾阶段仍可能需要发消息（如补偿事件）；② DLQ 投递需要 Publisher 活着。
-		// WithClosers 为 LIFO：把 broker 放前面、pubs 放后面 → 先关 pubs（关 Sender），再关 broker（引擎本体）。
+		// WithClosers 为 LIFO：把 broker 放前面、pubs 放后面 → 先关 pubs（关 Sender），再关 broker（驱动本体）。
 		ignite.WithClosers(broker, pubs),
 		ignite.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
 	logger.Info("starting messaging demo; press Ctrl+C after batch is processed to exit gracefully")
-	return ignite.Run(ctx, []ignite.Unit{subs, producer}, opts...)
+	return ignite.Run(ctx, []ignite.Unit{ignite.Named("order-consumer", subs), producer}, opts...)
 }

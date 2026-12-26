@@ -5,11 +5,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 )
+
+// timeoutPanic 是 handler goroutine 捕获的 panic：值与在 recover 处采集的堆栈一起送达。
+type timeoutPanic struct {
+	value any
+	stack []byte
+}
 
 // Timeout 返回请求超时中间件：给下游 ctx 加 d 的超时，并保证在 d 内一定写出响应。
 //
@@ -22,7 +30,12 @@ import (
 //
 // 与 http.TimeoutHandler 一样，本中间件缓冲整个响应直到 handler 返回，因此不支持 Flusher / Hijacker；
 // 流式（SSE）、WebSocket、大文件下载路由不要套 Timeout（把 Timeout 套在具体路由上，而不是全局）。
-// handler 内的 panic 会被捕回本 goroutine 重新 panic，交给外层 Recover / net/http 处理。
+//
+// handler 内的 panic 分两种归宿：
+//   - 超时分支尚未选定：被捕回本 goroutine 重新 panic，交给外层 Recover / net/http 处理；
+//   - 超时（或取消）分支已选定后才到的 panic：响应已写出、无法再改写，由收尾 goroutine 用
+//     slog.Default() 记一条带堆栈的 Error 日志；handler goroutine 返回（done 关闭）后收尾即结束，
+//     不泄漏 goroutine。
 func Timeout(d time.Duration) Middleware {
 	if d <= 0 {
 		return func(next http.Handler) http.Handler { return next }
@@ -35,11 +48,11 @@ func Timeout(d time.Duration) Middleware {
 
 			tw := &timeoutWriter{h: make(http.Header)}
 			done := make(chan struct{})
-			panicCh := make(chan any, 1)
+			panicCh := make(chan timeoutPanic, 1)
 			go func() {
 				defer func() {
 					if p := recover(); p != nil {
-						panicCh <- p
+						panicCh <- timeoutPanic{value: p, stack: debug.Stack()}
 					}
 				}()
 				next.ServeHTTP(tw, r)
@@ -48,7 +61,7 @@ func Timeout(d time.Duration) Middleware {
 
 			select {
 			case p := <-panicCh:
-				panic(p)
+				panic(p.value)
 			case <-done:
 				tw.mu.Lock()
 				defer tw.mu.Unlock()
@@ -76,6 +89,25 @@ func Timeout(d time.Duration) Middleware {
 					p.Detail = "request canceled"
 				}
 				writeProblem(w, p)
+
+				// 超时分支已选定：handler goroutine 稍后 panic 时 panicCh 已无人接收，
+				// 由收尾 goroutine 兜底——收到 panic 记 Error 日志（带 recover 处采集的堆栈），
+				// 收到 done（handler 正常返回）即结束，保证不泄漏 goroutine。
+				// method / path 先取值：收尾 goroutine 启动时本 handler 即将返回，不再持有 r。
+				method, path := r.Method, r.URL.Path
+				go func() {
+					select {
+					case tp := <-panicCh:
+						slog.Default().LogAttrs(context.Background(), slog.LevelError,
+							"web: panic after timeout",
+							slog.String("method", method),
+							slog.String("path", path),
+							slog.String("panic", fmt.Sprint(tp.value)),
+							slog.String("stack", string(tp.stack)),
+						)
+					case <-done:
+					}
+				}()
 			}
 		})
 	}

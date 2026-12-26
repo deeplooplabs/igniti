@@ -47,10 +47,10 @@ func (u *Unit) Run(ctx context.Context) error {
 	if err == nil || errors.Is(err, grpc.ErrServerStopped) || u.stopping.Load() {
 		return nil
 	}
-	return fmt.Errorf("grpc serve: %w", err)
+	return fmt.Errorf("grpc: serve: %w", err)
 }
 
-// Shutdown 优雅关闭：先 GracefulStop（停止接新请求、等在途完成），
+// Shutdown 优雅关停：先 GracefulStop（停止接新请求、等在途完成），
 // ctx 预算耗尽时强制 Stop 断开剩余连接并返回包含 ctx.Err() 的错误。
 //
 // 首次调用 Shutdown 的 ctx 决定优雅等待预算；并发或重复调用是幂等的，
@@ -70,7 +70,7 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 		u.stopMu.Unlock()
 		return err
 	case <-ctx.Done():
-		return fmt.Errorf("grpc shutdown: %w", ctx.Err())
+		return fmt.Errorf("grpc: shutdown: %w", ctx.Err())
 	}
 }
 
@@ -91,7 +91,7 @@ func (u *Unit) doStop(ctx context.Context) {
 		u.srv.Stop() // 预算耗尽，强制断开
 		<-gracefulDone
 		u.stopMu.Lock()
-		u.stopErr = fmt.Errorf("grpc shutdown: %w", ctx.Err())
+		u.stopErr = fmt.Errorf("grpc: shutdown: %w", ctx.Err())
 		u.stopMu.Unlock()
 	}
 }

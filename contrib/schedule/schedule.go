@@ -40,17 +40,17 @@ type Locker interface {
 type EntryID uint64
 
 type entry struct {
-	id         EntryID
-	name       string
-	sched      Schedule
-	fn         TaskFunc
-	exclusive  bool
-	immediate  bool
-	timeout    time.Duration
-	locker     Locker
-	lockKey    string
-	mu         sync.Mutex
-	running    bool // 本实例内是否正在执行（exclusive 跳过判定）
+	id        EntryID
+	name      string
+	sched     Schedule
+	fn        TaskFunc
+	exclusive bool
+	immediate bool
+	timeout   time.Duration
+	locker    Locker
+	lockKey   string
+	mu        sync.Mutex
+	running   bool // 本实例内是否正在执行（exclusive 跳过判定）
 }
 
 // TaskOption 配置单个任务。
@@ -63,11 +63,10 @@ func WithExclusive() TaskOption { return func(e *entry) { e.exclusive = true } }
 func WithImmediate() TaskOption { return func(e *entry) { e.immediate = true } }
 
 // WithTaskTimeout 给单次任务执行设置超时预算（ctx 截止）。
+// 0 = 无超时（默认）；负数非法，Add 应用选项后返回错误。
 func WithTaskTimeout(d time.Duration) TaskOption {
 	return func(e *entry) {
-		if d > 0 {
-			e.timeout = d
-		}
+		e.timeout = d
 	}
 }
 
@@ -103,20 +102,19 @@ func WithLogger(l *slog.Logger) Option {
 	}
 }
 
-// WithDrainTimeout 设置停止调度后等待在途任务结束的上界（默认 5s）。
-func WithDrainTimeout(d time.Duration) Option {
+// WithInflightTimeout 设置停止调度后等待在途任务结束的上界（默认 5s）。
+// 0 = 零预算（不等待，在途任务继续跑完或被放弃）；负数非法，New 时返回错误。
+func WithInflightTimeout(d time.Duration) Option {
 	return func(s *Scheduler) {
-		if d >= 0 {
-			s.drainTimeout = d
-		}
+		s.inflightTimeout = d
 	}
 }
 
 // Scheduler 是一个 Unit：Run 调度并阻塞，Shutdown 停止触发并等待在途收尾。
 type Scheduler struct {
-	clk         clock.Clock
-	log         *slog.Logger
-	drainTimeout time.Duration
+	clk             clock.Clock
+	log             *slog.Logger
+	inflightTimeout time.Duration
 
 	mu        sync.Mutex
 	tasks     map[EntryID]*entry
@@ -125,31 +123,35 @@ type Scheduler struct {
 	stopped   bool // Run 之前调用了 Shutdown
 	runCancel context.CancelFunc
 
-	loopsWG     sync.WaitGroup
-	execWG      sync.WaitGroup
-	startDrain  sync.Once
-	drainDone   chan struct{}
-	done        chan struct{} // Run 返回后关闭（或 Run 前 Shutdown 时关闭）
+	loopsWG   sync.WaitGroup
+	execWG    sync.WaitGroup
+	startStop sync.Once
+	stopDone  chan struct{}
+	done      chan struct{} // Run 返回后关闭（或 Run 前 Shutdown 时关闭）
 
 	afterArmed func() // 仅测试用：定时器已注册到时钟后的同步点，生产为 nil
 }
 
 // New 创建调度器。创建后不执行任何任务，直到 Run 被调用。
-func New(opts ...Option) *Scheduler {
+// 选项非法（如 inflight 超时为负）时返回错误。
+func New(opts ...Option) (*Scheduler, error) {
 	s := &Scheduler{
-		clk:          clock.Real(),
-		log:          slog.Default(),
-		drainTimeout: 5 * time.Second,
-		tasks:        make(map[EntryID]*entry),
-		drainDone:    make(chan struct{}),
-		done:         make(chan struct{}),
+		clk:             clock.Real(),
+		log:             slog.Default(),
+		inflightTimeout: 5 * time.Second,
+		tasks:           make(map[EntryID]*entry),
+		stopDone:        make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 	for _, fn := range opts {
 		if fn != nil {
 			fn(s)
 		}
 	}
-	return s
+	if s.inflightTimeout < 0 {
+		return nil, fmt.Errorf("schedule: inflight timeout must not be negative, got %s", s.inflightTimeout)
+	}
+	return s, nil
 }
 
 // Cron 按标准 5 段 cron 表达式（或 @daily / @every 5m 等描述符）注册任务。
@@ -186,6 +188,9 @@ func (s *Scheduler) Add(sched Schedule, fn TaskFunc, opts ...TaskOption) (EntryI
 			fnOpt(e)
 		}
 	}
+	if e.timeout < 0 {
+		return 0, fmt.Errorf("schedule: task timeout must not be negative, got %s", e.timeout)
+	}
 	if e.name == "" {
 		e.name = fmt.Sprintf("task-%d", s.nextID+1)
 	}
@@ -213,6 +218,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		return errors.New("schedule: Run called more than once (create a new Scheduler per term)")
 	}
 	if s.stopped {
+		// Run 前 Shutdown 已关闭 done：置位守卫，之后的 Run 返回错误而不是重复 close panic。
+		s.started = true
 		s.mu.Unlock()
 		close(s.done)
 		return nil
@@ -237,8 +244,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 
 	<-runCtx.Done()
-	s.beginDrain(runCancel)
-	s.awaitDrain(runCtx, s.drainTimeout)
+	s.beginStop(runCancel)
+	s.awaitInflight(runCtx, s.inflightTimeout)
 	return nil
 }
 
@@ -252,17 +259,17 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	cancel := s.runCancel
 	s.mu.Unlock()
 
-	s.beginDrain(cancel)
+	s.beginStop(cancel)
 	select {
-	case <-s.drainDone:
+	case <-s.stopDone:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("schedule shutdown: %w", ctx.Err())
+		return fmt.Errorf("schedule: shutdown: %w", ctx.Err())
 	}
 }
 
-func (s *Scheduler) beginDrain(cancel context.CancelFunc) {
-	s.startDrain.Do(func() {
+func (s *Scheduler) beginStop(cancel context.CancelFunc) {
+	s.startStop.Do(func() {
 		if cancel != nil {
 			cancel()
 		}
@@ -270,28 +277,35 @@ func (s *Scheduler) beginDrain(cancel context.CancelFunc) {
 			// 先等所有 loop 退出：此后不会再有 execWG.Add，杜绝 Add/Wait 竞态。
 			s.loopsWG.Wait()
 			s.execWG.Wait()
-			close(s.drainDone)
+			close(s.stopDone)
 		}()
 	})
 }
 
-func (s *Scheduler) awaitDrain(ctx context.Context, budget time.Duration) {
+func (s *Scheduler) awaitInflight(ctx context.Context, budget time.Duration) {
 	if budget <= 0 {
 		select {
-		case <-s.drainDone:
+		case <-s.stopDone:
 		default:
-			s.log.Error("schedule: drain timeout is 0, in-flight tasks still running")
+			s.log.Error("schedule: inflight timeout is 0, in-flight tasks still running")
 		}
 		return
 	}
 	select {
-	case <-s.drainDone:
+	case <-s.stopDone:
 	case <-s.clk.After(budget):
-		s.log.Error("schedule: drain budget exhausted, some tasks still running", "budget", budget)
+		s.log.Error("schedule: inflight budget exhausted, some tasks still running", "budget", budget)
 	}
 }
 
 func (s *Scheduler) loop(ctx context.Context, t *entry) {
+	// 用户提供的 Schedule / Clock 在 Next/After 里 panic 时 recover 记日志并结束本任务的 loop，
+	// 不让 panic 打崩进程（与任务 fn 的 recover 对称）。
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("schedule: schedule panicked", "task", t.name, "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	immediate := t.immediate // 纯局部变量：实例不会跨 Run 复用
 	for {
 		if !s.has(t.id) {

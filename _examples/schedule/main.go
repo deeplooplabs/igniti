@@ -1,5 +1,5 @@
 // 命令 schedule 演示 Scheduler 作为 Unit 的定时任务调度：
-// Every / Cron、WithExclusive 本机防重入、WithTaskTimeout 任务超时、WithLock 跨实例锁接缝与优雅停机。
+// Every / Cron、WithExclusive 本机防重入、WithTaskTimeout 任务超时、WithLock 跨实例锁接缝与优雅关停。
 package main
 
 import (
@@ -49,20 +49,20 @@ func (l *memLocker) TryLock(ctx context.Context, key string) (func(context.Conte
 }
 
 type Config struct {
-	HeartbeatEvery time.Duration // 心跳任务间隔
-	SlowEvery      time.Duration // 慢任务触发间隔
-	SlowWork       time.Duration // 慢任务单次耗时（故意大于 SlowEvery 以演示防重入）
-	CleanupEvery   time.Duration // 带锁清理任务间隔（用 @every 描述符演示 Cron 注册）
-	DrainTimeout   time.Duration // schedule 自身 Run 收到取消后等在途任务的预算
+	HeartbeatEvery  time.Duration // 心跳任务间隔
+	SlowEvery       time.Duration // 慢任务触发间隔
+	SlowWork        time.Duration // 慢任务单次耗时（故意大于 SlowEvery 以演示防重入）
+	CleanupEvery    time.Duration // 带锁清理任务间隔（用 @every 描述符演示 Cron 注册）
+	InflightTimeout time.Duration // schedule 自身 Run 收到取消后等在途任务的预算（WithInflightTimeout）
 }
 
 func defaultConfig() Config {
 	return Config{
-		HeartbeatEvery: 2 * time.Second,
-		SlowEvery:      1 * time.Second,
-		SlowWork:       1500 * time.Millisecond,
-		CleanupEvery:   5 * time.Second,
-		DrainTimeout:   2 * time.Second,
+		HeartbeatEvery:  2 * time.Second,
+		SlowEvery:       1 * time.Second,
+		SlowWork:        1500 * time.Millisecond,
+		CleanupEvery:    5 * time.Second,
+		InflightTimeout: 2 * time.Second,
 	}
 }
 
@@ -73,14 +73,17 @@ type Deps struct {
 }
 
 func buildScheduler(cfg Config, deps Deps) (*schedule.Scheduler, error) {
-	opts := []schedule.Option{schedule.WithDrainTimeout(cfg.DrainTimeout)}
+	opts := []schedule.Option{schedule.WithInflightTimeout(cfg.InflightTimeout)}
 	if deps.Logger != nil {
 		opts = append(opts, schedule.WithLogger(deps.Logger))
 	}
 	if deps.Clock != nil {
 		opts = append(opts, schedule.WithClock(deps.Clock))
 	}
-	sched := schedule.New(opts...)
+	sched, err := schedule.New(opts...)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1) 简单间隔任务：WithImmediate 让 Run 开始后立刻先跑一次，之后按周期触发。
 	if _, err := sched.Every(cfg.HeartbeatEvery, func(ctx context.Context) error {

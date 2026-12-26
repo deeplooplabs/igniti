@@ -27,7 +27,7 @@ go run .
 | 本机防重入 | `WithExclusive()` | 同一实例内上一轮还在执行则跳过本轮（不排队、不堆 goroutine）；不同实例之间仍需 `WithLock` |
 | 单次超时 | `WithTaskTimeout(d)` | 给单次任务派生带 deadline 的 `ctx`；**任务函数必须监听 `ctx.Done()`** 才能被及时取消 |
 | 跨实例锁 | `WithLock(l Locker, key)` | `TryLock` 返回 `ok=false` 表示他人持有，本轮跳过。锁释放回调拿到的是 **`context.WithoutCancel` 派生的 5s 预算 ctx**——即使任务超时或停机被取消，释放锁动作也保证能发出去（前提是 `release` 用传入的 ctx 发请求，不要换成 `context.Background()` 之外再传一个已取消的 ctx） |
-| 停机等待预算 | `schedule.WithDrainTimeout` / `ignite.WithShutdownTimeout` | 任务错误（非 `context.Canceled`）只记 Warn 日志**不会停掉 Scheduler**；任务 panic 由调度器 recover 记 Error 日志，也不影响其他任务 |
+| 停机等待预算 | `schedule.WithInflightTimeout` / `ignite.WithShutdownTimeout` | 任务错误（非 `context.Canceled`）只记 Warn 日志**不会停掉 Scheduler**；任务 panic 由调度器 recover 记 Error 日志，也不影响其他任务 |
 
 ### 多任期场景必须每次新建 `Scheduler`
 

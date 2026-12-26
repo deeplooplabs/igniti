@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/deeplooplabs/ignite"
 )
 
 func TestHTTPServerLifecycle(t *testing.T) {
@@ -32,7 +34,7 @@ func TestHTTPServerLifecycle(t *testing.T) {
 	go func() {
 		done <- run(ctx, cfg, logger, lv, func(httpAddr, opsAddr string) {
 			ready <- [2]string{httpAddr, opsAddr}
-		})
+		}, ignite.WithSignals()) // 测试显式关闭内建信号处理
 	}()
 
 	var addrs [2]string
@@ -117,7 +119,7 @@ func TestPortConflictFailsFastAndCleansUp(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = run(ctx, cfg, logger, lv, nil)
+	err = run(ctx, cfg, logger, lv, nil, ignite.WithSignals()) // 测试显式关闭内建信号处理
 	if err == nil {
 		t.Fatal("expected port conflict error, got nil")
 	}

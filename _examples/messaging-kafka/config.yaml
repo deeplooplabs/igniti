@@ -9,7 +9,7 @@ dlq_group: "dlq-inspector"
 retry_attempts: 3
 retry_delay: 50ms
 concurrency: 4
-drain_timeout: 3s
+inflight_timeout: 3s
 receiver_close_timeout: 5s
 shutdown_timeout: 15s
 publish_demo: true

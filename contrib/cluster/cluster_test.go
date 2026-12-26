@@ -2,9 +2,9 @@ package cluster_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
-	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +55,10 @@ func quietLog() *slog.Logger {
 }
 
 func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
-	elector := cluster.NewMemoryElector()
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		t.Fatal(err)
+	}
 	fa := &faultElector{inner: elector}
 	fb := &faultElector{inner: elector}
 
@@ -83,7 +86,7 @@ func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
 	}
 
 	startA := make(chan struct{}, 4)
-	sA := cluster.NewSingleton("leader-lock", fa, func(ctx context.Context) error {
+	sA, err := cluster.NewSingleton("leader-lock", fa, func(ctx context.Context) error {
 		enter("A")
 		startA <- struct{}{}
 		<-ctx.Done()
@@ -91,15 +94,21 @@ func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
 		exit("A")
 		return nil
 	}, cluster.WithLeaseTTL(500*time.Millisecond), cluster.WithRenewInterval(40*time.Millisecond), cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	startB := make(chan struct{}, 4)
-	sB := cluster.NewSingleton("leader-lock", fb, func(ctx context.Context) error {
+	sB, err := cluster.NewSingleton("leader-lock", fb, func(ctx context.Context) error {
 		enter("B")
 		startB <- struct{}{}
 		<-ctx.Done()
 		exit("B")
 		return nil
 	}, cluster.WithLeaseTTL(500*time.Millisecond), cluster.WithRenewInterval(40*time.Millisecond), cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	runA := make(chan error, 1)
 	runB := make(chan error, 1)
@@ -154,8 +163,14 @@ func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
 
 func TestSingleton_TermCompletionErrorAndPanic(t *testing.T) {
 	// 自然完成：返回 nil 且释放租约（另一个竞选者随后能拿到）
-	elector := cluster.NewMemoryElector()
-	s1 := cluster.NewSingleton("job", elector, func(ctx context.Context) error { return nil }, cluster.WithLogger(quietLog()))
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := cluster.NewSingleton("job", elector, func(ctx context.Context) error { return nil }, cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s1.Run(context.Background()); err != nil {
 		t.Fatalf("自然完成 Run() = %v", err)
 	}
@@ -167,29 +182,41 @@ func TestSingleton_TermCompletionErrorAndPanic(t *testing.T) {
 
 	// 错误传播 + 释放租约
 	boom := errors.New("task failed")
-	s2 := cluster.NewSingleton("job2", elector, func(ctx context.Context) error { return boom }, cluster.WithLogger(quietLog()))
+	s2, err := cluster.NewSingleton("job2", elector, func(ctx context.Context) error { return boom }, cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s2.Run(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("Run() = %v, want wrapped boom", err)
 	}
 
 	// panic 恢复为错误而不是打挂整个进程
-	s3 := cluster.NewSingleton("job3", elector, func(ctx context.Context) error { panic("nil deref") }, cluster.WithLogger(quietLog()))
+	s3, err := cluster.NewSingleton("job3", elector, func(ctx context.Context) error { panic("nil deref") }, cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	err = s3.Run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "term panicked") {
+	if err == nil || !strings.Contains(err.Error(), "cluster: term panicked") {
 		t.Fatalf("panic 应转为错误返回，得到：%v", err)
 	}
 }
 
 func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
 	// 卡死不响应取消的任期：Shutdown 按预算报错，但 Run 仍等任期真正退出后才返回
-	elector := cluster.NewMemoryElector()
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		t.Fatal(err)
+	}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	s := cluster.NewSingleton("stuck", elector, func(ctx context.Context) error {
+	s, err := cluster.NewSingleton("stuck", elector, func(ctx context.Context) error {
 		close(started)
 		<-release
 		return nil
 	}, cluster.WithLeaseTTL(2*time.Second), cluster.WithRenewInterval(200*time.Millisecond), cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- s.Run(context.Background()) }()
@@ -197,7 +224,7 @@ func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	err := s.Shutdown(ctx)
+	err = s.Shutdown(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("卡死任期下 Shutdown() = %v, want DeadlineExceeded", err)
 	}
@@ -223,10 +250,17 @@ func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
 }
 
 func TestSingleton_ShutdownBeforeRunIsNoop(t *testing.T) {
-	s := cluster.NewSingleton("x", cluster.NewMemoryElector(), func(ctx context.Context) error {
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := cluster.NewSingleton("x", elector, func(ctx context.Context) error {
 		t.Error("Shutdown 在 Run 之前调用时不应执行任期")
 		return nil
 	}, cluster.WithLogger(quietLog()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
@@ -238,7 +272,10 @@ func TestSingleton_ShutdownBeforeRunIsNoop(t *testing.T) {
 func TestMemoryElector_TTLExpiryAndFencing(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	fc := clock.NewFake(base)
-	e := cluster.NewMemoryElector(cluster.WithElectClock(fc), cluster.WithRetryInterval(time.Hour)) // 大 retry 确保只靠前序唤醒而非轮询
+	e, err := cluster.NewMemoryElector(cluster.WithElectClock(fc), cluster.WithRetryInterval(time.Hour)) // 大 retry 确保只靠前序唤醒而非轮询
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	l1, err := e.Acquire(context.Background(), "job", 10*time.Second)
 	if err != nil {

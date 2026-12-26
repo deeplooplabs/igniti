@@ -1,5 +1,5 @@
 // 命令 http 演示一个标准 ignite HTTP 微服务：
-// 配置加载 → 提前监听 → 健康探针 → 独立运维端口 → 摘流传播窗口 → 优雅停机 → 被动资源 LIFO 关闭。
+// 配置加载 → 提前监听 → 健康探针 → 独立运维端口 → 摘流传播窗口 → 优雅关停 → 被动资源 LIFO 关闭。
 package main
 
 import (
@@ -78,7 +78,8 @@ func main() {
 }
 
 // run 完成同步装配并调用 ignite.Run。onReady 在监听器就绪后立刻回调实际地址（测试传 nil 以外的回调以使用 ":0" 端口）。
-func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar, onReady func(httpAddr, opsAddr string)) error {
+// extraOpts 追加在内建选项之后（后写覆盖先写）：测试传 ignite.WithSignals() 关闭内建信号处理。
+func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar, onReady func(httpAddr, opsAddr string), extraOpts ...ignite.Option) error {
 	// 1) 提前 net.Listen：端口冲突当场同步报错，ln.Addr() 立即可知（无需 Ready 探针或轮询猜端口）。
 	httpLn, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -104,9 +105,13 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	}
 
 	// 2) 业务端口：只暴露业务接口与探针，绝不暴露 http.DefaultServeMux（import pprof 会往它上面注册路由）。
+	ready, err := health.ReadinessHandler(h) // 默认选项下不可能失败；装配期报错
+	if err != nil {
+		return fmt.Errorf("build readiness handler: %w", err)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz/live", health.LivenessHandler(h))
-	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+	mux.Handle("GET /healthz/ready", ready)
 	mux.Handle("GET /hello", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// request-scoped 数据走 r.Context()（如 trace/日志），应用级依赖（store/cfg）走闭包捕获。
 		logger.InfoContext(r.Context(), "serving /hello")
@@ -129,7 +134,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	}
 
 	logger.Info("starting", "http", httpLn.Addr().String(), "ops", opsLn.Addr().String())
-	return ignite.Run(ctx, units,
+	opts := []ignite.Option{
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h), // 框架自动流转：启动→Running（ready 200），停机→Draining（ready 立即 503）
 		ignite.WithDrain(deregister),
@@ -143,5 +148,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 			}
 		}),
 		ignite.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听信号；WithSignals() 空参则关闭信号处理
-	)
+	}
+	opts = append(opts, extraOpts...)
+	return ignite.Run(ctx, units, opts...)
 }

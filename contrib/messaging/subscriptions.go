@@ -11,7 +11,7 @@ import (
 )
 
 // DefaultReceiverCloseTimeout 是单条订阅在排空结束后关闭 Receiver（停会话、最后一次提交位点、释放句柄）
-// 的默认预算。它独立于 DrainTimeout，且实际执行受 Shutdown(ctx) 更早的预算约束。
+// 的默认预算。它独立于 InflightTimeout，且实际执行受 Shutdown(ctx) 更早的预算约束。
 const DefaultReceiverCloseTimeout = 10 * time.Second
 
 type subscriberState int8
@@ -34,7 +34,7 @@ const (
 //     Receiver 只负责拉取、确认句柄与位点提交。
 //
 // 错误报告归属（与 ignite.Run 的 runErrs / shutdownErrs 对齐、不重复上报）：
-//   - 订阅启动失败、handler/ErrorHandler 失败、引擎不可恢复错误、排空超时、位点冲刷与句柄关闭失败，
+//   - 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时、位点冲刷与句柄关闭失败，
 //     统一通过 Run 的返回值报告；
 //   - Shutdown(ctx) 只发停止信号并在预算内等待：正常等到全部退出时返回 nil；预算先耗尽时立即取消在途
 //     handler 的 ctx 并返回 ctx.Err()（后台继续把句柄关闭完）。
@@ -176,10 +176,10 @@ func (m *Subscriptions) Subscribe(logical string, handler HandlerFunc, opts ...S
 	}
 
 	sub := subscribeOptions{
-		ackMode:      AckAuto,
-		ordering:     OrderAuto,
-		concurrency:  1,
-		drainTimeout: DefaultDrainTimeout,
+		ackMode:         AckAuto,
+		ordering:        OrderAuto,
+		concurrency:     1,
+		inflightTimeout: DefaultInflightTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {

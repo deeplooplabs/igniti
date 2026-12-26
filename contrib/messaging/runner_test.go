@@ -231,7 +231,8 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): bad})
+		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): bad},
+			messaging.WithSubscriberLogger(quietLogger()))
 		mustSubscribe(t, sm2, "b", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
 		err := recvWithTimeout(t, startManager(context.Background(), sm2), 2*time.Second, "bad partition Run")
@@ -242,7 +243,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 }
 
 func TestDrainStopOrderingAndBudgets(t *testing.T) {
-	t.Run("在途 Ack 先于 Receiver.Close 提交（先排空后关引擎），优雅停止返回 nil", func(t *testing.T) {
+	t.Run("在途 Ack 先于 Receiver.Close 提交（先排空后关驱动），优雅停止返回 nil", func(t *testing.T) {
 		r := newFakeReceiver(false)
 		entered := make(chan struct{})
 		release := make(chan struct{})
@@ -270,7 +271,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			case <-ctx.Done():
 				return errors.New("interrupted unexpectedly")
 			}
-		}, messaging.WithDrainTimeout(2*time.Second))
+		}, messaging.WithInflightTimeout(2*time.Second))
 
 		runCtx, cancelRun := context.WithCancel(context.Background())
 		runDone := startManager(runCtx, sm)
@@ -295,7 +296,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("超过 DrainTimeout 取消 handler ctx，消息不确认留给后端", func(t *testing.T) {
+	t.Run("超过 InflightTimeout 取消 handler ctx，消息不确认留给后端", func(t *testing.T) {
 		r := newFakeReceiver(false)
 		entered := make(chan struct{})
 		sawCancel := make(chan struct{})
@@ -316,15 +317,15 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			<-ctx.Done()
 			close(sawCancel)
 			return ctx.Err()
-		}, messaging.WithDrainTimeout(80*time.Millisecond))
+		}, messaging.WithInflightTimeout(80*time.Millisecond))
 
 		runCtx, cancelRun := context.WithCancel(context.Background())
 		runDone := startManager(runCtx, sm)
 		recvWithTimeout(t, entered, 2*time.Second, "entered")
 		cancelRun()
-		err := recvWithTimeout(t, runDone, 2*time.Second, "Run exit after drain timeout")
-		if !errors.Is(err, messaging.ErrDrainTimeout) {
-			t.Fatalf("want ErrDrainTimeout, got %v", err)
+		err := recvWithTimeout(t, runDone, 2*time.Second, "Run exit after inflight timeout")
+		if !errors.Is(err, messaging.ErrInflightTimeout) {
+			t.Fatalf("want ErrInflightTimeout, got %v", err)
 		}
 		recvWithTimeout(t, sawCancel, 2*time.Second, "handler ctx canceled")
 		if acks.Load() != 0 {
@@ -351,7 +352,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 			<-ctx.Done()
 			close(sawCancel)
 			return ctx.Err()
-		}, messaging.WithDrainTimeout(30*time.Second))
+		}, messaging.WithInflightTimeout(30*time.Second))
 
 		runDone := startManager(context.Background(), sm)
 		recvWithTimeout(t, entered, 2*time.Second, "entered")
@@ -466,7 +467,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		runDone := startManager(context.Background(), sm)
 		// 流水线在途上界 = 1（handler 中的 m0）+ buffer（slot 缓冲里的 m1、m2）+ 1（dispatcher 手中阻塞在 slot 写入的 m3）= 4 条。
-		// 第 5 条 m4 必须卡在泵的 msgCh 发送上（背压传导到引擎），绝不丢弃也不无限预取。
+		// 第 5 条 m4 必须卡在泵的 msgCh 发送上（背压传导到驱动），绝不丢弃也不无限预取。
 		for _, want := range []string{"0", "1", "2", "3"} {
 			if got := recvWithTimeout(t, sent, 2*time.Second, "pump send "+want); got != want {
 				t.Fatalf("expected pump sent %s, got %s", want, got)
@@ -535,7 +536,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("a", "a"): ra,
 			messaging.NewTopic("b", "b"): rb,
-		}, messaging.WithErrorIsolation(func(topic string, err error) {
+		}, messaging.WithSubscriberLogger(quietLogger()), messaging.WithErrorIsolation(func(topic string, err error) {
 			failures <- topic + ":" + err.Error()
 		}))
 		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return errors.New("a failed") })
@@ -571,7 +572,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("引擎错误出口：Receive 立即启动失败 / errCh 致命错误 / 流意外关闭 / nil 通道", func(t *testing.T) {
+	t.Run("驱动错误出口：Receive 立即启动失败 / errCh 致命错误 / 流意外关闭 / nil 通道", func(t *testing.T) {
 		startBoom := errors.New("start boom")
 		r1 := newFakeReceiver(false)
 		r1.startErr = startBoom
@@ -579,7 +580,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("a", "a"): r1,
 			messaging.NewTopic("b", "b"): r2,
-		})
+		}, messaging.WithSubscriberLogger(quietLogger()))
 		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return nil })
 		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
 		err := recvWithTimeout(t, startManager(context.Background(), sm), 2*time.Second, "startup fail-fast")
@@ -595,7 +596,8 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		r3.pumpFn = func(_ context.Context, _ chan<- *messaging.Message, errCh chan<- error) {
 			errCh <- engineErr
 		}
-		sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", "c"): r3})
+		sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("c", "c"): r3},
+			messaging.WithSubscriberLogger(quietLogger()))
 		mustSubscribe(t, sm3, "c", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm3), 2*time.Second, "errCh failure")
 		if !errors.Is(err, engineErr) || r3.closeCount() != 1 {
@@ -604,7 +606,8 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		r4 := newFakeReceiver(false)
 		r4.pumpFn = func(context.Context, chan<- *messaging.Message, chan<- error) {}
-		sm4, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d", "d"): r4})
+		sm4, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("d", "d"): r4},
+			messaging.WithSubscriberLogger(quietLogger()))
 		mustSubscribe(t, sm4, "d", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm4), 2*time.Second, "unexpected close")
 		if err == nil || !strings.Contains(err.Error(), "subscription stopped unexpectedly") {
@@ -613,7 +616,8 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		r5 := newFakeReceiver(false)
 		r5.nilStream = true
-		sm5, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e", "e"): r5})
+		sm5, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("e", "e"): r5},
+			messaging.WithSubscriberLogger(quietLogger()))
 		mustSubscribe(t, sm5, "e", func(context.Context, *messaging.Message) error { return nil })
 		err = recvWithTimeout(t, startManager(context.Background(), sm5), 2*time.Second, "nil stream")
 		if err == nil || !strings.Contains(err.Error(), "nil message or error channel") {

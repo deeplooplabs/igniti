@@ -25,7 +25,7 @@ go run .
    - `Deregister` 本身是幂等的，随后 `Registrar.Shutdown` 再调一次不会重复报错。
 2. **`TermFunc` 每次新建内部组件，不跨任期复用**：
    - `cluster.Singleton` 的 `term` 参数是 `func(ctx context.Context) error`（`TermFunc`），不是 Service 对象。每次抢到租约重新调用一次，`done`/`cancel` 等状态都在栈帧局部。
-   - 示例在 `term` 内新建 `schedule.New(...)` 并直接调用 `leaderSched.Run(termCtx)`，天然满足 `TermFunc` 契约（ctx 取消 → 停止调度并 drain 在途 → 返回 nil）。
+   - 示例在 `term` 内新建 `schedule.New(...)`（选项非法时返回 error）并直接调用 `leaderSched.Run(termCtx)`，天然满足 `TermFunc` 契约（ctx 取消 → 停止调度并等在途任务收尾 → 返回 nil）。
 3. **绝不双跑的保证在 `Singleton` 里**：
    - 租约丢失或外部停机时，`Singleton` 先取消 `termCtx`，然后**阻塞等待 `termFunc` 返回（join）**，之后才释放租约并尝试下一次竞选。因此上一个任期没退出干净，绝不会开启下一个任期。
 4. **内存后端的边界（诚实说明）**：

@@ -13,7 +13,10 @@ import (
 )
 
 func TestNewServer_DefaultsAndOptions(t *testing.T) {
-	srv := web.NewServer(nil)
+	srv, err := web.NewServer(nil)
+	if err != nil {
+		t.Fatalf("NewServer() = %v", err)
+	}
 	if srv.Handler == nil {
 		t.Fatal("nil handler 应替换为 NotFoundHandler，而不是 nil")
 	}
@@ -39,33 +42,62 @@ func TestNewServer_DefaultsAndOptions(t *testing.T) {
 		t.Errorf("nil handler 响应状态码 = %d, want 404", rec.Code)
 	}
 
-	srv = web.NewServer(http.NewServeMux(),
+	srv, err = web.NewServer(http.NewServeMux(),
 		nil,
 		web.WithReadHeaderTimeout(2*time.Second),
 		web.WithReadTimeout(3*time.Second),
 		web.WithWriteTimeout(4*time.Second),
 		web.WithIdleTimeout(5*time.Second),
 	)
+	if err != nil {
+		t.Fatalf("NewServer() = %v", err)
+	}
 	if srv.ReadHeaderTimeout != 2*time.Second || srv.ReadTimeout != 3*time.Second ||
 		srv.WriteTimeout != 4*time.Second || srv.IdleTimeout != 5*time.Second {
 		t.Errorf("选项未生效: %v %v %v %v",
 			srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout)
 	}
 
-	// 显式 0 生效（关闭超时）；负数忽略（保留前一个值）。
-	srv = web.NewServer(http.NewServeMux(),
-		web.WithReadHeaderTimeout(2*time.Second),
-		web.WithReadHeaderTimeout(-1),
-		web.WithReadTimeout(3*time.Second),
-		web.WithReadTimeout(-1),
+	// 显式 0 生效：关闭该超时（net/http 语义，合法）。
+	srv, err = web.NewServer(http.NewServeMux(),
+		web.WithReadHeaderTimeout(0),
+		web.WithReadTimeout(0),
 		web.WithWriteTimeout(0),
 		web.WithIdleTimeout(0),
 	)
-	if srv.ReadHeaderTimeout != 2*time.Second || srv.ReadTimeout != 3*time.Second {
-		t.Errorf("负数应被忽略: ReadHeaderTimeout=%v ReadTimeout=%v", srv.ReadHeaderTimeout, srv.ReadTimeout)
+	if err != nil {
+		t.Fatalf("NewServer(全 0) = %v, want nil（0 = 关闭超时，合法）", err)
 	}
-	if srv.WriteTimeout != 0 || srv.IdleTimeout != 0 {
-		t.Errorf("显式 0 应生效: WriteTimeout=%v IdleTimeout=%v", srv.WriteTimeout, srv.IdleTimeout)
+	if srv.ReadHeaderTimeout != 0 || srv.ReadTimeout != 0 || srv.WriteTimeout != 0 || srv.IdleTimeout != 0 {
+		t.Errorf("显式 0 应生效（关闭超时）: %v %v %v %v",
+			srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout)
+	}
+}
+
+func TestNewServer_NegativeTimeoutIsError(t *testing.T) {
+	cases := []struct {
+		name string
+		opt  web.ServerOption
+		want string
+	}{
+		{"ReadHeaderTimeout", web.WithReadHeaderTimeout(-time.Second), "web: read header timeout must not be negative, got -1s"},
+		{"ReadTimeout", web.WithReadTimeout(-1), "web: read timeout must not be negative, got -1ns"},
+		{"WriteTimeout", web.WithWriteTimeout(-time.Millisecond), "web: write timeout must not be negative, got -1ms"},
+		{"IdleTimeout", web.WithIdleTimeout(-2 * time.Hour), "web: idle timeout must not be negative, got -2h0m0s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := web.NewServer(http.NewServeMux(), tc.opt)
+			if err == nil {
+				t.Fatal("NewServer() = nil error, want 负数报错")
+			}
+			if srv != nil {
+				t.Errorf("错误时 server = %v, want nil", srv)
+			}
+			if err.Error() != tc.want {
+				t.Errorf("err = %q, want %q", err.Error(), tc.want)
+			}
+		})
 	}
 }
 

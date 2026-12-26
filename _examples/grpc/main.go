@@ -1,5 +1,5 @@
 // 命令 grpc 演示 *grpc.Server → ignite.Unit（contrib/grpc）：
-// 提前 net.Listen、Serve 前完成注册、GracefulStop 优雅停机、预算耗尽强制 Stop 兜底。
+// 提前 net.Listen、Serve 前完成注册、GracefulStop 优雅关停、预算耗尽强制 Stop 兜底。
 package main
 
 import (

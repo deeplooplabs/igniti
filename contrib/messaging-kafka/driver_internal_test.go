@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,9 +123,14 @@ func (w *fakeWriter) counts() (int, int) {
 	return w.calls, w.closes
 }
 
+// quietLogger 供需要静默的测试显式注入：Client 未注入日志器时默认读 slog.Default()，不再静默丢弃。
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
 func newTestClient(t *testing.T) *Client {
 	t.Helper()
-	c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}})
+	c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(quietLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +289,75 @@ func TestSenderBehaviorAndErrors(t *testing.T) {
 		err = s3.Send(context.Background(), messaging.NewMessage([]byte("x")))
 		if !errors.Is(err, plainErr) {
 			t.Fatalf("want wrapped plain error, got %v", err)
+		}
+	})
+}
+
+func TestSenderCloseLeaderReportsErrorFollowersReturnNil(t *testing.T) {
+	c := newTestClient(t)
+	closeErr := errors.New("writer close failed")
+	fw := &fakeWriter{closeErr: closeErr}
+	c.openWriter = func(ProducerConfig, *segkafka.Transport) writerAPI { return fw }
+	s, err := c.NewSender(ProducerConfig{Topic: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 首个调用者拿到真实的 writer.Close 错误
+	if err := s.Close(context.Background()); !errors.Is(err, closeErr) {
+		t.Fatalf("leader Close want writer error, got %v", err)
+	}
+	// 后到者等关闭完成后返回 nil（错误只报告一次）
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("follower Close want nil, got %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.Close(context.Background()); err != nil {
+				t.Errorf("concurrent follower Close want nil, got %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if _, closes := fw.counts(); closes != 1 {
+		t.Fatalf("writer closed %d times, want 1", closes)
+	}
+}
+
+func TestClientLoggerDefault(t *testing.T) {
+	t.Run("未注入与 WithLogger(nil) 都使用 slog.Default()", func(t *testing.T) {
+		c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		if c.logger != slog.Default() {
+			t.Fatal("client without WithLogger must use slog.Default()")
+		}
+
+		c2, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c2.Close(context.Background()) })
+		if c2.logger != slog.Default() {
+			t.Fatal("WithLogger(nil) must fall back to slog.Default()")
+		}
+	})
+
+	t.Run("显式注入的 logger 生效", func(t *testing.T) {
+		custom := quietLogger()
+		c, err := NewClient(Config{Brokers: []string{"127.0.0.1:9092"}}, WithLogger(custom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		if c.logger != custom {
+			t.Fatal("explicit logger must be kept")
 		}
 	})
 }

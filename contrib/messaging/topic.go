@@ -5,7 +5,7 @@ import "fmt"
 // Topic 是一个逻辑 topic 与物理 topic 的配对，可比较，可作 map key。
 //
 //   - 逻辑 topic（logical）：业务代码与 Publishers / Subscriptions 使用的名字；
-//   - 物理 topic（physical）：引擎实际读写的 topic/stream/channel。若与逻辑名相同，显式写两遍即可。
+//   - 物理 topic（physical）：驱动实际读写的 topic/stream/channel。若与逻辑名相同，显式写两遍即可。
 //
 // Sender / Receiver 只绑定物理 topic，不认识逻辑名；逻辑名只活在 Topic、Publishers、Subscriptions、
 // Message.Destination（进程内）与日志里，绝不写入线上传输字段。

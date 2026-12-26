@@ -2,9 +2,9 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,13 +25,16 @@ func TestFakeClock_DeterministicTickAndExclusive(t *testing.T) {
 	fc := clock.NewFake(base)
 
 	armed := make(chan struct{}, 16)
-	s := New(WithClock(fc), WithDrainTimeout(time.Minute), WithLogger(quietLog()))
+	s, err := New(WithClock(fc), WithInflightTimeout(time.Minute), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	s.afterArmed = func() { armed <- struct{}{} }
 
 	releaseFirst := make(chan struct{})
 	calls := make(chan int32, 8)
 	var count int32
-	_, err := s.Every(10*time.Minute, func(ctx context.Context) error {
+	_, err = s.Every(10*time.Minute, func(ctx context.Context) error {
 		count++
 		n := count
 		calls <- n
@@ -108,7 +111,10 @@ func TestFakeClock_CronSpec(t *testing.T) {
 	fc := clock.NewFake(base)
 	armed := make(chan struct{}, 16)
 
-	s := New(WithClock(fc), WithDrainTimeout(time.Minute), WithLogger(quietLog()))
+	s, err := New(WithClock(fc), WithInflightTimeout(time.Minute), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	s.afterArmed = func() { armed <- struct{}{} }
 	done := make(chan struct{}, 8)
 	if _, err := s.Cron("*/15 * * * *", func(ctx context.Context) error {
@@ -136,7 +142,10 @@ func TestFakeClock_CronSpec(t *testing.T) {
 }
 
 func TestRemove_StopsFutureRuns(t *testing.T) {
-	s := New(WithDrainTimeout(time.Second), WithLogger(quietLog()))
+	s, err := New(WithInflightTimeout(time.Second), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	ran := make(chan struct{}, 32)
 	id, err := s.Every(10*time.Millisecond, func(ctx context.Context) error {
 		ran <- struct{}{}
@@ -186,10 +195,13 @@ loop:
 }
 
 func TestShutdown_CancelsTaskCtx(t *testing.T) {
-	s := New(WithDrainTimeout(time.Second), WithLogger(quietLog()))
+	s, err := New(WithInflightTimeout(time.Second), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	started := make(chan struct{})
 	canceled := make(chan struct{})
-	_, err := s.Every(time.Millisecond, func(ctx context.Context) error {
+	_, err = s.Every(time.Millisecond, func(ctx context.Context) error {
 		close(started)
 		<-ctx.Done()
 		close(canceled)
@@ -224,10 +236,13 @@ func TestShutdown_CancelsTaskCtx(t *testing.T) {
 }
 
 func TestShutdown_BudgetExpiryReturnsDeadlineExceeded(t *testing.T) {
-	s := New(WithDrainTimeout(50 * time.Millisecond), WithLogger(quietLog()))
+	s, err := New(WithInflightTimeout(50*time.Millisecond), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	_, err := s.Every(time.Millisecond, func(ctx context.Context) error {
+	_, err = s.Every(time.Millisecond, func(ctx context.Context) error {
 		close(started)
 		<-release // 故意忽略 ctx 取消（模拟卡死任务）
 		return nil
@@ -286,9 +301,12 @@ func (l *fakeLocker) tries() int {
 func TestWithLock_SkipAndReleaseWithoutCancel(t *testing.T) {
 	// 互斥锁拿不到 → 任务不执行
 	skipLocker := &fakeLocker{ok: false}
-	s1 := New(WithDrainTimeout(time.Second), WithLogger(quietLog()))
+	s1, err := New(WithInflightTimeout(time.Second), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	var ran atomic.Int32
-	_, err := s1.Every(time.Millisecond, func(ctx context.Context) error {
+	_, err = s1.Every(time.Millisecond, func(ctx context.Context) error {
 		ran.Add(1)
 		return nil
 	}, WithImmediate(), WithLock(skipLocker, "k"))
@@ -306,7 +324,10 @@ func TestWithLock_SkipAndReleaseWithoutCancel(t *testing.T) {
 
 	// 任务在运行中因 Shutdown 取消后，release 仍应收到未取消的 ctx
 	locker := &fakeLocker{ok: true}
-	s2 := New(WithDrainTimeout(time.Second), WithLogger(quietLog()))
+	s2, err := New(WithInflightTimeout(time.Second), WithLogger(quietLog()))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 	started := make(chan struct{})
 	_, err = s2.Every(time.Millisecond, func(ctx context.Context) error {
 		close(started)

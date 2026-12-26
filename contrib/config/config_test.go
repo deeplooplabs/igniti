@@ -150,7 +150,7 @@ func TestWatchUnit_AppliesValidatedUpdate(t *testing.T) {
 
 	var errsMu sync.Mutex
 	var watchErrs []error
-	src := config.NewFileSource(path,
+	src, err := config.NewFileSource(path,
 		config.WithPollInterval(10*time.Millisecond),
 		config.WithOnError(func(err error) {
 			errsMu.Lock()
@@ -158,11 +158,18 @@ func TestWatchUnit_AppliesValidatedUpdate(t *testing.T) {
 			watchErrs = append(watchErrs, err)
 		}),
 	)
+	if err != nil {
+		t.Fatalf("NewFileSource() = %v", err)
+	}
 	unit := config.WatchUnit(store, src, config.YAMLDecoder[appConfig](), validate)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- unit.Run(ctx) }()
+
+	// 先等 watcher 建立基线 mtime（至少 3 个轮询间隔），否则基线可能落在下面这次写入之后，
+	// 这次写入永远不会被重新校验（mtime 不再变化）。
+	time.Sleep(30 * time.Millisecond)
 
 	// 写一个非法配置：校验失败，快照不应变化
 	if err := os.WriteFile(path, []byte("http_addr: \"\"\n"), 0o600); err != nil {
@@ -193,9 +200,19 @@ func TestWatchUnit_AppliesValidatedUpdate(t *testing.T) {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 
-	errsMu.Lock()
-	defer errsMu.Unlock()
-	if len(watchErrs) == 0 {
-		t.Error("校验失败应通过 OnError 上报")
+	// OnError 是异步回调，带 deadline 轮询等待（最多 2s）。
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		errsMu.Lock()
+		n := len(watchErrs)
+		errsMu.Unlock()
+		if n > 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Error("校验失败应通过 OnError 上报")
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

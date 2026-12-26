@@ -3,6 +3,7 @@ package ordered_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -221,5 +222,74 @@ func (u *failBeforeReadyUnit) Ready() <-chan struct{} { return u.ready }
 func TestGroup_Empty(t *testing.T) {
 	if err := ordered.New("g").Run(context.Background()); err == nil {
 		t.Fatal("空组的 Run() = nil, want error")
+	}
+}
+
+// panickingUnit 的 Run 直接 panic：Group.Run 必须 recover 成错误返回，而不是崩掉测试进程。
+type panickingUnit struct {
+	o *order
+}
+
+func (u *panickingUnit) Run(ctx context.Context) error {
+	u.o.add("p:run")
+	panic("kaboom")
+}
+
+func (u *panickingUnit) Shutdown(ctx context.Context) error {
+	u.o.add("p:shutdown")
+	return nil
+}
+
+func TestGroup_ChildPanicBecomesErrorWithStack(t *testing.T) {
+	var o order
+	g := ordered.New("boom-group", &panickingUnit{o: &o})
+
+	err := g.Run(context.Background())
+	if err == nil {
+		t.Fatal("子 unit panic 后 Run() = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "kaboom") {
+		t.Errorf("错误应包含 panic 值，实际 %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), `group "boom-group": unit 0 panicked`) {
+		t.Errorf("错误应包含 group 名与 unit 序号，实际 %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "goroutine") {
+		t.Errorf("错误应包含 panic 堆栈，实际 %q", err.Error())
+	}
+}
+
+func TestGroup_ShutdownIsIdempotent(t *testing.T) {
+	var o order
+	a := &plainUnit{name: "a", o: &o, blocking: true}
+	b := &plainUnit{name: "b", o: &o, blocking: true}
+	g := ordered.New("g", a, b)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.Run(ctx) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for o.indexOf("b:run") < 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+
+	if err := g.Shutdown(context.Background()); err != nil {
+		t.Fatalf("第一次 Shutdown() = %v", err)
+	}
+	if err := g.Shutdown(context.Background()); err != nil {
+		t.Fatalf("第二次 Shutdown() = %v, want nil", err)
+	}
+
+	items := o.snapshot()
+	if n := strings.Count(strings.Join(items, ","), "a:shutdown"); n != 1 {
+		t.Errorf("a 被 Shutdown %d 次, want 恰好 1 次，记录：%v", n, items)
+	}
+	if n := strings.Count(strings.Join(items, ","), "b:shutdown"); n != 1 {
+		t.Errorf("b 被 Shutdown %d 次, want 恰好 1 次，记录：%v", n, items)
 	}
 }

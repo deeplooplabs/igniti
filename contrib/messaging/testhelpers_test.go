@@ -3,11 +3,18 @@ package messaging_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/deeplooplabs/ignite/contrib/messaging"
 )
+
+// quietLogger 返回静默日志器：默认 logger 已改为 slog.Default()，触发失败路径的测试需要静默时显式注入。
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 type unitLike interface {
 	Run(ctx context.Context) error
@@ -74,7 +81,7 @@ func (s *fakeSender) closeCount() int {
 // fakeReceiver 严格符合 Receiver 契约的测试泵：
 //   - Receive 返回无缓冲 msgCh 与缓冲 1 的 errCh，只由泵 goroutine 在退出路径先关 msgCh 再关 errCh；
 //   - Close 先置 closing（之后 Ack 交给测试回调自行判断或 no-op）、取消泵 ctx 并在预算内等泵退出；
-//   - 测试通过 pumpFn 定制投递（return 即模拟通道被意外关闭，也可向 errCh 写错误模拟引擎致命错误）。
+//   - 测试通过 pumpFn 定制投递（return 即模拟通道被意外关闭，也可向 errCh 写错误模拟驱动致命错误）。
 type fakeReceiver struct {
 	partitioned bool
 	startErr    error
@@ -132,7 +139,7 @@ func (r *fakeReceiver) Receive(ctx context.Context) (<-chan *messaging.Message, 
 	}()
 
 	if r.nilStream {
-		// 模拟违反契约的引擎（正常引擎不会这么干；这里取消泵避免泄漏测试 goroutine）
+		// 模拟违反契约的驱动（正常驱动不会这么干；这里取消泵避免泄漏测试 goroutine）
 		cancel()
 		<-done
 		return nil, nil, nil

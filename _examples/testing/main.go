@@ -20,9 +20,13 @@ func main() {
 	h := ignite.NewHealth()
 
 	// 用 mux 把同一个 Health 暴露到真实端口 18081，便于手动 curl 探针。
+	ready, err := health.ReadinessHandler(h) // 默认选项下不可能失败；装配期尽快暴露错误
+	if err != nil {
+		panic(err)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz/live", health.LivenessHandler(h))
-	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+	mux.Handle("GET /healthz/ready", ready)
 	ln, err := net.Listen("tcp", "127.0.0.1:18081")
 	if err != nil {
 		panic(err)

@@ -30,6 +30,7 @@ cfg, err := config.Load(Config{HTTPAddr: ":8080", Timeout: 5 * time.Second}, con
 - 优先级只有一句：**代码字面量默认值 < YAML 文件 < 环境变量**；命令行参数由 `main` 解析后显式覆盖。
 - 未知配置文件键报错（`yaml.Decoder.KnownFields(true)`，原生能力，不需要 400 行反射 walker）；**未知环境变量不检查**（容器里有一堆系统变量，语义不同）。
 - 环境变量写完整名 `env:"APP_HTTP_ADDR"`，可直接全局搜索定位；没有 `SetEnvPrefix` + key replacer 拼双下划线的坑。
+- 必填项写 `env:"APP_KAFKA_BROKERS,required"`，缺失时 `Load` 返回 `config: env APP_KAFKA_BROKERS is required`；切片字段的环境变量用逗号分隔。
 - 加载是 `Run` 之前的纯函数；结果不可变，传给各构造函数。
 
 ## 3. 动态配置：`Store[T]`
@@ -51,18 +52,34 @@ type Source interface {
 	Watch(ctx context.Context, apply func(raw []byte) error) error
 }
 
-func FileSource(path string, opts ...FileOption) Source // fsnotify 或 mtime 轮询
+// NewFileSource 返回按 mtime 轮询监听本地文件的 Source（不依赖 fsnotify）。
+// path 为空、或 WithPollInterval 传入 <= 0 时返回错误（构造期报错，不忽略不钳制）。
+func NewFileSource(path string, opts ...FileOption) (*FileSource, error)
+
+func WithPollInterval(d time.Duration) FileOption // 轮询间隔，默认 1s；没有"0 = 关闭"语义，<= 0 非法
+func WithOnError(fn func(error)) FileOption      // 出错时的额外回调；Warn 日志始终会记，监听不中断
+func WithLogger(l *slog.Logger) FileOption        // 记 Warn 日志的 logger；未注入（nil）读 slog.Default()
 // etcd / consul / k8s ConfigMap 各自实现 Source
 
+// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错）。
+func YAMLDecoder[T any]() func([]byte) (T, error)
+
 // WatchUnit 把"监听来源 + 解码 + 校验 + 替换"包成一个 ignite.Unit。
-func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) ignite.Unit
+func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) *Watcher[T]
 ```
 
 用法：
 
 ```go
 store := config.NewStore(cfg) // 初始快照 = 静态加载结果
-units = append(units, config.WatchUnit(store, config.FileSource(path), decode, validate))
+
+src, err := config.NewFileSource(path, config.WithOnError(func(err error) {
+	metrics.ConfigErrors.Inc() // Warn 日志已由 FileSource 记录，这里只做指标
+}))
+if err != nil {
+	return err
+}
+units = append(units, config.WatchUnit(store, src, config.YAMLDecoder[Config](), validate))
 
 limiter := NewLimiter(store) // 签名暴露"这个组件受动态配置影响"
 
@@ -77,7 +94,7 @@ func (l *Limiter) Allow(ctx context.Context) bool {
 1. **签名可见**：静态传 `T`，动态传 `*Store[T]`。看一眼构造函数就知道组件是否受动态配置影响 —— 不看 tag、不看反射、不看文档。
 2. **快照一致**：`Get()` 返回不可变值；一次请求/任务只取一次。彻底消除 lynx 点分 key 查找的"新旧 key 混合态"。
 3. **pull 优先于 push**：`Get()` 永远最新。`OnChange` 只用于"必须立即反应"的场景（日志级别、限流阈值、特性开关），避免 lynx 那种"发了事件、谁监听谁生效"的隐式扇出。
-4. **校验在替换前**：新快照必须通过与启动时相同的 `validate`，否则拒绝替换并记录错误，**绝不半途生效**。
+4. **校验在替换前**：新快照必须通过与启动时相同的 `validate`，否则拒绝替换，**绝不半途生效**。读取、解析、校验失败时 `FileSource` 始终记一条 Warn 日志（`config: watch failed`），监听不中断；需要代码响应就再加 `WithOnError`。
 5. **不可重建的依赖不支持热更新**：端口、DSN、broker 变了就是滚动重启。推荐模式是让应用自己优雅退出、交给编排器拉起新进程：
 
 ```go
@@ -89,7 +106,7 @@ store.OnChange(func(old, new Config) {
 })
 ```
 
-`WatchUnit` 是普通 `Unit`：`Run` 阻塞监听、`Shutdown` 停止，由 `ignite.Run` 托管，随 `workCtx` 取消退出，不自带 goroutine 泄漏。
+`WatchUnit` 返回的 `*Watcher[T]` 是普通 `Unit`：`Run` 阻塞监听，`Shutdown` 是 no-op（监听随 `Run` 的 ctx 取消退出），由 `ignite.Run` 托管，不自带 goroutine 泄漏。
 
 ## 4. `ConfigUpdatedEvent` 怎么办
 

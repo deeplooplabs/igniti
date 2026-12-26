@@ -13,7 +13,7 @@ type HandlerFunc func(ctx context.Context, msg *Message) error
 //   - 返回 nil：表示失败已被妥善处置（例如已投递到死信队列，或业务明确决定跳过）——框架会对原消息 Ack，
 //     使后端位点继续推进，不丢也不卡。
 //   - 返回非 nil：表示无法处理——框架不 Ack，当前订阅以失败退出（默认 fail-fast 取消全部订阅并上报；
-//     隔离模式下仅停止本订阅并调用隔离回调）。对至少一次语义的引擎，未提交位点的消息会在下次消费时重投。
+//     隔离模式下仅停止本订阅并调用隔离回调）。对至少一次语义的驱动，未提交位点的消息会在下次消费时重投。
 type ErrorHandler func(ctx context.Context, msg *Message, err error) error
 
 // PublishFunc 是发布链末端的发送函数形态。中间件可从 msgs[0].Destination 读取逻辑 topic。

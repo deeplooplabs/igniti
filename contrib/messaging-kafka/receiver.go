@@ -116,7 +116,7 @@ func (r *Receiver) Receive(ctx context.Context) (<-chan *messaging.Message, <-ch
 	r.mu.Unlock()
 
 	msgCh := make(chan *messaging.Message) // 无缓冲：由核心派发器控制背压
-	errCh := make(chan error, 1)           // 缓冲 1：引擎写错误绝不阻塞
+	errCh := make(chan error, 1)           // 缓冲 1：驱动写错误绝不阻塞
 	// 提交循环与泵都用 pumpCtx：停止后进入排空阶段不再有周期提交，窗口内完成的 Ack 全部留给
 	// Close 在排空后执行的最后一次 Flush 提交。
 	go s.committer.Run(pumpCtx)
@@ -174,12 +174,11 @@ func (r *Receiver) Close(ctx context.Context) error {
 }
 
 type readSession struct {
-	reader      readerAPI
-	tracker     *offsetTracker
-	committer   *offsetCommitter
-	commitBatch time.Duration
-	cancel      context.CancelFunc
-	pumpDone    chan struct{}
+	reader    readerAPI
+	tracker   *offsetTracker
+	committer *offsetCommitter
+	cancel    context.CancelFunc
+	pumpDone  chan struct{}
 
 	closeOnce sync.Once
 	closeDone chan struct{}
@@ -192,7 +191,7 @@ func (s *readSession) close(ctx context.Context) error {
 		leader = true
 		go func() {
 			// closeErr 在 close(s.closeDone) 之前写入，读方在 <-s.closeDone 之后读，channel 建立 happens-before。
-			s.closeErr = s.shutdown()
+			s.closeErr = s.doClose()
 			close(s.closeDone)
 		}()
 	})
@@ -207,7 +206,7 @@ func (s *readSession) close(ctx context.Context) error {
 	}
 }
 
-func (s *readSession) shutdown() error {
+func (s *readSession) doClose() error {
 	commitTimeout := s.committer.timeout
 	s.cancel() // 停止泵（pumpCtx 取消，FetchMessage 与退避 sleep 立即退出）
 	select {
@@ -215,7 +214,7 @@ func (s *readSession) shutdown() error {
 	case <-time.After(10 * time.Second):
 	}
 
-	// 停周期提交：Run 内正在进行的提交使用 pumpCtx（已取消），立即中断退出，未提交位移留在 committer 里。
+	// 停周期提交：Run 内正在进行的提交使用 pumpCtx（已取消），立即中断退出，未提交位点留在 committer 里。
 	s.committer.Stop()
 
 	// 最后一次提交在泵与周期提交都停止后执行，覆盖排空窗口内完成的全部 Ack。
@@ -404,7 +403,7 @@ func commitFunc(reader readerAPI, topic, group string) func(context.Context, map
 			msgs = append(msgs, segkafka.Message{Topic: topic, Partition: int(p), Offset: next - 1})
 		}
 		if err := reader.CommitMessages(ctx, msgs...); err != nil {
-			return fmt.Errorf("commit offsets for topic %q group %q: %w", topic, group, err)
+			return fmt.Errorf("kafka: commit offsets for topic %q group %q: %w", topic, group, err)
 		}
 		return nil
 	}

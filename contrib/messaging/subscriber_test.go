@@ -36,7 +36,7 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		badOpts := []messaging.SubscribeOption{
 			messaging.WithConcurrency(0),
 			messaging.WithConcurrency(-2),
-			messaging.WithDrainTimeout(-time.Second),
+			messaging.WithInflightTimeout(-time.Second),
 			messaging.WithBuffer(-1),
 			messaging.WithOrdering(messaging.OrderByPartition), // 未声明分区能力
 			messaging.WithAckMode(messaging.AckMode(99)),
@@ -202,7 +202,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 			messaging.NewTopic("a", "a"): r1,
 			messaging.NewTopic("b", "b"): r2,
-		})
+		}, messaging.WithSubscriberLogger(quietLogger()))
 		hErr := errors.New("handler boom")
 		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return hErr })
 		mustSubscribe(t, sm, "b", func(context.Context, *messaging.Message) error { return nil })
@@ -389,6 +389,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			<-pctx.Done()
 		}
 		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r2},
+			messaging.WithSubscriberLogger(quietLogger()),
 			messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "not-registered.DLT")))
 		mustSubscribe(t, sm2, "orders", func(context.Context, *messaging.Message) error { return errors.New("fail") })
 		err = recvWithTimeout(t, startManager(ctx, sm2), 3*time.Second, "Run exit when DLQ missing")

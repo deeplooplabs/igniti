@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// DefaultDrainTimeout 是不传 WithDrainTimeout 时的默认排空窗口（30s）。
-const DefaultDrainTimeout = 30 * time.Second
+// DefaultInflightTimeout 是不传 WithInflightTimeout 时的默认排空窗口（30s）。
+const DefaultInflightTimeout = 30 * time.Second
 
 // OrderingMode 决定核心把 Receiver 消息流分发给各 worker 时以什么为顺序单元。
 // 同一 slot 内严格串行，不同 slot 并行；顺序保证的范围是单个 Receiver 内。
@@ -20,7 +20,7 @@ const (
 	// OrderByKey：只按 Key 哈希落槽；无 Key 消息一律轮询，忽略分区。
 	OrderByKey
 	// OrderByPartition：只按分区/分片落槽，忽略 Key。只能用于实现 PartitionedReceiver 且 Partitioned()
-	// 返回 true 的引擎，否则 Subscribe 装配期立即报错。
+	// 返回 true 的驱动，否则 Subscribe 装配期立即报错。
 	OrderByPartition
 )
 
@@ -56,11 +56,15 @@ type PublishersOption func(*publisherOptions)
 func newPublisherOptions(opts []PublishersOption) publisherOptions {
 	s := publisherOptions{
 		marshaler: JSONMarshaler{},
+		logger:    slog.Default(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&s)
 		}
+	}
+	if s.logger == nil {
+		s.logger = slog.Default() // WithPublisherLogger(nil) 视为未注入
 	}
 	if s.marshaler == nil {
 		s.marshaler = JSONMarshaler{}
@@ -68,7 +72,7 @@ func newPublisherOptions(opts []PublishersOption) publisherOptions {
 	return s
 }
 
-// WithPublisherLogger 设置发送侧日志记录器。不传或传 nil 时框架不写日志（绝不读取或修改 slog.Default）。
+// WithPublisherLogger 设置发送侧日志记录器。未注入（不传或传 nil）时读 slog.Default()，从不修改它。
 func WithPublisherLogger(l *slog.Logger) PublishersOption {
 	return func(s *publisherOptions) { s.logger = l }
 }
@@ -137,12 +141,16 @@ type SubscriptionsOption func(*subscriberOptions)
 func newSubscriberOptions(opts []SubscriptionsOption) subscriberOptions {
 	s := subscriberOptions{
 		marshaler:    JSONMarshaler{},
+		logger:       slog.Default(),
 		closeTimeout: DefaultReceiverCloseTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&s)
 		}
+	}
+	if s.logger == nil {
+		s.logger = slog.Default() // WithSubscriberLogger(nil) 视为未注入
 	}
 	if s.marshaler == nil {
 		s.marshaler = JSONMarshaler{}
@@ -152,12 +160,12 @@ func newSubscriberOptions(opts []SubscriptionsOption) subscriberOptions {
 
 // WithReceiverCloseTimeout 设置单条订阅在排空结束后关闭 Receiver（停止会话、最后一次提交位点、关闭 Reader）
 // 的最长等待预算，未传时默认 DefaultReceiverCloseTimeout（10s）。显式传 0 表示零预算（立即到期）；
-// 负数在 NewSubscriptions 时返回错误。引擎关闭期间实际使用的 ctx 若带更早的预算，以更早者为准。
+// 负数在 NewSubscriptions 时返回错误。驱动关闭期间实际使用的 ctx 若带更早的预算，以更早者为准。
 func WithReceiverCloseTimeout(d time.Duration) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.closeTimeout = d }
 }
 
-// WithSubscriberLogger 设置消费侧日志记录器。不传或传 nil 时框架不写日志（绝不读取或修改 slog.Default）。
+// WithSubscriberLogger 设置消费侧日志记录器。未注入（不传或传 nil）时读 slog.Default()，从不修改它。
 func WithSubscriberLogger(l *slog.Logger) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.logger = l }
 }
@@ -199,13 +207,13 @@ func WithErrorIsolation(handler SubscriptionErrorHandler) SubscriptionsOption {
 // ---------------------------------------------------------------------------
 
 type subscribeOptions struct {
-	ackMode      AckMode
-	middlewares  []SubscribeMiddleware
-	ordering     OrderingMode
-	concurrency  int
-	drainTimeout time.Duration
-	buffer       int
-	partitioned  bool
+	ackMode         AckMode
+	middlewares     []SubscribeMiddleware
+	ordering        OrderingMode
+	concurrency     int
+	inflightTimeout time.Duration
+	buffer          int
+	partitioned     bool
 }
 
 // SubscribeOption 配置一次 Subscribe。默认值在应用选项前填好，因此"未传"与"显式传 0"可精确区分。
@@ -231,14 +239,14 @@ func WithConcurrency(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.concurrency = n }
 }
 
-// WithDrainTimeout 设置停止时的排空窗口（未传时默认 DefaultDrainTimeout = 30s）。
+// WithInflightTimeout 设置停止时等待在途 handler 的排空窗口（未传时默认 DefaultInflightTimeout = 30s）。
 // 显式传 0 表示零预算：停止时立即取消未完成的在途 handler 的 ctx；负数在 Subscribe 时报错。
-func WithDrainTimeout(d time.Duration) SubscribeOption {
-	return func(s *subscribeOptions) { s.drainTimeout = d }
+func WithInflightTimeout(d time.Duration) SubscribeOption {
+	return func(s *subscribeOptions) { s.inflightTimeout = d }
 }
 
-// WithBuffer 设置每个 worker 的额外排队缓冲条数（默认 0：worker 忙时直接背压到引擎，不预取积压在核心）。
-// 满了以后停止向引擎拉取（纯背压，绝不丢弃消息）。停止时缓冲里尚未开始的消息一律不处理、不确认。
+// WithBuffer 设置每个 worker 的额外排队缓冲条数（默认 0：worker 忙时直接背压到驱动，不预取积压在核心）。
+// 满了以后停止向驱动拉取（纯背压，绝不丢弃消息）。停止时缓冲里尚未开始的消息一律不处理、不确认。
 // 负数在 Subscribe 时报错。
 func WithBuffer(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.buffer = n }
@@ -258,8 +266,8 @@ func (s *subscribeOptions) validate(topic Topic, recv Receiver) error {
 	if s.concurrency <= 0 {
 		return fmt.Errorf("messaging: concurrency must be greater than zero for topic %s, got %d", topic, s.concurrency)
 	}
-	if s.drainTimeout < 0 {
-		return fmt.Errorf("messaging: drain timeout must not be negative for topic %s, got %s", topic, s.drainTimeout)
+	if s.inflightTimeout < 0 {
+		return fmt.Errorf("messaging: inflight timeout must not be negative for topic %s, got %s", topic, s.inflightTimeout)
 	}
 	if s.buffer < 0 {
 		return fmt.Errorf("messaging: buffer size must not be negative for topic %s, got %d", topic, s.buffer)

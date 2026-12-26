@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -432,6 +434,112 @@ func TestTimeout_PropagatesPanic(t *testing.T) {
 		t.Fatalf("recover = %v, want boom", got)
 	}
 }
+
+// 超时分支选定后 handler 才 panic：503 已写出、无法再改写，
+// panic 必须由收尾 goroutine 记一条 Error 日志（带 method/path/panic/stack），
+// 且 handler 与收尾 goroutine 都退出、不泄漏。
+func TestTimeout_PanicAfterTimeoutIsLoggedWithoutLeak(t *testing.T) {
+	// 收尾 goroutine 异步写日志缓冲，读写必须各自持锁（newLogCapture 的 buffer 不加锁）。
+	var (
+		mu  sync.Mutex
+		buf bytes.Buffer
+	)
+	locked := lockedWriterFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	})
+	logger := slog.New(slog.NewJSONHandler(locked, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logs := func() []map[string]any {
+		t.Helper()
+		mu.Lock()
+		text := strings.TrimSpace(buf.String())
+		mu.Unlock()
+		var records []map[string]any
+		if text == "" {
+			return records
+		}
+		for line := range strings.SplitSeq(text, "\n") {
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("解析日志失败: %v (%s)", err, line)
+			}
+			records = append(records, rec)
+		}
+		return records
+	}
+
+	prev := slog.Default()
+	slog.SetDefault(logger)
+	defer slog.SetDefault(prev)
+
+	base := runtime.NumGoroutine()
+	release := make(chan struct{})
+	handlerDone := make(chan struct{})
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		<-r.Context().Done() // 等超时分支选定（503 已写出）
+		<-release            // 再等测试确认超时响应，然后才 panic
+		panic("late boom")   // 此时的 panicCh 已无人接收，由收尾 goroutine 兜底
+	})
+	h := web.Chain(inner, web.Timeout(20*time.Millisecond))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/late-panic", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("状态码 = %d, want 503", rec.Code)
+	}
+
+	// handler goroutine panic 后退出。
+	close(release)
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler goroutine 未退出")
+	}
+
+	// 收尾 goroutine 记一条 Error 日志（异步，带 deadline 轮询）。
+	var m map[string]any
+	deadline := time.Now().Add(2 * time.Second)
+	for m == nil && time.Now().Before(deadline) {
+		for _, lr := range logs() {
+			if lr["msg"] == "web: panic after timeout" {
+				m = lr
+			}
+		}
+		if m == nil {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if m == nil {
+		t.Fatal("超时后到达的 panic 未被记日志")
+	}
+	if m["level"] != "ERROR" {
+		t.Errorf("level = %v, want ERROR", m["level"])
+	}
+	if m["method"] != http.MethodGet || m["path"] != "/late-panic" || m["panic"] != "late boom" {
+		t.Errorf("method/path/panic = %v / %v / %v", m["method"], m["path"], m["panic"])
+	}
+	stack, _ := m["stack"].(string)
+	if !strings.Contains(stack, "goroutine") {
+		t.Errorf("stack 字段不含 goroutine 堆栈: %q", stack)
+	}
+
+	// 收尾 goroutine 在记录日志后结束，goroutine 数回落到基线（不泄漏）。
+	deadline = time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > base {
+		t.Errorf("疑似 goroutine 泄漏：基线 %d，现在 %d", base, n)
+	}
+}
+
+// lockedWriterFunc 把 func([]byte) (int, error) 适配为 io.Writer（加锁逻辑由调用方闭包提供）。
+type lockedWriterFunc func(p []byte) (int, error)
+
+func (f lockedWriterFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestTimeout_NonPositiveDurationIsNoop(t *testing.T) {
 	for _, d := range []time.Duration{0, -time.Second} {
