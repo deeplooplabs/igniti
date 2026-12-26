@@ -36,12 +36,12 @@ func (u *Unit) Run(ctx context.Context) error {
 		return errors.New("http: server and listener are required")
 	}
 	if err := u.srv.Serve(u.ln); err != nil && !errors.Is(err, nethttp.ErrServerClosed) {
-		return fmt.Errorf("http serve: %w", err)
+		return fmt.Errorf("http: serve: %w", err)
 	}
 	return nil
 }
 
-// Shutdown 优雅关闭：停止接收新连接并等待在途请求，预算就是 ctx。
+// Shutdown 优雅关停：停止接收新连接并等待在途请求，预算就是 ctx。
 // 预算耗尽时强制断开剩余连接并返回错误。幂等，可在 Run 返回后调用。
 func (u *Unit) Shutdown(ctx context.Context) error {
 	if u.srv == nil {
@@ -49,7 +49,7 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 	}
 	if err := u.srv.Shutdown(ctx); err != nil {
 		_ = u.srv.Close() // 预算耗尽，强制断开
-		return fmt.Errorf("http shutdown: %w", err)
+		return fmt.Errorf("http: shutdown: %w", err)
 	}
 	return nil
 }

@@ -42,6 +42,16 @@ func blockingUnit() ignite.Unit {
 	)
 }
 
+// mustReadiness 构造就绪探针；默认选项下不可能失败，失败直接判测试失败。
+func mustReadiness(t *testing.T, h *ignite.Health, opts ...health.Option) http.Handler {
+	t.Helper()
+	hdl, err := health.ReadinessHandler(h, opts...)
+	if err != nil {
+		t.Fatalf("ReadinessHandler() = %v", err)
+	}
+	return hdl
+}
+
 func TestLivenessAlwaysOK(t *testing.T) {
 	h := ignite.NewHealth()
 	if err := h.Add("bad", func(ctx context.Context) error { return errors.New("nope") }); err != nil {
@@ -66,7 +76,7 @@ func TestReadinessStates(t *testing.T) {
 	h.Add("always-ok", func(ctx context.Context) error { return nil })
 
 	// starting
-	rec := do(health.ReadinessHandler(h))
+	rec := do(mustReadiness(t, h))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("starting 时 readiness = %d, want 503", rec.Code)
 	}
@@ -90,7 +100,7 @@ func TestReadinessStates(t *testing.T) {
 	}
 
 	// running + healthy：checks 里两项都是 "ok"
-	rec = do(health.ReadinessHandler(h))
+	rec = do(mustReadiness(t, h))
 	b := decode(t, rec)
 	if rec.Code != http.StatusOK || b.Status != "ok" || b.Checks["dep"] != "ok" || b.Checks["always-ok"] != "ok" {
 		t.Fatalf("healthy readiness = %d %v, want 200 ok 且逐项 checks 为 ok", rec.Code, b)
@@ -98,7 +108,7 @@ func TestReadinessStates(t *testing.T) {
 
 	// running + unhealthy：失败项显示原因，通过项仍显示 ok
 	fail.Store(true)
-	rec = do(health.ReadinessHandler(h))
+	rec = do(mustReadiness(t, h))
 	b = decode(t, rec)
 	if rec.Code != http.StatusServiceUnavailable || b.Status != "unhealthy" {
 		t.Fatalf("unhealthy readiness = %d %v, want 503 unhealthy", rec.Code, b)
@@ -112,7 +122,7 @@ func TestReadinessStates(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	rec = do(health.ReadinessHandler(h))
+	rec = do(mustReadiness(t, h))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("draining 时 readiness = %d, want 503", rec.Code)
 	}
@@ -145,7 +155,7 @@ func TestReadinessCheckTimeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	rec := do(health.ReadinessHandler(h, health.WithCheckTimeout(50*time.Millisecond)))
+	rec := do(mustReadiness(t, h, health.WithCheckTimeout(50*time.Millisecond)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("超时检查项应导致 503，实际 %d", rec.Code)
 	}
@@ -181,7 +191,7 @@ func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
 	}
 
 	start := time.Now()
-	rec := do(health.ReadinessHandler(h, health.WithCheckTimeout(30*time.Millisecond)))
+	rec := do(mustReadiness(t, h, health.WithCheckTimeout(30*time.Millisecond)))
 	elapsed := time.Since(start)
 
 	if rec.Code != http.StatusServiceUnavailable {

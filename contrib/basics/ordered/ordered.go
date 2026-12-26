@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 )
 
@@ -35,8 +36,9 @@ type Group struct {
 	name  string
 	units []Unit
 
-	mu      sync.Mutex
-	started int
+	mu           sync.Mutex
+	started      int
+	shutdownOnce sync.Once
 }
 
 // New 返回一个组合子。units 为空时 Run 直接返回错误。
@@ -47,6 +49,9 @@ func New(name string, units ...Unit) *Group {
 // Run 按顺序启动全部 unit，然后阻塞直到全部 Run 返回。
 // 任一子 unit 返回非 nil 时，Group.Run 返回该错误（触发框架关停）；
 // 全部返回 nil 时返回 nil。
+//
+// 子 unit 的 panic 会被 recover 并转成带堆栈的错误返回（对齐核心 safeRun 的语义），
+// 不会让组合后的 Group 失去 panic 安全网。
 //
 // 注意"就绪"与"失败"之间存在窗口：子 unit 宣告就绪之后才失败时，
 // 后面的 unit 可能已经启动。Group 只保证错误一定传播、已启动的 unit 一定被逆序 Shutdown。
@@ -66,7 +71,14 @@ func (g *Group) Run(ctx context.Context) error {
 		}
 
 		ch := results[i]
-		go func(u Unit, ch chan error) { ch <- u.Run(ctx) }(u, ch)
+		go func(idx int, u Unit, ch chan error) {
+			defer func() {
+				if p := recover(); p != nil {
+					ch <- fmt.Errorf("ordered: group %q: unit %d panicked: %v\n%s", g.name, idx, p, debug.Stack())
+				}
+			}()
+			ch <- u.Run(ctx)
+		}(i, u, ch)
 		g.setStarted(i + 1)
 
 		ready, ok := u.(Ready)
@@ -87,20 +99,25 @@ func (g *Group) Run(ctx context.Context) error {
 	return g.collect(results, nil)
 }
 
-// Shutdown 逆序关闭已启动的 unit。幂等，可在 Run 返回后调用。
+// Shutdown 逆序关闭已启动的 unit。幂等：首次调用执行逆序 Shutdown 并返回其结果，
+// 之后的调用不再执行、直接返回 nil。可在 Run 返回后调用。
 // 未启动的 unit 不会被 Shutdown。
 func (g *Group) Shutdown(ctx context.Context) error {
-	g.mu.Lock()
-	started := g.started
-	g.mu.Unlock()
+	var firstErr error
+	g.shutdownOnce.Do(func() {
+		g.mu.Lock()
+		started := g.started
+		g.mu.Unlock()
 
-	var errs []error
-	for i := started - 1; i >= 0; i-- {
-		if err := g.units[i].Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("ordered %s: unit %d shutdown: %w", g.name, i, err))
+		var errs []error
+		for i := started - 1; i >= 0; i-- {
+			if err := g.units[i].Shutdown(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("ordered: group %q: unit %d shutdown: %w", g.name, i, err))
+			}
 		}
-	}
-	return errors.Join(errs...)
+		firstErr = errors.Join(errs...)
+	})
+	return firstErr
 }
 
 func (g *Group) setStarted(n int) {

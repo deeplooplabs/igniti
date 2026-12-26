@@ -8,6 +8,7 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -25,11 +26,11 @@ type options struct {
 }
 
 // WithCheckTimeout 覆盖检查项预算（默认 DefaultCheckTimeout）。
+// 0 = 零预算（生效：检查项立刻拿到已取消的 ctx，按时返回 503）；
+// 负数非法，ReadinessHandler 构造期返回错误。
 func WithCheckTimeout(d time.Duration) Option {
 	return func(o *options) {
-		if d > 0 {
-			o.checkTimeout = d
-		}
+		o.checkTimeout = d
 	}
 }
 
@@ -48,7 +49,7 @@ func LivenessHandler(h *ignite.Health) http.Handler {
 
 // ReadinessHandler 返回就绪探针：
 //
-//	200  state == running 且全部检查项通过
+//	200  state == ignite.StateRunning 且全部检查项通过（此时响应体 JSON 的 status 字段为 "ok"）
 //	503  starting / draining / 任一检查项失败或超时
 //
 // 响应体形如：
@@ -59,12 +60,17 @@ func LivenessHandler(h *ignite.Health) http.Handler {
 //
 // 超时与取消由 WithCheckTimeout（默认 2s）控制的 ctx 决定：即使某个业务检查函数卡死不响应 ctx，
 // 本 handler 也会在预算到期时按时返回 503，未完成项在 checks 里标记为 context deadline exceeded。
-func ReadinessHandler(h *ignite.Health, opts ...Option) http.Handler {
+//
+// 检查预算为负数（WithCheckTimeout 非法值）时返回错误。
+func ReadinessHandler(h *ignite.Health, opts ...Option) (http.Handler, error) {
 	o := &options{checkTimeout: DefaultCheckTimeout}
 	for _, fn := range opts {
 		if fn != nil {
 			fn(o)
 		}
+	}
+	if o.checkTimeout < 0 {
+		return nil, fmt.Errorf("health: check timeout must not be negative, got %s", o.checkTimeout)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +105,7 @@ func ReadinessHandler(h *ignite.Health, opts ...Option) http.Handler {
 			return
 		}
 		write(w, http.StatusOK, statusResponse{Status: "ok", Checks: checks})
-	})
+	}), nil
 }
 
 func write(w http.ResponseWriter, code int, body statusResponse) {

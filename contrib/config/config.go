@@ -191,7 +191,7 @@ func setFromString(fv reflect.Value, raw string) error {
 		fv.SetFloat(f)
 	case reflect.Slice:
 		if fv.Type().Elem().Kind() != reflect.String {
-			return fmt.Errorf("unsupported slice element kind %s", fv.Type().Elem().Kind())
+			return fmt.Errorf("config: unsupported slice element kind %s", fv.Type().Elem().Kind())
 		}
 		parts := strings.Split(raw, ",")
 		out := reflect.MakeSlice(fv.Type(), 0, len(parts))
@@ -204,7 +204,7 @@ func setFromString(fv reflect.Value, raw string) error {
 		}
 		fv.Set(out)
 	default:
-		return fmt.Errorf("unsupported kind %s", fv.Kind())
+		return fmt.Errorf("config: unsupported kind %s", fv.Kind())
 	}
 	return nil
 }

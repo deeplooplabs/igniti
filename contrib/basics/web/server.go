@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -19,39 +20,35 @@ const (
 // ServerOption 配置 NewServer 返回的 *http.Server（直接操作标准库字段，零私有结构）。
 type ServerOption func(*http.Server)
 
-// WithReadHeaderTimeout 设置读取请求头的超时；d >= 0 生效（0 关闭超时），负数忽略。
+// WithReadHeaderTimeout 设置读取请求头的超时。
+// 0 = 关闭该超时（net/http 语义，合法）；负数非法，NewServer 构造期返回错误。
 func WithReadHeaderTimeout(d time.Duration) ServerOption {
 	return func(s *http.Server) {
-		if d >= 0 {
-			s.ReadHeaderTimeout = d
-		}
+		s.ReadHeaderTimeout = d
 	}
 }
 
-// WithReadTimeout 设置读取整个请求（含请求体）的超时；d >= 0 生效（0 关闭超时），负数忽略。
+// WithReadTimeout 设置读取整个请求（含请求体）的超时。
+// 0 = 关闭该超时（net/http 语义，合法）；负数非法，NewServer 构造期返回错误。
 func WithReadTimeout(d time.Duration) ServerOption {
 	return func(s *http.Server) {
-		if d >= 0 {
-			s.ReadTimeout = d
-		}
+		s.ReadTimeout = d
 	}
 }
 
-// WithWriteTimeout 设置写响应的超时；d >= 0 生效（0 关闭超时），负数忽略。
+// WithWriteTimeout 设置写响应的超时。
+// 0 = 关闭该超时（net/http 语义，合法）；负数非法，NewServer 构造期返回错误。
 func WithWriteTimeout(d time.Duration) ServerOption {
 	return func(s *http.Server) {
-		if d >= 0 {
-			s.WriteTimeout = d
-		}
+		s.WriteTimeout = d
 	}
 }
 
-// WithIdleTimeout 设置 keep-alive 空闲超时；d >= 0 生效（0 关闭超时），负数忽略。
+// WithIdleTimeout 设置 keep-alive 空闲超时。
+// 0 = 关闭该超时（net/http 语义，合法）；负数非法，NewServer 构造期返回错误。
 func WithIdleTimeout(d time.Duration) ServerOption {
 	return func(s *http.Server) {
-		if d >= 0 {
-			s.IdleTimeout = d
-		}
+		s.IdleTimeout = d
 	}
 }
 
@@ -59,11 +56,12 @@ func WithIdleTimeout(d time.Duration) ServerOption {
 //   - Handler = handler；handler 为 nil 时使用 http.NotFoundHandler()（不落回 http.DefaultServeMux）；
 //   - ReadHeaderTimeout = DefaultReadHeaderTimeout（10s）；
 //   - IdleTimeout = DefaultIdleTimeout（120s）；
-//   - ReadTimeout / WriteTimeout 默认 0（不限制）。
+//   - ReadTimeout / WriteTimeout 默认 0（不限制）；
+//   - 四个超时选项均为 0 = 关闭该超时（net/http 语义，合法）；负数非法，构造期返回错误、不忽略不钳制。
 //
 // 返回的仍是标准 *http.Server，继续用 net.Listen 提前绑定端口 + contrib/basics/http 的 New(srv, ln)
 // 交给 ignite.Run 管理生命周期；本函数不启动服务、不读环境变量、不设 Addr。
-func NewServer(handler http.Handler, opts ...ServerOption) *http.Server {
+func NewServer(handler http.Handler, opts ...ServerOption) (*http.Server, error) {
 	if handler == nil {
 		handler = http.NotFoundHandler()
 	}
@@ -77,7 +75,19 @@ func NewServer(handler http.Handler, opts ...ServerOption) *http.Server {
 			opt(srv)
 		}
 	}
-	return srv
+	if srv.ReadHeaderTimeout < 0 {
+		return nil, fmt.Errorf("web: read header timeout must not be negative, got %s", srv.ReadHeaderTimeout)
+	}
+	if srv.ReadTimeout < 0 {
+		return nil, fmt.Errorf("web: read timeout must not be negative, got %s", srv.ReadTimeout)
+	}
+	if srv.WriteTimeout < 0 {
+		return nil, fmt.Errorf("web: write timeout must not be negative, got %s", srv.WriteTimeout)
+	}
+	if srv.IdleTimeout < 0 {
+		return nil, fmt.Errorf("web: idle timeout must not be negative, got %s", srv.IdleTimeout)
+	}
+	return srv, nil
 }
 
 // 健康探针默认路径，由 MountHealth 注册。
@@ -91,7 +101,8 @@ const (
 //   - GET ReadinessPath → health.ReadinessHandler(h)（默认 2s 检查预算）
 //
 // 需要自定义路径或检查预算时直接调用 contrib/basics/health 的两个 Handler 自行注册。
-// mux 或 h 为 nil 会在调用时 panic（装配期尽快暴露错误）。
+// mux 或 h 为 nil 会在调用时 panic（装配期尽快暴露错误）；
+// ReadinessHandler 构造失败同样 panic（默认选项下不可能失败，这里只为满足其错误返回）。
 func MountHealth(mux *http.ServeMux, h *ignite.Health) {
 	if mux == nil {
 		panic("web: MountHealth requires a non-nil *http.ServeMux")
@@ -99,6 +110,10 @@ func MountHealth(mux *http.ServeMux, h *ignite.Health) {
 	if h == nil {
 		panic("web: MountHealth requires a non-nil *ignite.Health")
 	}
+	ready, err := health.ReadinessHandler(h)
+	if err != nil {
+		panic(fmt.Sprintf("web: MountHealth: %v", err)) // 装配期尽快暴露错误
+	}
 	mux.Handle("GET "+LivenessPath, health.LivenessHandler(h))
-	mux.Handle("GET "+ReadinessPath, health.ReadinessHandler(h))
+	mux.Handle("GET "+ReadinessPath, ready)
 }

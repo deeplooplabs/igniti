@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/deeplooplabs/ignite"
 	ignitegrpc "github.com/deeplooplabs/ignite/contrib/grpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -39,7 +40,8 @@ func TestGRPCServeAndGracefulStop(t *testing.T) {
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }})
+		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }},
+			ignite.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
 	}()
 
 	var addr string
@@ -147,7 +149,8 @@ func TestGRPCInIgniteRunBudgetBoundsShutdown(t *testing.T) {
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }, SlowEntered: slowEntered})
+		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }, SlowEntered: slowEntered},
+			ignite.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
 	}()
 
 	var addr string

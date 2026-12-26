@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 
@@ -24,20 +25,25 @@ type FileOption func(*fileOptions)
 type fileOptions struct {
 	interval time.Duration
 	onError  func(error)
+	logger   *slog.Logger
 }
 
 // WithPollInterval 覆盖 mtime 轮询间隔（默认 1s）。
+// 本选项没有"0 = 关闭"语义：0 或负数非法，NewFileSource 构造期返回错误。
 func WithPollInterval(d time.Duration) FileOption {
-	return func(o *fileOptions) {
-		if d > 0 {
-			o.interval = d
-		}
-	}
+	return func(o *fileOptions) { o.interval = d }
 }
 
-// WithOnError 设置错误回调：读取、解析或校验失败时调用，监听不会中断。
+// WithOnError 设置错误回调：读取、解析或校验失败时，在始终记录的 Warn 日志之外另外回调，
+// 监听不会中断。
 func WithOnError(fn func(error)) FileOption {
 	return func(o *fileOptions) { o.onError = fn }
+}
+
+// WithLogger 设置 Watch 记错误日志用的 logger。
+// 未传或传 nil 时使用 slog.Default()（本包从不调用 slog.SetDefault）。
+func WithLogger(l *slog.Logger) FileOption {
+	return func(o *fileOptions) { o.logger = l }
 }
 
 // FileSource 通过 mtime 轮询监听本地文件变化（不引入 fsnotify）。
@@ -47,7 +53,8 @@ type FileSource struct {
 }
 
 // NewFileSource 返回一个文件来源。
-func NewFileSource(path string, opts ...FileOption) *FileSource {
+// path 为空、或轮询间隔非法（WithPollInterval 传入 <= 0）时返回错误。
+func NewFileSource(path string, opts ...FileOption) (*FileSource, error) {
 	s := &FileSource{path: path}
 	s.o.interval = time.Second
 	for _, fn := range opts {
@@ -55,13 +62,24 @@ func NewFileSource(path string, opts ...FileOption) *FileSource {
 			fn(&s.o)
 		}
 	}
-	return s
+	if s.path == "" {
+		return nil, errors.New("config: empty file path")
+	}
+	if s.o.interval <= 0 {
+		return nil, fmt.Errorf("config: poll interval must be > 0, got %s", s.o.interval)
+	}
+	if s.o.logger == nil {
+		s.o.logger = slog.Default()
+	}
+	return s, nil
 }
 
 // Watch 阻塞直到 ctx 取消。文件 mtime 变化时读取全文并交给 apply；
-// apply 返回错误只上报、不中断监听（配置写错不该让 watcher 死掉）。
+// 读取、解析或校验失败时始终记一条 Warn 日志；设置了 WithOnError 时另外回调，监听不中断
+// （配置写错不该让 watcher 死掉）。
 func (s *FileSource) Watch(ctx context.Context, apply func(raw []byte) error) error {
 	if s.path == "" {
+		// 构造期已拦截，这里保留防御性检查
 		return errors.New("config: empty file path")
 	}
 
@@ -80,7 +98,7 @@ func (s *FileSource) Watch(ctx context.Context, apply func(raw []byte) error) er
 		case <-ticker.C:
 			st, err := os.Stat(s.path)
 			if err != nil {
-				s.report(err)
+				s.report(ctx, err)
 				continue
 			}
 			if !st.ModTime().After(last) {
@@ -90,18 +108,20 @@ func (s *FileSource) Watch(ctx context.Context, apply func(raw []byte) error) er
 
 			raw, err := os.ReadFile(s.path)
 			if err != nil {
-				s.report(err)
+				s.report(ctx, err)
 				continue
 			}
 			if err := apply(raw); err != nil {
-				s.report(err)
+				s.report(ctx, err)
 				continue
 			}
 		}
 	}
 }
 
-func (s *FileSource) report(err error) {
+// report 上报监听过程中的错误：始终记 Warn 日志；设置了 WithOnError 时另外回调。
+func (s *FileSource) report(ctx context.Context, err error) {
+	s.o.logger.WarnContext(ctx, "config: watch failed", "path", s.path, "err", err)
 	if s.o.onError != nil {
 		s.o.onError(err)
 	}
