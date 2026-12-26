@@ -12,13 +12,13 @@
 |---|---|---|---|
 | `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内驱动，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
-| `contrib/messaging-kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging-kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Client`、单物理 topic `Sender` / `Receiver` |
+| `contrib/messaging-kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/ignite/contrib/messaging-kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
 
 三者都**不 import 根包 `ignite`**，靠 Go 结构化类型直接对接框架：
 
 - `*messaging.Subscriptions` 有 `Run(ctx) error` / `Shutdown(ctx) error` → 直接放进 `[]ignite.Unit` 传给 `ignite.Run`。
-- `*messaging.Publishers`、`*kafka.Client` 有 `Close(ctx) error` → 可直接传给 `ignite.WithClosers(...)`（也可 `defer`）。
-- `*kafka.Client` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", client.Ping)`（框架不做接口断言自动挂载，守 R1）。
+- `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `ignite.WithClosers(...)`（也可 `defer`）。
+- `*kafka.Broker` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", broker.Ping)`（框架不做接口断言自动挂载，守 R1）。
 
 四层单向职责：
 
@@ -35,7 +35,7 @@
             Receiver（绑定 1 个物理 topic + Group 等驱动配置：Receive 返回消息流与错误流 + Close(ctx)）
    │        驱动只做"泵"：拉取、重连/会话、确认绑定、位点簿记；不认识业务 handler、并发度、顺序、排空
    ▼
-驱动实现     kafka.Client.NewSender / NewReceiver（Kafka）   memory.Broker.NewSender / NewReceiver（内存）
+驱动实现     kafka.Broker.NewSender / NewReceiver（Kafka）   memory.Broker.NewSender / NewReceiver（内存）
 ```
 
 **一句话记住边界**：**topic 集合只出现在 `Publishers` / `Subscriptions` 和组装代码里；Group 固定在驱动 `Receiver` 配置里；并发、顺序、排空、`AckMode`、重试、中间件、DLQ 全部在核心。**
@@ -72,13 +72,13 @@ t2 := messaging.NewTopic("order.created", "order-created-v1")  // 逻辑名 → 
 ### 3.1 最小示例
 
 ```go
-// 1) 显式 Kafka Client（持有共享 Transport / Dialer，无包级全局连接池）
-kc, err := kafka.NewClient(kafka.Config{Brokers: []string{"127.0.0.1:9092"}},
+// 1) 显式 Kafka Broker（持有共享 Transport / Dialer，无包级全局连接池）
+broker, err := kafka.NewBroker(kafka.Config{Brokers: []string{"127.0.0.1:9092"}},
     kafka.WithLogger(logger))
 if err != nil { return err }
 
 // 2) 每个 Sender 绑定一个物理 topic
-sender, err := kc.NewSender(kafka.ProducerConfig{Topic: "order-created-v1"})
+sender, err := broker.NewSender(kafka.ProducerConfig{Topic: "order-created-v1"})
 if err != nil { return err }
 
 // 3) Publishers 按逻辑 topic 注册并接管 Sender 句柄关闭
@@ -141,7 +141,7 @@ if errors.As(err, &se) {
 ### 4.1 组装与运行
 
 ```go
-recv, err := kc.NewReceiver(kafka.ConsumerConfig{
+recv, err := broker.NewReceiver(kafka.ConsumerConfig{
     Topic:       "order-created-v1", // 物理 topic
     Group:       "billing-service",  // 消费组，构造时固定且必填
     StartOffset: "earliest",
@@ -165,7 +165,7 @@ err = sm.Subscribe("order.created", myHandler,
 if err != nil { return err }
 
 // 直接交给 ignite.Run：Run/Shutdown 结构化满足 Unit
-return ignite.Run(ctx, []ignite.Unit{sm}, ignite.WithClosers(kc, pm))
+return ignite.Run(ctx, []ignite.Unit{sm}, ignite.WithClosers(broker, pm))
 ```
 
 `Subscribe`（以及包级泛型 `SubscribeTyped`）**只返回 `error`**：它只做装配期静态登记（返回 `nil` 即成功），不返回订阅句柄——没有运行中退订、没有单订阅启停、没有 `Stats()` 句柄，生命周期 100% 归 `Subscriptions`。
@@ -365,12 +365,12 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 | 对象 | 谁拥有 / 谁负责关闭 | 怎么关闭 |
 |---|---|---|
-| `*kafka.Client`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `ignite.WithClosers(kc)`（或 `defer kc.Close(...)`）。`Client.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
-| `Sender` 句柄（由 `client.NewSender` 创建） | 交给 `Publishers` 后归 **`Publishers`** 所有 | `pm.Close(ctx)` 关闭全部 Sender（幂等并发安全；`WithClosers` 直接传 `pm` 即可）；**构造 `pm` 失败时 `NewPublishers` 已代关全部非 nil Sender，调用方不要再关** |
+| `*kafka.Broker`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `ignite.WithClosers(broker)`（或 `defer broker.Close(...)`）。`Broker.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
+| `Sender` 句柄（由 `broker.NewSender` 创建） | 交给 `Publishers` 后归 **`Publishers`** 所有 | `pm.Close(ctx)` 关闭全部 Sender（幂等并发安全；`WithClosers` 直接传 `pm` 即可）；**构造 `pm` 失败时 `NewPublishers` 已代关全部非 nil Sender，调用方不要再关** |
 | `Receiver` 句柄（由 `client.NewReceiver` 或 `broker.NewReceiver` 创建） | 交给 `Subscriptions` 后归 **`Subscriptions`** 所有 | 由 runner 在排空后逐条关闭（未 `Subscribe` 的也归 `Subscriptions` 关）。**不要再把这些 Receiver 单独注册进 `WithClosers`**（虽然句柄内部也做了幂等保护，但排空后关闭必须由 runner 控制时机） |
 | `memory.Broker` | **用户**在组装代码里创建 | `defer broker.Close(ctx)` 或 `ignite.WithClosers(broker)` |
 
-**`WithClosers` 顺序提醒（LIFO）**：把 `kc` 写在前面、`pm` 写在后面 → `ignite.WithClosers(kc, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `kc.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）
+**`WithClosers` 顺序提醒（LIFO）**：把 `broker` 写在前面、`pm` 写在后面 → `ignite.WithClosers(broker, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `broker.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）
 
 ---
 
@@ -437,10 +437,10 @@ type PartitionedReceiver interface { Partitioned() bool } // 有分区/分片概
 
 > 导入路径：`import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"`。目录/module 名为 `messaging-kafka`（与 `contrib/messaging` 命名对齐），包名仍为 `kafka`，与 `messaging` 包同时默认导入不会冲突。
 
-### 8.1 显式 `Client`（无全局连接池）
+### 8.1 显式 `Broker`（无全局连接池）
 
 ```go
-kc, err := kafka.NewClient(kafka.Config{
+broker, err := kafka.NewBroker(kafka.Config{
     Brokers:  []string{"127.0.0.1:9092"},
     ClientID: "order-svc",
     // SASL / TLS / DialTimeout 见 Config
@@ -448,9 +448,9 @@ kc, err := kafka.NewClient(kafka.Config{
 ```
 
 - `Config`、`ProducerConfig`、`ConsumerConfig` 全部带 `yaml`/`json` tag（`snake_case`），可直接用 `contrib/config.Load` 加载（严格未知字段报错同样生效）。
-- `NewClient` 同步校验：Brokers 非空非空白、`DialTimeout >= 0`（默认 10s）、SASL mechanism 支持（`PLAIN` 默认 / `SCRAM-SHA-256` / `SCRAM-SHA-512`，用户名必填）与 SCRAM 算法、TLS CA 文件存在且 PEM 有效。**不连接 broker**（惰性连接），也不读环境变量。需要确认集群连通显式调 `kc.Ping(ctx)`（依次尝试所有 broker，任一元数据握手成功即通过）。
-- 同一个 `kc` 可派生任意多个 `Sender`：每个 `Sender` 有自己的 `Writer`，共享 `kc.transport`（`MetadataTTL` 已显式设为 `3s`）；派生多个 `Receiver`：各自独立的 Reader 会话。
-- 日志：驱动内部统一走 `kc.logger`（`WithLogger` 未注入时读 `slog.Default()`，从不修改它）；kafka-go 自身的 `Logger`/`ErrorLogger` 也桥接到它上面（Debug / Warn 级别）。
+- `NewBroker` 同步校验：Brokers 非空非空白、`DialTimeout >= 0`（默认 10s）、SASL mechanism 支持（`PLAIN` 默认 / `SCRAM-SHA-256` / `SCRAM-SHA-512`，用户名必填）与 SCRAM 算法、TLS CA 文件存在且 PEM 有效。**不连接 broker**（惰性连接），也不读环境变量。需要确认集群连通显式调 `broker.Ping(ctx)`（依次尝试所有 broker，任一元数据握手成功即通过）。
+- 同一个 `broker` 可派生任意多个 `Sender`：每个 `Sender` 有自己的 `Writer`，共享 `broker.transport`（`MetadataTTL` 已显式设为 `3s`）；派生多个 `Receiver`：各自独立的 Reader 会话。
+- 日志：驱动内部统一走 `broker.logger`（`WithLogger` 未注入时读 `slog.Default()`，从不修改它）；kafka-go 自身的 `Logger`/`ErrorLogger` 也桥接到它上面（Debug / Warn 级别）。
 
 ### 8.2 `ProducerConfig` 字段与默认值
 
@@ -487,7 +487,7 @@ kc, err := kafka.NewClient(kafka.Config{
 | `topic_ready_timeout` | `30s` | 消费启动前等物理 topic 可见的预算；负数 = 只探测一次不等待；耗尽即返回启动错误 |
 | `reconnect_min_backoff` / `reconnect_max_backoff` | `100ms` / `5s` | 可恢复拉取失败的退避上下限 |
 
-> **消费者绝不主动建 topic**：`ConsumerConfig` **没有 `allow_auto_topic_creation` 字段**（即便提供，消费端拿 `-1` 让 broker 用默认分区数/副本数去 `CreateTopics` 也是危险的基础设施暗管——topic 名拼错一个字母就会悄悄建出一个空 topic 然后永远收不到数据）。消费侧只通过 `Client.Metadata` 只读探测并等待运维/迁移流程预建 topic，超时明确报错。
+> **消费者绝不主动建 topic**：`ConsumerConfig` **没有 `allow_auto_topic_creation` 字段**（即便提供，消费端拿 `-1` 让 broker 用默认分区数/副本数去 `CreateTopics` 也是危险的基础设施暗管——topic 名拼错一个字母就会悄悄建出一个空 topic 然后永远收不到数据）。消费侧只通过 kafka-go 的 `Client.Metadata` 只读探测并等待运维/迁移流程预建 topic，超时明确报错。
 
 
 
@@ -510,13 +510,14 @@ kc, err := kafka.NewClient(kafka.Config{
 | 启动期立即失败（`Receive` 返回 error） | topic 在 `TopicReadyTimeout` 内不可见且无分区、配置导致 `NewReader` 报错/panic | 立即返回错误，不返回半可用通道、不泄漏资源；核心按 fail-fast 或隔离处理 |
 | 可恢复运行期错误（泵内重试） | broker 暂时不可达、连接重置、rebalance 中、coordinator 未就绪、`UnknownTopicOrPartition`（topic 尚未创建/正在创建） | 打 WARN，指数退避（100ms→5s 封顶，响应停止信号）后继续拉取，**订阅不退出**；非 EOF 错误**绝不重建 Reader**（避免 leaveGroup/joinGroup rebalance 风暴） |
 | 不可恢复运行期错误（写 `errCh`） | 认证/授权失败（`SASLAuthenticationFailed`、`TopicAuthorizationFailed`、`GroupAuthorizationFailed` 等）、协议/配置致命错误（`UnsupportedVersion`、`InvalidTopic`、`InvalidSessionTimeout` 等）、Reader 被外部意外关闭（`io.EOF` / `io.ErrClosedPipe` 且非停止） | 写一次 `errCh` 后停止泵并关通道 → 核心订阅失败退出（认证错误不会假健康无限空转） |
+| 驱动内部 panic | kafka-go 或驱动在拉取、提交路径上 panic | 不打崩进程：泵的 panic 转成带堆栈的致命错误写一次 `errCh`（与上一行同样让订阅失败），通道照常关闭；提交循环的 panic 记带堆栈的 Error 日志并停止周期提交，Close 时的最后一次 Flush 仍会提交剩余位点，它再 panic 则作为 Close 的错误返回且 Reader 照常关闭 |
 
 ### 8.6 kafka-go v0.4.51 实测踩坑备忘（改动驱动前必读）
 
 1. **裸 `&kafka.Writer{}` 的两个默认值陷阱**：`AllowAutoTopicCreation` 字面量零值是 `false`；`Transport.MetadataTTL` 零值默认缓存 negative metadata **6 秒**。驱动已显式设置 `MetadataTTL: 3s` 并按 `ProducerConfig` 显式传 `AllowAutoTopicCreation`。
 2. **`WriteMessages` 的前置元数据查询不走 `MaxAttempts`**：遇 `UnknownTopicOrPartition` 会直接返回失败。因此驱动在 `Send` 外层对 UnknownTopic 加了 `TopicReadyTimeout` 有界退避重试。
 3. **物理 topic 不存在就创建 Reader 会永久卡死**：`kafka.Reader` 会拿到 0 个分区的空 generation 然后不再拉取。驱动在 `Receive` 创建 Reader 前先 `ensureTopic` 等到至少一个分区可见。
-4. **`conn.ReadPartitions` 会偷偷建 topic！** kafka-go v0.4.51 的 `Conn.ReadPartitions` 在 Metadata 协议 v6 中硬编码 `AllowAutoTopicCreation: true`。因此驱动探测分区**禁用 `conn.ReadPartitions`**，改用 `segkafka.Client.Metadata`（协议字段默认 `false`）并显式传共享 `c.transport`（保证 SASL/TLS 生效），确保"只探测、绝不隐式建 topic"。
+4. **`conn.ReadPartitions` 会偷偷建 topic！** kafka-go v0.4.51 的 `Conn.ReadPartitions` 在 Metadata 协议 v6 中硬编码 `AllowAutoTopicCreation: true`。因此驱动探测分区**禁用 `conn.ReadPartitions`**，改用 `segkafka.Broker.Metadata`（协议字段默认 `false`）并显式传共享 `c.transport`（保证 SASL/TLS 生效），确保"只探测、绝不隐式建 topic"。
 
 ---
 
@@ -590,10 +591,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	defer broker.Close(context.Background())
 
 	// 换 Kafka 时替换为：
-	// kc, err := kafka.NewClient(kafka.Config{Brokers: cfg.Brokers}, kafka.WithLogger(logger))
-	// sender, _ := kc.NewSender(kafka.ProducerConfig{Topic: "orders-v1"})
-	// recv, _ := kc.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
-	// 并改用 ignite.WithClosers(kc, pm) 替代 defer broker.Close
+	// broker, err := kafka.NewBroker(kafka.Config{Brokers: cfg.Brokers}, kafka.WithLogger(logger))
+	// sender, _ := broker.NewSender(kafka.ProducerConfig{Topic: "orders-v1"})
+	// recv, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
+	// 并改用 ignite.WithClosers(broker, pm) 替代 defer broker.Close
 
 	topic := messaging.NewTopic("orders", "orders")
 	sender := broker.NewSender(topic.Physical())
@@ -670,7 +671,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 | 哨兵 | 触发场景 |
 |---|---|
-| `ErrClosed` | `Publishers` 关闭后 `Publish`；`Subscriptions` 关闭后 `Subscribe` / `Run`；底层驱动/Broker/Client/Sender/Receiver 关闭后的操作 |
+| `ErrClosed` | `Publishers` 关闭后 `Publish`；`Subscriptions` 关闭后 `Subscribe` / `Run`；底层驱动/Broker/Sender/Receiver 关闭后的操作 |
 | `ErrUnknownTopic` | `Subscribe` 未注册的逻辑 topic；Topic 级发布选项或 DLQ 引用了未注册逻辑 topic（注：`pm.Get(name)` 找不到时返回 `(nil, false)`，不返回 error） |
 | `ErrDuplicateSubscription` | 同一逻辑 topic 重复 `Subscribe`（装配期幂等检查可用） |
 | `ErrNoSubscriptions` | 没有任何订阅时调用 `Run` |

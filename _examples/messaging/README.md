@@ -48,7 +48,7 @@ go run .
 
 ## 切换到 Kafka
 
-业务 handler、`Subscribe`/`SubscribeTyped` 选项、Retry/DLQ 装配完全不变，只需要把「构造 Sender / Receiver」这一段换成 `kafka.Client`（见兄弟目录 [`../messaging-kafka`](../messaging-kafka/)）。
+业务 handler、`Subscribe`/`SubscribeTyped` 选项、Retry/DLQ 装配完全不变，只需要把「构造 Sender / Receiver」这一段换成 `kafka.Broker`（见兄弟目录 [`../messaging-kafka`](../messaging-kafka/)）。
 
 ## 测试
 

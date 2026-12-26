@@ -4,7 +4,7 @@
 
 **先构造，后运行**：会跑的东西是 `Unit`，被关的东西是 `Closer`，探针状态是 `Health`，发生的事是 `Event`；`ignite.Run` 只做监督、状态与关停编排，不碰业务。
 
-> 状态：核心、常用 `contrib` 与 `_examples/` 下 8 个场景示例均已实现，统一通过 `bash hack/test.sh -race` 验证；尚未覆盖的规划项见 [docs/COVERAGE.md](docs/COVERAGE.md)。
+> 状态：核心、常用 `contrib` 与 `_examples/` 下 8 个场景示例均已实现，统一通过 `bash scripts/test.sh -race` 验证；尚未覆盖的规划项见 [docs/COVERAGE.md](docs/COVERAGE.md)。
 
 ## 设计原则
 
@@ -40,7 +40,7 @@
 
 ## 快速开始
 
-一个可直接运行的最小 HTTP 服务：日志接线、提前监听、健康探针、中间件链、摘流窗口与关停时刷出日志。实际项目可用 `contrib/config` 显式加载配置，配置加载与独立运维端口的完整写法见 [`_examples/http`](_examples/http/)（该示例只用到 `contrib/basics/health` 的探针，没有使用 `contrib/basics/web` 与 `contrib/basics/log`）。
+一个可直接运行的最小 HTTP 服务：日志接线、提前监听、健康探针、中间件链、摘流窗口与关停时刷出日志。上面这段的完整版本见 [`_examples/web`](_examples/web/)：在同样的 web 与 log 接线之外，多了 `contrib/config` 显式加载配置、`POST /echo` 的严格解码和独立运维端口。
 
 ```go
 package main
@@ -153,7 +153,7 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 | `contrib/clock` | 无 | 时间接缝 `Clock` 接口、`Real()` 与公开 `Fake`（`Advance` / `Set`） |
 | `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `NewFileSource` / `YAMLDecoder` |
 | `contrib/messaging`（含 `memory` 子包） | 无（不 require 核心） | `Topic`（逻辑/物理固定双参）、`Publishers`/`Publisher`、`Subscriptions`（本身即 `Unit`）、`Sender`/`Receiver` 泵 SPI、Ack 协议 + `Retry`/`ErrorHandler`/`DLQ`、`SubscribeTyped`/`HandleTyped`、取消后等在途的 `WithInflightTimeout`；`memory` 为与 Kafka 同构的内存驱动 |
-| `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Client`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Client.NewSender` / `NewReceiver`、连续前缀位点同步提交与关停前 Flush；消费者不主动建 topic |
+| `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Broker`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Broker.NewSender` / `NewReceiver`、连续前缀位点同步提交与关停前 Flush；消费者不主动建 topic |
 | `contrib/grpc` | `google.golang.org/grpc` | 包名 `grpc`：`New(srv, ln) *Unit`，`Serve` / `GracefulStop`，预算耗尽强制 `Stop` |
 | `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
 | `contrib/registry` | 无 | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
@@ -165,14 +165,14 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 ## 示例（[`_examples/`](_examples/)）
 
-8 个常见场景的可运行示例，**每个目录独立一个 module**（只声明自身用到的依赖），全部纳入根 `go.work` 与 `hack/test.sh`：
+8 个常见场景的可运行示例，**每个目录独立一个 module**（只声明自身用到的依赖），全部纳入根 `go.work` 与 `scripts/test.sh`：
 
 | 示例 | 场景 |
 |---|---|
-| [`http`](_examples/http/) | HTTP 微服务：配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
+| [`web`](_examples/web/) | HTTP 微服务：`contrib/basics/web` 中间件链与 `contrib/basics/log` 日志接线、配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
 | [`lifecycle`](_examples/lifecycle/) | 自定义 `Unit` 生命周期：自然完成不拖死别人、fail-fast 跳过 drain、`context.Cause`、异常仍执行 Shutdown/Closer |
 | [`messaging`](_examples/messaging/) | 内存消息驱动开箱即跑：`Publishers`/`Subscriptions` 分工、`Retry` + DLQ、按 Key 顺序并发、零自动 header |
-| [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 `Client`、`WithClosers(kc, pubs)`、位点 Flush |
+| [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 `Broker`、`WithClosers(broker, pubs)`、位点 Flush |
 | [`schedule`](_examples/schedule/) | 定时调度：`Every`/`Cron`、`WithExclusive`、`WithTaskTimeout`、`WithLock` 接缝、`clock.Fake` 确定性测试 |
 | [`ha`](_examples/ha/) | 高可用：注册 + `WithDrain(Deregister)` 摘流 + `Singleton` 选主单活切换不双跑 |
 | [`grpc`](_examples/grpc/) | gRPC：免 protoc 手写 `ServiceDesc`、`GracefulStop` 与预算耗尽强制 `Stop` |
@@ -182,13 +182,13 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 ## 测试
 
-多 module 仓库下 `./...` 不会跨 module（根目录 `./...` 还会忽略 `_` 前缀的 `_examples`），直接 `go test ./...` 会静默跳过 `contrib/` 与 `_examples/` 下的独立模块。统一使用 `hack/test.sh`：它用 bash `globstar` 自动发现所有 `go.mod`、校验每个模块都在 `go.work` 的 `use` 列表中，并逐个进入模块目录执行测试；对不依赖本地未发布模块的 module 还会做 `GOWORK=off go build` 编译校验。单个模块失败不会中断脚本：跑完全部模块后汇总，有失败则以非零退出。
+多 module 仓库下 `./...` 不会跨 module（根目录 `./...` 还会忽略 `_` 前缀的 `_examples`），直接 `go test ./...` 会静默跳过 `contrib/` 与 `_examples/` 下的独立模块。统一使用 `scripts/test.sh`：它用 bash `globstar` 自动发现所有 `go.mod`、校验每个模块都在 `go.work` 的 `use` 列表中，并逐个进入模块目录执行测试；对不依赖本地未发布模块的 module 还会做 `GOWORK=off go build` 编译校验。单个模块失败不会中断脚本：跑完全部模块后汇总，有失败则以非零退出。
 
 ```bash
-bash hack/test.sh           # 逐 module 跑测试（默认追加 -timeout=120s）
-bash hack/test.sh -race     # 加竞态检测
-bash hack/doc-check.sh      # 核对文档里反引号引用的自有标识符在代码中存在
-bash hack/kafka-it.sh -race # Kafka 真实 broker 集成测试（Docker 自动起容器并清理）
+bash scripts/test.sh           # 逐 module 跑测试（默认追加 -timeout=120s）
+bash scripts/test.sh -race     # 加竞态检测
+bash scripts/doc-check.sh      # 核对文档里反引号引用的自有标识符在代码中存在
+bash scripts/kafka-it.sh -race # Kafka 真实 broker 集成测试（Docker 自动起容器并清理）
 ```
 
 ## 明确不做
