@@ -1,8 +1,8 @@
 // Package clock 提供时间接缝：生产用 Real，测试注入 Fake 以确定性断言
 // TTL / 过期 / stale 边界，而不是 sleep 真实时间。
 //
-// 消费方是 contrib/cluster（租约续约）、contrib/registry（缓存 stale 判定）、
-// contrib/schedule。Fake 必须公开 —— 放在 internal 里外部用户就拿不到。
+// 消费方是 contrib/cluster（租约续约）与 contrib/schedule（定时触发）。
+// Fake 必须公开 —— 放在 internal 里外部用户就拿不到。
 package clock
 
 import (
