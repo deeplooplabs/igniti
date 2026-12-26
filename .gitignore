@@ -1,3 +1,7 @@
 .workbuddy/
 .idea/
 *.exe
+# go build 在示例目录（main 包）留下的无扩展名可执行文件；带扩展名的源码与配置不受影响。
+/_examples/*/*
+!/_examples/*/*/
+!/_examples/*/*.*
