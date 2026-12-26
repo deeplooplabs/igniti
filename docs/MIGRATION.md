@@ -101,8 +101,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// 消息引擎：示例用与 Kafka 位点语义同构的内存引擎；生产换成 kafka.NewClient + client.NewSender/NewReceiver
-	memBroker := memory.NewBroker()
+	// 消息驱动：示例用与 Kafka 位点语义同构的内存驱动；生产换成 kafka.NewClient + Client.NewSender/NewReceiver
+	memBroker, err := memory.NewBroker()
+	if err != nil {
+		return err
+	}
 	defer memBroker.Close(context.WithoutCancel(ctx))
 
 	topic := messaging.NewTopic("order.created", "order.created") // 固定双参：逻辑名、物理名（相同就写两遍）
@@ -127,7 +130,10 @@ func run(ctx context.Context) error {
 	}
 
 	regBackend := registry.NewMemory() // 示例用内存后端；生产替换为实现了 registry.Backend 的外部后端
-	reg := registry.NewRegistrar(regBackend, registry.Instance{ID: "svc-1", Name: "order-svc", Addr: ln.Addr().String()}) // 提前 Listen → 不需要 50ms 轮询
+	reg, err := registry.NewRegistrar(regBackend, registry.Instance{ID: "svc-1", Name: "order-svc", Addr: ln.Addr().String()}) // 提前 Listen → 不需要 50ms 轮询
+	if err != nil {
+		return err
+	}
 
 	// 5) 跨切面的东西集中在装配点：探针、路由、运行单元
 	h := ignite.NewHealth()
@@ -136,7 +142,11 @@ func run(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", handleIndex(cfg))
 	mux.Handle("GET /healthz/live", health.LivenessHandler(h))
-	mux.Handle("GET /healthz/ready", health.ReadinessHandler(h))
+	ready, err := health.ReadinessHandler(h) // 默认选项下不会失败
+	if err != nil {
+		return err
+	}
+	mux.Handle("GET /healthz/ready", ready)
 
 	units := append([]ignite.Unit{
 		ignite.Named("http", ignitehttp.New(&http.Server{Handler: mux}, ln)),
@@ -169,7 +179,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 			return saveOrder(ctx, db, tm.Payload)
 		},
 		messaging.WithConcurrency(4),
-		messaging.WithDrainTimeout(8*time.Second),
+		messaging.WithInflightTimeout(8*time.Second),
 		// 瞬时错误重试（在 Ack 协议内层）；仍失败默认不 Ack 停订阅，消息留给后端重启重投（保至少一次）。
 		messaging.WithMiddleware(messaging.Retry(3, 100*time.Millisecond)),
 	)
@@ -195,7 +205,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 |---|---|
 | `lynx.NewRunner(setup, opts...)` | 普通 `main` + `run(ctx)` |
 | `setup(app lynx.App) error` | `run()` 里的普通代码，控制权在你手里 |
-| `app.Config().Unmarshal(&cfg)` / `GetString` | `config.Load(&cfg, ...)` |
+| `app.Config().Unmarshal(&cfg)` / `GetString` | `config.Load(defaults, opts...)`（泛型，`T` 按值返回） |
 | `app.Register(svc...)` | 收集 `[]ignite.Unit` 传给 `ignite.Run` |
 | `app.RegisterFactory` / `ServiceFactory` | 普通 `for` 循环 |
 | `app.OnPreStart` / `OnPostStart` | `ignite.Run` 之前的同步代码（迁移、预热） |
@@ -321,7 +331,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 4. `OnDrain` / `Drainer` → `ignite.WithDrain(...)`。
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
-7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到引擎 `ConsumerConfig.Group`。
+7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到驱动 `ConsumerConfig.Group`。
 8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
 9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
 10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/basics/ordered`。
@@ -334,7 +344,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 |---|---|---|
 | `import "github.com/deeplooplabs/ignite/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/ignite/contrib/messaging-kafka"` | 目录与 module path 改为 `contrib/messaging-kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
 | `messaging.New(driver)` → `*messaging.Bus`；`ignitekafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `kc, _ := kafka.NewClient(kafka.Config{Brokers, ...})`；`s, _ := kc.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := kc.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Client` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
-| `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))` → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
+| `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))`（返回 `(*Broker, error)`） → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
 | `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
 | `WithGroup("g")`（订阅选项） | `kafka.ConsumerConfig{Group: "g"}` 或 `memory.ConsumerConfig{Group: "g"}` | Group 在构造 `Receiver` 时固定；同一逻辑 topic 只能 `Subscribe` 一次（不再跨调用合并 fanout）；广播用不同 Group 的不同 `Receiver` |
 | `WithMembers(n)` / 空 Group 合并 fanout | `messaging.WithConcurrency(n)`（订阅选项） | 并发是纯核心 worker 数，不再创建 n 个后端消费成员 |

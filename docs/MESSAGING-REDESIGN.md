@@ -4,6 +4,7 @@
 > 状态：**已实现并验证**（分支 `refine/messaging-v3`，从最新 `origin/main` 拉出；替代未合并即废弃的 `refine/messaging-v2`）。
 > 面向使用者的契约说明见 [`MESSAGING.md`](./MESSAGING.md)。本文记录为什么推翻旧方案、参考了什么、用户拍板了什么，以及哪些地方刻意没有照搬参考库。
 > **注意（后续精简与改名）**：§3–§6 记录了 v0.3 初版（`34abde8`/`58ba3c4`）落地时的状态，正文中的 `PublisherManager`/`SubscriberManager` 均指当时命名。随后用户拍板了 **A 组精简收敛**（见文末 §7，分支 `refine/messaging-slim`）与**类型改名收敛**（见文末 §8，分支 `refine/messaging-naming`）：`PublisherManager`/`SubscriberManager` 已改名为 **`Publishers`/`Subscriptions`**，`OverflowDrop`、`Nack`、自动标准头等已移除——**现行契约一律以 `MESSAGING.md` 以及 §7、§8 为准**。
+> **注意（后续全库约定改名）**：正文中的 `WithDrainTimeout` / `DefaultDrainTimeout` / `ErrDrainTimeout` 已按 [DESIGN.md](./DESIGN.md) §15 的词汇约定改名为 **`WithInflightTimeout` / `DefaultInflightTimeout` / `ErrInflightTimeout`**（`drain` 只留给核心的摘流阶段）；"引擎"统一称"驱动"；§4 表第 4 行的 logger 默认（nil/Discard）已改为**未注入时读 `slog.Default()`、从不修改它**。
 
 ---
 

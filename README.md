@@ -10,7 +10,7 @@
 
 1. **局部可推理优先于少写代码。** 健康检查、摘流动作、资源关闭、事件 sink 全部显式注册，没有"怕你忘所以替你做"的自动报名；没有 `App` / `Plan` 对象，装配就是普通 Go 代码。
 2. **命名即承诺。** 类型名不许诺没实现的能力：`Run` 返回 `nil` 只表示自然完成，不承诺"已就绪"（端口就绪靠提前 `net.Listen`，业务就绪由 `Health` 表达）。
-3. **构造期依赖走参数/闭包，调用期数据走 `context.Context`。** 不把 Bus / DB / Config / Logger 塞进 ctx；框架不提供 logger-in-ctx。
+3. **构造期依赖走参数/闭包，调用期数据走 `context.Context`。** 不把 `Publisher` / DB / Config / Logger 塞进 ctx；框架不提供 logger-in-ctx。
 4. **框架是库，不是容器。** 入口是普通函数调用 `ignite.Run(ctx, units, opts...)`，控制权始终在 `main` / `run()` 手里；没有全局实例。
 5. **零隐式环境读取。** 核心不读 `os.Args`、不搜当前目录配置文件、不调用 `slog.SetDefault`、不设全局 OTel provider；配置由 `contrib/config` 显式加载或由你自己解析。
 
@@ -40,7 +40,7 @@
 
 ## 快速开始
 
-一个可直接运行的最小 HTTP 服务：日志接线、提前监听、健康探针、中间件链、摘流窗口与关停时刷出日志。实际项目可用 `contrib/config` 显式加载配置，完整示例见 [`_examples/http`](_examples/http/)。
+一个可直接运行的最小 HTTP 服务：日志接线、提前监听、健康探针、中间件链、摘流窗口与关停时刷出日志。实际项目可用 `contrib/config` 显式加载配置，配置加载与独立运维端口的完整写法见 [`_examples/http`](_examples/http/)（该示例只用到 `contrib/basics/health` 的探针，没有使用 `contrib/basics/web` 与 `contrib/basics/log`）。
 
 ```go
 package main
@@ -101,9 +101,13 @@ func run(ctx context.Context) error {
 		web.MaxBody(1<<20),
 		web.Timeout(10*time.Second),
 	)
+	srv, err := web.NewServer(handler)
+	if err != nil {
+		return err
+	}
 
 	return ignite.Run(ctx,
-		[]ignite.Unit{ignite.Named("http", ignitehttp.New(web.NewServer(handler), ln))},
+		[]ignite.Unit{ignite.Named("http", ignitehttp.New(srv, ln))},
 		ignite.WithLogger(logger),
 		ignite.WithHealth(h),
 		ignite.WithDrainTimeout(5*time.Second),
@@ -135,8 +139,8 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 | `ignite`（根目录） | 仅标准库（不 import `net/http`、`encoding/json`） | 核心模型、`Run` 与选项；`ignitetest/` 测试配套（`Run` / `Logger` / `Events` 记录器） |
 | `contrib/basics` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
 | `contrib/basics/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
-| `contrib/basics/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s` |
-| `contrib/basics/web` | 核心 | 标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`、`MountHealth` |
+| `contrib/basics/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s`；`ReadinessHandler` 返回 `(http.Handler, error)` |
+| `contrib/basics/web` | 核心 | 标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
 | `contrib/basics/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `ignite.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
 | `contrib/basics/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
 | `contrib/basics/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
@@ -147,15 +151,17 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 | 路径 | 第三方依赖 | 内容 |
 |---|---|---|
 | `contrib/clock` | 无 | 时间接缝 `Clock` 接口、`Real()` 与公开 `Fake`（`Advance` / `Set`） |
-| `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `FileSource` / `YAMLDecoder` |
-| `contrib/messaging`（含 `memory` 子包） | 无（不 require 核心） | `Topic`（逻辑/物理固定双参）、`Publishers`/`Publisher`、`Subscriptions`（本身即 `Unit`）、`Sender`/`Receiver` 泵 SPI、Ack 协议 + `Retry`/`ErrorHandler`/`DLQ`、`SubscribeTyped`/`HandleTyped`；`memory` 为与 Kafka 同构的内存引擎 |
-| `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Client`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Client.NewSender` / `NewReceiver`、连续前缀位点同步提交与停机 Flush；消费者不主动建 topic |
+| `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `NewFileSource` / `YAMLDecoder` |
+| `contrib/messaging`（含 `memory` 子包） | 无（不 require 核心） | `Topic`（逻辑/物理固定双参）、`Publishers`/`Publisher`、`Subscriptions`（本身即 `Unit`）、`Sender`/`Receiver` 泵 SPI、Ack 协议 + `Retry`/`ErrorHandler`/`DLQ`、`SubscribeTyped`/`HandleTyped`、取消后等在途的 `WithInflightTimeout`；`memory` 为与 Kafka 同构的内存驱动 |
+| `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Client`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Client.NewSender` / `NewReceiver`、连续前缀位点同步提交与关停前 Flush；消费者不主动建 topic |
 | `contrib/grpc` | `google.golang.org/grpc` | 包名 `grpc`：`New(srv, ln) *Unit`，`Serve` / `GracefulStop`，预算耗尽强制 `Stop` |
-| `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`；任务 ctx 随 `Run` 取消 |
+| `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
 | `contrib/registry` | 无 | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
 | `contrib/cluster` | 本地 `clock` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
 
 仅 `config`、`messaging-kafka`、`grpc`、`schedule` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
+
+全库约定：未注入 logger 一律读 `slog.Default()`；时长与数值选项的非法值在构造期报错，所以 `web.NewServer`、`schedule.New`、`registry.NewRegistrar`、`cluster.NewSingleton`、`config.NewFileSource`、`memory.NewBroker` 都返回 `(T, error)`。规则、成文例外与术语表见 [docs/DESIGN.md](docs/DESIGN.md) §15。
 
 ## 示例（[`_examples/`](_examples/)）
 
@@ -163,9 +169,9 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 | 示例 | 场景 |
 |---|---|
-| [`http`](_examples/http/) | HTTP 微服务：配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅停机、LIFO 关资源 |
+| [`http`](_examples/http/) | HTTP 微服务：配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
 | [`lifecycle`](_examples/lifecycle/) | 自定义 `Unit` 生命周期：自然完成不拖死别人、fail-fast 跳过 drain、`context.Cause`、异常仍执行 Shutdown/Closer |
-| [`messaging`](_examples/messaging/) | 内存消息引擎开箱即跑：`Publishers`/`Subscriptions` 分工、`Retry` + DLQ、按 Key 顺序并发、零自动 header |
+| [`messaging`](_examples/messaging/) | 内存消息驱动开箱即跑：`Publishers`/`Subscriptions` 分工、`Retry` + DLQ、按 Key 顺序并发、零自动 header |
 | [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 `Client`、`WithClosers(kc, pubs)`、位点 Flush |
 | [`schedule`](_examples/schedule/) | 定时调度：`Every`/`Cron`、`WithExclusive`、`WithTaskTimeout`、`WithLock` 接缝、`clock.Fake` 确定性测试 |
 | [`ha`](_examples/ha/) | 高可用：注册 + `WithDrain(Deregister)` 摘流 + `Singleton` 选主单活切换不双跑 |
@@ -176,11 +182,12 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 ## 测试
 
-多 module 仓库下 `./...` 不会跨 module（根目录 `./...` 还会忽略 `_` 前缀的 `_examples`），直接 `go test ./...` 会静默跳过 `contrib/` 与 `_examples/` 下的独立模块。统一使用 `hack/test.sh`：它用 bash `globstar` 自动发现所有 `go.mod`、校验每个模块都在 `go.work` 的 `use` 列表中，并逐个进入模块目录执行测试；对不依赖本地未发布模块的 module 还会做 `GOWORK=off go build` 编译校验。
+多 module 仓库下 `./...` 不会跨 module（根目录 `./...` 还会忽略 `_` 前缀的 `_examples`），直接 `go test ./...` 会静默跳过 `contrib/` 与 `_examples/` 下的独立模块。统一使用 `hack/test.sh`：它用 bash `globstar` 自动发现所有 `go.mod`、校验每个模块都在 `go.work` 的 `use` 列表中，并逐个进入模块目录执行测试；对不依赖本地未发布模块的 module 还会做 `GOWORK=off go build` 编译校验。单个模块失败不会中断脚本：跑完全部模块后汇总，有失败则以非零退出。
 
 ```bash
 bash hack/test.sh           # 逐 module 跑测试（默认追加 -timeout=120s）
 bash hack/test.sh -race     # 加竞态检测
+bash hack/doc-check.sh      # 核对文档里反引号引用的自有标识符在代码中存在
 bash hack/kafka-it.sh -race # Kafka 真实 broker 集成测试（Docker 自动起容器并清理）
 ```
 
@@ -191,13 +198,13 @@ bash hack/kafka-it.sh -race # Kafka 真实 broker 集成测试（Docker 自动�
 - 不提供 logger-in-ctx，不在 `context.Context` 里存放应用级依赖（只放 request-scoped 数据）。
 - 核心不 import `net` / `net/http` / `encoding/json`；`contrib` 不造路由器、不做参数绑定/鉴权/限流，也不内建重投循环、Multi/Redact/Buffered/Sample 等日志全家桶。
 
-完整边界与替代路径见 [docs/DESIGN.md](docs/DESIGN.md) §1/§9 与 [docs/COVERAGE.md](docs/COVERAGE.md) §5。
+完整边界与替代路径见 [docs/DESIGN.md](docs/DESIGN.md) §1/§9 与 [docs/COVERAGE.md](docs/COVERAGE.md) §5；全库通用的 logger 默认、时长选项、构造函数、错误文本约定与术语表见 [docs/DESIGN.md](docs/DESIGN.md) §15。
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | 核心模型与全部决议：`Unit` / `Closer` / `Health` / `Event` / `Run`、关停状态机、生命周期事件、内核准入标准与目录边界、contrib 包形态速览 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 核心模型与全部决议：`Unit` / `Closer` / `Health` / `Event` / `Run`、关停状态机、生命周期事件、内核准入标准与目录边界、contrib 包形态速览、全库约定与术语表（§15） |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置契约：静态 `Load[T]` + 动态 `Store[T]` 快照 + `OnChange` |
 | [docs/MESSAGING.md](docs/MESSAGING.md) | 消息与投递模型（自建，不依赖私有 `messaging-go`）：分层契约、单物理 topic 泵 SPI、Ack/Retry/DLQ、连续前缀位点提交、Kafka 与内存驱动契约 |
 | [docs/MESSAGING-REDESIGN.md](docs/MESSAGING-REDESIGN.md) | 消息模型重设计定稿与拍板记录 |
