@@ -56,9 +56,9 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
-	ignitelog "github.com/deeplooplabs/ignite/contrib/log"
-	"github.com/deeplooplabs/ignite/contrib/web"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
+	ignitelog "github.com/deeplooplabs/ignite/contrib/basics/log"
+	"github.com/deeplooplabs/ignite/contrib/basics/web"
 )
 
 const listenAddr = "127.0.0.1:8080"
@@ -128,19 +128,19 @@ func newLogger() (*slog.Logger, ignitelog.Flushable, error) {
 
 仓库按依赖边界拆成多个 module，**module path 严格等于目录路径**，合并或拆分不改变 import 路径。`go.work` 只用于本地联调（`use` + 带版本号的 `replace`），任何 `go.mod` 里都不写 `replace`。
 
-### 核心与 `contrib` 扩展 module
+### 核心与 `contrib/basics` 扩展 module
 
 | 路径 | 依赖 | 内容 |
 |---|---|---|
 | `ignite`（根目录） | 仅标准库（不 import `net/http`、`encoding/json`） | 核心模型、`Run` 与选项；`ignitetest/` 测试配套（`Run` / `Logger` / `Events` 记录器） |
-| `contrib` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
-| `contrib/http` | 核心 | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
-| `contrib/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s` |
-| `contrib/web` | 核心 | 标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`、`MountHealth` |
-| `contrib/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `ignite.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
-| `contrib/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
-| `contrib/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
-| `contrib/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
+| `contrib/basics` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
+| `contrib/basics/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
+| `contrib/basics/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s` |
+| `contrib/basics/web` | 核心 | 标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`、`MountHealth` |
+| `contrib/basics/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `ignite.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
+| `contrib/basics/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
+| `contrib/basics/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
+| `contrib/basics/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
 
 ### 独立 module
 

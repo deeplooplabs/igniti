@@ -45,7 +45,7 @@ curl "http://127.0.0.1:19091/debug/pprof/goroutine?debug=1" | head -20
 ## 关键点
 
 - **提前 `net.Listen`**：端口被占用在 `main` 装配阶段就同步报错退出，不会启动一半再挂；`ln.Addr()` 立即可知。本目录测试因此可以用 `127.0.0.1:0` 免端口冲突。
-- **不用 `http.DefaultServeMux`**：`net/http/pprof` 的 `init()` 会往 `DefaultServeMux` 注册路由，暴露它会把 pprof 泄到公网。`contrib/debug` 内部使用独立 `ServeMux`，直接作为 `Handler` 传给 `http.Server`。
+- **不用 `http.DefaultServeMux`**：`net/http/pprof` 的 `init()` 会往 `DefaultServeMux` 注册路由，暴露它会把 pprof 泄到公网。`contrib/basics/debug` 内部使用独立 `ServeMux`，直接作为 `Handler` 传给 `http.Server`。
 - **信号显式声明**：`ignite.WithSignals(os.Interrupt, syscall.SIGTERM)`。内核默认也是这两个信号；显式 `WithSignals()`（空参）则关闭信号监听。
 - **配置不做暗管**：`CONFIG_FILE` 由 `main` 显式读取后传给 `config.WithFile`，框架自己不读 `os.Args`、不搜当前目录。
 

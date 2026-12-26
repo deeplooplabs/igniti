@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	ignitelog "github.com/deeplooplabs/ignite/contrib/log"
+	ignitelog "github.com/deeplooplabs/ignite/contrib/basics/log"
 )
 
 func newLevelVar(level slog.Level) *slog.LevelVar {

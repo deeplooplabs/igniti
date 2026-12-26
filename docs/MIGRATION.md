@@ -61,8 +61,8 @@ import (
 	"github.com/deeplooplabs/ignite/contrib/config"
 	"github.com/deeplooplabs/ignite/contrib/messaging"
 	"github.com/deeplooplabs/ignite/contrib/messaging/memory"
-	"github.com/deeplooplabs/ignite/contrib/health"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
+	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
 	"github.com/deeplooplabs/ignite/contrib/registry"
 )
 
@@ -203,7 +203,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `app.OnPreStop` | unit 的 `Shutdown` |
 | `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `ignite.WithClosers(c)` |
 | `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `ignite.WithHealth(h)` |
-| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/http` 包名 `http`，与标准库同文件使用时加别名） |
+| `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitehttp.New(srv, ln)`（`contrib/basics/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
 | `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `Publishers` |
 | `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `Subscriptions`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
@@ -324,7 +324,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `ignite.Run`；Group 移到引擎 `ConsumerConfig.Group`。
 8. `lynx.*` 事件订阅 → `ignite.WithEvents(...)` / 结构化 `slog`。
 9. `WithIsolated` / `lynxtest` → 删除，换 `ignitetest`。
-10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/ordered`。
+10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/basics/ordered`。
 
 ## 7. 消息包版本升级速查（v0.1 `Bus` 与分支 v0.2 `Router` → 现行分层模型）
 

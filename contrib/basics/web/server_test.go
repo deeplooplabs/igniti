@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/web"
+	"github.com/deeplooplabs/ignite/contrib/basics/web"
 )
 
 func TestNewServer_DefaultsAndOptions(t *testing.T) {

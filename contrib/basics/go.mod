@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/ignite/contrib
+module github.com/deeplooplabs/ignite/contrib/basics
 
 go 1.25
 

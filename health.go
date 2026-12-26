@@ -41,7 +41,7 @@ type healthCheck struct {
 
 // Health 是健康状态与检查注册表。
 //
-// 核心只管状态与检查，零策略：超时由调用方 ctx 决定，HTTP 呈现层在 contrib/health。
+// 核心只管状态与检查，零策略：超时由调用方 ctx 决定，HTTP 呈现层在 contrib/basics/health。
 // 不做接口断言自动收集 —— 要注册就显式 Add。
 type Health struct {
 	mu     sync.RWMutex

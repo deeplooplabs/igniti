@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
 	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/contrib/health"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
 )
 
 // 本示例的重点是 app_test.go（测试范式）；main.go 只是让它也能直接 go run 起来观察。
