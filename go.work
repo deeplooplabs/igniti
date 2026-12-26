@@ -9,7 +9,7 @@ use (
 	.
 	./_examples/grpc
 	./_examples/ha
-	./_examples/http
+	./_examples/web
 	./_examples/lifecycle
 	./_examples/messaging
 	./_examples/messaging-kafka

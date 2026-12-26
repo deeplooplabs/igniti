@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/ignite/_examples/http
+module github.com/deeplooplabs/ignite/_examples/web
 
 go 1.25
 
