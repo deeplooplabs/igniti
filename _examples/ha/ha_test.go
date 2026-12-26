@@ -108,7 +108,10 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 
 func TestFailoverWithoutDoubleRunAndCleanDeregistration(t *testing.T) {
 	backend := registry.NewMemory() // 同时实现 Backend 与 Discovery
-	elector := cluster.NewMemoryElector()
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		t.Fatal(err)
+	}
 	tracker := &termTracker{}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	deps := NodeDeps{Registry: backend, Elector: elector, Logger: logger, OnTerm: tracker.onTerm}

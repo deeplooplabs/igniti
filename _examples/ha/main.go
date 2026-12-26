@@ -59,10 +59,13 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 
 	// 1) 服务注册：Registrar 本身是 Unit（负责 Register + 周期 Heartbeat）。
 	inst := registry.Instance{ID: cfg.ID, Name: cfg.ServiceName, Addr: cfg.Addr}
-	reg := registry.NewRegistrar(deps.Registry, inst,
+	reg, err := registry.NewRegistrar(deps.Registry, inst,
 		registry.WithHeartbeatInterval(cfg.RenewEvery),
 		registry.WithLogger(deps.Logger),
 	)
+	if err != nil {
+		return err
+	}
 
 	// 2) 单活任期函数：只有抢到租约的节点才会执行；租约丢失或停机时 termCtx 被取消。
 	term := func(termCtx context.Context) error {
@@ -75,7 +78,10 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 
 		// 关键：每次任期都在函数体内【新建】Scheduler，绝不跨任期复用实例！
 		// 且把任期 termCtx 直接交给 Scheduler.Run：租约丢失/停机 → termCtx 取消 → 任务 ctx 立即取消并等在途收尾。
-		leaderSched := schedule.New(schedule.WithLogger(deps.Logger), schedule.WithDrainTimeout(2*time.Second))
+		leaderSched, err := schedule.New(schedule.WithLogger(deps.Logger), schedule.WithInflightTimeout(2*time.Second))
+		if err != nil {
+			return err
+		}
 		if _, err := leaderSched.Every(cfg.TaskInterval, func(jctx context.Context) error {
 			deps.Logger.Info("leader-only job executing", "leader", cfg.ID)
 			return nil
@@ -87,11 +93,14 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 		return leaderSched.Run(termCtx)
 	}
 
-	leader := cluster.NewSingleton(cfg.ElectionName, deps.Elector, term,
+	leader, err := cluster.NewSingleton(cfg.ElectionName, deps.Elector, term,
 		cluster.WithLeaseTTL(cfg.LeaseTTL),
 		cluster.WithRenewInterval(cfg.RenewEvery),
 		cluster.WithLogger(deps.Logger),
 	)
+	if err != nil {
+		return err
+	}
 
 	units := []ignite.Unit{
 		ignite.Named("registrar", reg),
@@ -122,7 +131,11 @@ func main() {
 	// 内存后端只在同一进程内共享状态（本示例两个节点在同一个进程所以能互通）；
 	// 生产多进程部署把这两行换成实现相同接口的分布式后端即可，runNode 代码无需任何改动。
 	backend := registry.NewMemory()
-	elector := cluster.NewMemoryElector()
+	elector, err := cluster.NewMemoryElector()
+	if err != nil {
+		logger.Error("create memory elector failed", "err", err)
+		os.Exit(1)
+	}
 
 	// 跟踪当前在任 leader（只有一个任期在跑，OnTerm 与任期起止同步调用）。
 	var leaderMu sync.Mutex

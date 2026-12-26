@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -22,11 +23,10 @@ func WithElectClock(c clock.Clock) ElectOption {
 }
 
 // WithRetryInterval 设置竞争失败后的重试兜底间隔（默认 50ms；正常释放会立即广播唤醒）。
+// 0 = 无合法含义；d <= 0 非法，NewMemoryElector 时返回错误。
 func WithRetryInterval(d time.Duration) ElectOption {
 	return func(e *MemoryElector) {
-		if d > 0 {
-			e.retry = d
-		}
+		e.retry = d
 	}
 }
 
@@ -43,8 +43,8 @@ type MemoryElector struct {
 	changed chan struct{}
 }
 
-// NewMemoryElector 创建进程内选举器。
-func NewMemoryElector(opts ...ElectOption) *MemoryElector {
+// NewMemoryElector 创建进程内选举器。选项非法（如重试间隔 <= 0）时返回错误。
+func NewMemoryElector(opts ...ElectOption) (*MemoryElector, error) {
 	e := &MemoryElector{
 		clk:     clock.Real(),
 		retry:   50 * time.Millisecond,
@@ -56,7 +56,10 @@ func NewMemoryElector(opts ...ElectOption) *MemoryElector {
 			fn(e)
 		}
 	}
-	return e
+	if e.retry <= 0 {
+		return nil, fmt.Errorf("cluster: retry interval must be > 0, got %s", e.retry)
+	}
+	return e, nil
 }
 
 // Acquire 竞选租约：空闲或被持有者的 TTL 已过期时可立即获得。

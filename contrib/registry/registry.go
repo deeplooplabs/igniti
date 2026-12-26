@@ -70,21 +70,19 @@ type Watcher interface {
 // Option 配置 Registrar。
 type Option func(*Registrar)
 
-// WithHeartbeatInterval 设置周期心跳间隔；默认 0 = 不主动发心跳（由后端 TTL 机制自管或自行开启）。
+// WithHeartbeatInterval 设置周期心跳间隔；0 = 不主动发心跳（默认，由后端 TTL 机制自管或自行开启）；
+// 负数非法，NewRegistrar 时返回错误。
 func WithHeartbeatInterval(d time.Duration) Option {
 	return func(r *Registrar) {
-		if d >= 0 {
-			r.hbInterval = d
-		}
+		r.hbInterval = d
 	}
 }
 
 // WithHeartbeatTimeout 设置单次心跳请求的超时预算（默认 5s）。
+// 0 = 零预算（生效，心跳请求不带宽限）；负数非法，NewRegistrar 时返回错误。
 func WithHeartbeatTimeout(d time.Duration) Option {
 	return func(r *Registrar) {
-		if d > 0 {
-			r.hbTimeout = d
-		}
+		r.hbTimeout = d
 	}
 }
 
@@ -114,7 +112,7 @@ type Registrar struct {
 	hbTimeout  time.Duration
 	hbFatal    bool
 
-	stopHB    chan struct{}
+	stopHB     chan struct{}
 	stopHBOnce sync.Once
 
 	mu         sync.Mutex
@@ -125,21 +123,28 @@ type Registrar struct {
 }
 
 // NewRegistrar 创建注册器。inst.Addr 直接给定（建议在装配前提前 net.Listen 拿到 ln.Addr()）。
-func NewRegistrar(backend Backend, inst Instance, opts ...Option) *Registrar {
+// 选项非法（如心跳间隔/超时为负）时返回错误。
+func NewRegistrar(backend Backend, inst Instance, opts ...Option) (*Registrar, error) {
 	r := &Registrar{
-		backend:    backend,
-		inst:       inst,
-		log:        slog.Default(),
-		hbTimeout:  5 * time.Second,
-		stopHB:     make(chan struct{}),
-		deregDone:  make(chan struct{}),
+		backend:   backend,
+		inst:      inst,
+		log:       slog.Default(),
+		hbTimeout: 5 * time.Second,
+		stopHB:    make(chan struct{}),
+		deregDone: make(chan struct{}),
 	}
 	for _, fn := range opts {
 		if fn != nil {
 			fn(r)
 		}
 	}
-	return r
+	if r.hbTimeout < 0 {
+		return nil, fmt.Errorf("registry: heartbeat timeout must not be negative, got %s", r.hbTimeout)
+	}
+	if r.hbInterval < 0 {
+		return nil, fmt.Errorf("registry: heartbeat interval must not be negative, got %s", r.hbInterval)
+	}
+	return r, nil
 }
 
 // Run 同步注册实例并开始心跳循环，阻塞至 ctx 取消或摘流注销。
@@ -161,7 +166,7 @@ func (r *Registrar) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("registry register %q: %w", r.inst.Name, err)
+		return fmt.Errorf("registry: register %q: %w", r.inst.Name, err)
 	}
 
 	var hbC <-chan time.Time
@@ -189,7 +194,7 @@ func (r *Registrar) Run(ctx context.Context) error {
 					return nil
 				}
 				if r.hbFatal {
-					return fmt.Errorf("registry heartbeat %q: %w", r.inst.Name, err)
+					return fmt.Errorf("registry: heartbeat %q: %w", r.inst.Name, err)
 				}
 				r.log.Warn("registry: heartbeat failed", "service", r.inst.Name, "err", err)
 			}
@@ -218,7 +223,7 @@ func (r *Registrar) Deregister(ctx context.Context) error {
 			r.mu.Unlock()
 			return err
 		case <-ctx.Done():
-			return fmt.Errorf("registry deregister: %w", ctx.Err())
+			return fmt.Errorf("registry: deregister: %w", ctx.Err())
 		}
 	}
 
@@ -233,9 +238,9 @@ func (r *Registrar) Deregister(ctx context.Context) error {
 	if shouldCall && r.backend != nil {
 		if e := r.backend.Deregister(ctx, r.inst); e != nil {
 			if ctx.Err() != nil {
-				err = fmt.Errorf("registry deregister: %w", ctx.Err())
+				err = fmt.Errorf("registry: deregister: %w", ctx.Err())
 			} else {
-				err = fmt.Errorf("registry deregister %q: %w", r.inst.Name, e)
+				err = fmt.Errorf("registry: deregister %q: %w", r.inst.Name, e)
 			}
 		}
 	}

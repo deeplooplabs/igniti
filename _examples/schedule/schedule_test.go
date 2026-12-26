@@ -37,7 +37,10 @@ func (c *spyClock) After(d time.Duration) <-chan time.Time {
 func TestEveryWithFakeClockNoSleep(t *testing.T) {
 	fake := clock.NewFake(time.Unix(1_700_000_000, 0))
 	clk := newSpyClock(fake)
-	sched := schedule.New(schedule.WithClock(clk), schedule.WithLogger(ignitetest.Logger(t)))
+	sched, err := schedule.New(schedule.WithClock(clk), schedule.WithLogger(ignitetest.Logger(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	hits := make(chan time.Time, 8)
 	if _, err := sched.Every(10*time.Second, func(ctx context.Context) error {
@@ -82,7 +85,10 @@ func TestEveryWithFakeClockNoSleep(t *testing.T) {
 
 // measurePeak 在指定时间窗口内统计任务的最大并发执行数。
 func measurePeak(window time.Duration, fn schedule.TaskFunc, opts ...schedule.TaskOption) int {
-	s := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	s, err := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		panic(err)
+	}
 	var active, peak atomic.Int32
 	task := func(ctx context.Context) error {
 		cur := active.Add(1)
@@ -122,7 +128,10 @@ func TestExclusiveSkipsOverlappingRuns(t *testing.T) {
 }
 
 func TestTaskTimeoutCancelsTaskContext(t *testing.T) {
-	s := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	s, err := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
 	errCh := make(chan error, 1)
 	if _, err := s.Every(20*time.Millisecond, func(ctx context.Context) error {
 		<-ctx.Done() // 只等 ctx 取消的任务：能被 WithTaskTimeout 在 50ms 准时取消
@@ -154,8 +163,11 @@ func TestSharedLockPreventsOverlapAcrossSchedulers(t *testing.T) {
 	var inCritical, peakInCritical, totalRuns atomic.Int32
 
 	newSched := func() *schedule.Scheduler {
-		s := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
-		_, err := s.Every(15*time.Millisecond, func(ctx context.Context) error {
+		s, err := schedule.New(schedule.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Every(15*time.Millisecond, func(ctx context.Context) error {
 			cur := inCritical.Add(1)
 			for {
 				old := peakInCritical.Load()
@@ -207,7 +219,7 @@ func TestRunStopsGracefullyOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	cfg := defaultConfig()
-	cfg.DrainTimeout = 200 * time.Millisecond
+	cfg.InflightTimeout = 200 * time.Millisecond
 	go func() {
 		done <- run(ctx, cfg, Deps{
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

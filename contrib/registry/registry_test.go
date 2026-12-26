@@ -21,12 +21,12 @@ var _ unitShape = (*registry.Registrar)(nil)
 
 // countingBackend 包装 Memory 记录调用次数，用于验证幂等与心跳行为。
 type countingBackend struct {
-	inner      *registry.Memory
-	registerN  atomic.Int32
-	heartN     atomic.Int32
-	deregN     atomic.Int32
-	regErr     error
-	heartErr   error
+	inner     *registry.Memory
+	registerN atomic.Int32
+	heartN    atomic.Int32
+	deregN    atomic.Int32
+	regErr    error
+	heartErr  error
 }
 
 func (b *countingBackend) Register(ctx context.Context, inst registry.Instance) error {
@@ -61,7 +61,10 @@ func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
 	mem := registry.NewMemory()
 	backend := &countingBackend{inner: mem}
 	inst := registry.Instance{ID: "i1", Name: "orders", Addr: ln.Addr().String()}
-	reg := registry.NewRegistrar(backend, inst, registry.WithHeartbeatInterval(10*time.Millisecond))
+	reg, err := registry.NewRegistrar(backend, inst, registry.WithHeartbeatInterval(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -109,9 +112,12 @@ func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
 func TestRegistrar_RegisterFailureReturnsError(t *testing.T) {
 	boom := errors.New("consul down")
 	backend := &countingBackend{inner: registry.NewMemory(), regErr: boom}
-	reg := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"})
+	reg, err := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	err := reg.Run(context.Background())
+	err = reg.Run(context.Background())
 	if !errors.Is(err, boom) {
 		t.Fatalf("Run() = %v, want wrapped boom", err)
 	}
@@ -124,8 +130,11 @@ func TestRegistrar_RegisterFailureReturnsError(t *testing.T) {
 func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 	// 默认不致命：心跳失败只记录，Run 继续运行
 	backend := &countingBackend{inner: registry.NewMemory(), heartErr: errors.New("flaky")}
-	reg := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"},
+	reg, err := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"},
 		registry.WithHeartbeatInterval(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
 	go func() { runDone <- reg.Run(ctx) }()
@@ -140,8 +149,11 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 
 	// WithHeartbeatFatal(true)：心跳失败返回错误
 	backend2 := &countingBackend{inner: registry.NewMemory(), heartErr: errors.New("flaky")}
-	reg2 := registry.NewRegistrar(backend2, registry.Instance{ID: "2", Name: "svc", Addr: "127.0.0.1:80"},
+	reg2, err := registry.NewRegistrar(backend2, registry.Instance{ID: "2", Name: "svc", Addr: "127.0.0.1:80"},
 		registry.WithHeartbeatInterval(10*time.Millisecond), registry.WithHeartbeatFatal(true))
+	if err != nil {
+		t.Fatal(err)
+	}
 	runDone2 := make(chan error, 1)
 	go func() { runDone2 <- reg2.Run(context.Background()) }()
 	select {
@@ -157,7 +169,10 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 
 func TestRegistrar_ConcurrentDeregisterRunsOnce(t *testing.T) {
 	backend := &countingBackend{inner: registry.NewMemory()}
-	reg := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"})
+	reg, err := registry.NewRegistrar(backend, registry.Instance{ID: "1", Name: "svc", Addr: "127.0.0.1:80"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
 	go func() { runDone <- reg.Run(ctx) }()
