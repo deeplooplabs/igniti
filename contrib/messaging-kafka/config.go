@@ -6,9 +6,9 @@
 // 配置与分层原则：
 //   - Client 显式持有到一组 Kafka 集群的连接与认证配置（Transport / Dialer）。需要多集群就建多个 Client。
 //     同一个 Client 派生出的多个 Sender 共享底层 Transport，但各自持有独立 Writer、绑定单个物理 topic；
-//     不使用任何包级全局连接池，也不读写 slog.Default / 环境变量。
-//   - ConsumerConfig.Group 在构造 Receiver 时必填并固定；并发度、顺序模式与排空超时不是引擎参数，
-//     由核心订阅选项（WithConcurrency / WithOrdering / WithDrainTimeout）决定。
+//     不使用任何包级全局连接池；日志器未注入时读 slog.Default()，从不修改它，也不读环境变量。
+//   - ConsumerConfig.Group 在构造 Receiver 时必填并固定；并发度、顺序模式与排空窗口不是驱动参数，
+//     由核心订阅选项（WithConcurrency / WithOrdering / WithInflightTimeout）决定。
 //   - 投递保证：消费端位点只提交"连续已确认前缀"，最终冲刷在核心排空完成之后、关闭会话之前执行；
 //     可恢复的拉取失败在泵内退避重试，认证/授权/协议类致命错误经错误流立即上报。
 package kafka
@@ -91,7 +91,7 @@ type ProducerConfig struct {
 }
 
 // ConsumerConfig 是单个物理 topic + 消费组的消费者配置。
-// 不包含 Concurrency / DrainTimeout / Handler / AckMode——它们属于核心订阅层。
+// 不包含 Concurrency / InflightTimeout / Handler / AckMode——它们属于核心订阅层。
 type ConsumerConfig struct {
 	// Topic 是物理 topic 名（必填）。
 	Topic string `yaml:"topic" json:"topic"`

@@ -5,7 +5,7 @@ import (
 	"sync"
 )
 
-// Headers 是随消息跨引擎传递的消息头（string → string）。
+// Headers 是随消息跨驱动传递的消息头（string → string）。
 // 实现了 Get / Set / Keys，可直接作为 OpenTelemetry TextMapCarrier 使用，核心本身不依赖 OTel。
 type Headers map[string]string
 
@@ -37,11 +37,11 @@ func (h Headers) Clone() Headers {
 // 注意：分区号 0 是合法分区，判断"有没有分区"必须与 NoPartition 比较，不能看零值。
 const NoPartition int32 = -1
 
-// Message 是与引擎无关的统一消息信封（所有传递均通过 *Message，不复制本体）。
+// Message 是与驱动无关的统一消息信封（所有传递均通过 *Message，不复制本体）。
 //
-// 线上字段：Key、Payload、Headers（由引擎收发）。
+// 线上字段：Key、Payload、Headers（由驱动收发）。
 // 进程内字段：Destination（逻辑 topic，Publisher 与 Subscriptions 填写，不上线）、
-// Partition（消费端顺序分片编号）、Metadata（引擎只读元数据，如物理 topic 与 offset）。
+// Partition（消费端顺序分片编号）、Metadata（驱动只读元数据，如物理 topic 与 offset）。
 type Message struct {
 	Key         string
 	Payload     []byte
@@ -59,7 +59,7 @@ type Message struct {
 //
 // AckAuto 模式下由框架在 handler 成功且 ErrorHandler 无需介入时自动调用；
 // AckManual 模式下由 handler 在返回前显式调用。重复调用或对无确认句柄的消息调用是 no-op。
-// 引擎确认失败时返回错误且消息保持待确认状态，可再次调用 Ack 重试。
+// 驱动确认失败时返回错误且消息保持待确认状态，可再次调用 Ack 重试。
 func (m *Message) Ack(ctx context.Context) error {
 	m.ackMu.Lock()
 	defer m.ackMu.Unlock()
@@ -79,7 +79,7 @@ func (m *Message) isAcked() bool {
 	return m.acked
 }
 
-// SetAcknowledger 绑定确认实现，供引擎的 Receiver 在投递前调用，或用于测试构造入站消息。
+// SetAcknowledger 绑定确认实现，供驱动的 Receiver 在投递前调用，或用于测试构造入站消息。
 func (m *Message) SetAcknowledger(a Acknowledger) {
 	m.ackMu.Lock()
 	defer m.ackMu.Unlock()
@@ -125,7 +125,7 @@ func (m *Message) Clone() *Message {
 	return out
 }
 
-// Acknowledger 由引擎实现，用于向引擎确认一条已消费的消息（对基于位点的引擎即登记该消息已完成）。
+// Acknowledger 由驱动实现，用于向驱动确认一条已消费的消息（对基于位点的驱动即登记该消息已完成）。
 // 业务代码应使用 Message.Ack，而不是直接调用本接口。
 type Acknowledger interface {
 	Ack(ctx context.Context) error
@@ -142,8 +142,8 @@ func (f AcknowledgerFunc) Ack(ctx context.Context) error {
 	return f(ctx)
 }
 
-// NopAcknowledger 返回什么都不做的确认句柄，供没有确认语义的引擎绑定，
-// 以保持 AckManual 模式在各引擎下的判定行为一致。
+// NopAcknowledger 返回什么都不做的确认句柄，供没有确认语义的驱动绑定，
+// 以保持 AckManual 模式在各驱动下的判定行为一致。
 func NopAcknowledger() Acknowledger { return AcknowledgerFunc(nil) }
 
 // MessageOption 用于构造出站消息时补充 Key 与 Headers。

@@ -94,7 +94,10 @@ func TestRetryAndDLQEndToEnd(t *testing.T) {
 
 // 对照组：不配置 DLQErrorHandler 时，默认 ErrorHandler 让失败返回非 nil → 不 Ack、订阅失败退出 → 触发 ignite fail-fast。
 func TestDefaultErrorHandlerStopsSubscriptionAndApp(t *testing.T) {
-	broker := memory.NewBroker()
+	broker, err := memory.NewBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = broker.Close(context.Background()) }()
 
 	topic := messaging.NewTopic("jobs", "jobs-phys")
@@ -128,7 +131,7 @@ func TestDefaultErrorHandlerStopsSubscriptionAndApp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 内存引擎新 Group 默认从最早保留日志开始读（StartFromLatest=false），先发布也能被消费到，无启动竞态。
+	// 内存驱动新 Group 默认从最早保留日志开始读（StartFromLatest=false），先发布也能被消费到，无启动竞态。
 	p, ok := pubs.Get("jobs")
 	if !ok {
 		t.Fatal("publisher not found")

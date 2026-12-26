@@ -24,7 +24,7 @@ func TestRunnerAbandonsStuckHandlerAfterGrace(t *testing.T) {
 		close(entered)
 		<-never // 故意完全忽略 ctx，模拟死循环 handler
 		return nil
-	}, WithDrainTimeout(50*time.Millisecond)); err != nil {
+	}, WithInflightTimeout(50*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -41,8 +41,8 @@ func TestRunnerAbandonsStuckHandlerAfterGrace(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrDrainTimeout) {
-			t.Fatalf("want ErrDrainTimeout, got %v", err)
+		if !errors.Is(err, ErrInflightTimeout) {
+			t.Fatalf("want ErrInflightTimeout, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run must not block forever on a handler that ignores ctx")

@@ -15,6 +15,6 @@ var (
 	ErrNoSubscriptions = errors.New("messaging: no subscriptions registered")
 	// ErrNotAcknowledged 表示 AckManual 模式下 handler 返回时未调用 Ack（作为错误交给 ErrorHandler）。
 	ErrNotAcknowledged = errors.New("messaging: message not acknowledged in manual ack mode")
-	// ErrDrainTimeout 表示停止时在途 handler 超过 DrainTimeout 仍未返回，已被取消 ctx。
-	ErrDrainTimeout = errors.New("messaging: timed out waiting for in-flight message handlers")
+	// ErrInflightTimeout 表示停止时在途 handler 超过 InflightTimeout 排空窗口仍未返回，已被取消 ctx。
+	ErrInflightTimeout = errors.New("messaging: timed out waiting for in-flight message handlers")
 )

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -24,7 +23,7 @@ type Client struct {
 	cfg       Config
 	tlsCfg    *tls.Config
 	saslMech  sasl.Mechanism
-	logger    *slog.Logger // 非 nil（未配置时用 io.Discard logger，绝不读取 slog.Default）
+	logger    *slog.Logger // 非 nil（未注入时为 slog.Default()，从不修改它）
 	transport *segkafka.Transport
 	dialer    *segkafka.Dialer
 
@@ -40,7 +39,6 @@ type Client struct {
 
 	closeOnce sync.Once
 	closeDone chan struct{}
-	closeErr  error
 }
 
 // segafkaConfig 是 kafka-go ReaderConfig 的别名，便于测试接缝签名简短。
@@ -60,7 +58,7 @@ type writerAPI interface {
 // Option 配置 Client。
 type Option func(*Client)
 
-// WithLogger 设置驱动日志记录器（默认静默丢弃日志，绝不读取或修改 slog.Default）。
+// WithLogger 设置驱动日志记录器。未注入（不传或传 nil）时读 slog.Default()，从不修改它。
 // kafka-go 自身的 Logger / ErrorLogger 也会桥接到它上面。
 func WithLogger(l *slog.Logger) Option {
 	return func(c *Client) {
@@ -93,7 +91,7 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		cfg:       nc,
 		tlsCfg:    tlsCfg,
 		saslMech:  saslMech,
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		logger:    slog.Default(), // 未注入时读 slog.Default()；WithLogger(nil) 视为未注入
 		senders:   make(map[*Sender]struct{}),
 		receivers: make(map[*Receiver]struct{}),
 		closeDone: make(chan struct{}),
@@ -164,7 +162,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	}
 	if err := c.dialAny(ctx, 0, func(conn *segkafka.Conn) error {
 		if _, err := conn.Brokers(); err != nil {
-			return fmt.Errorf("metadata: %w", err)
+			return fmt.Errorf("kafka: metadata: %w", err)
 		}
 		return nil
 	}); err != nil {
@@ -175,6 +173,7 @@ func (c *Client) Ping(ctx context.Context) error {
 
 // Close 关闭全部仍存活的派生 Sender/Receiver，并关闭 Transport 空闲连接。
 // 尊重 ctx 预算（预算到期返回 ctx.Err()，后台关闭继续完成）；幂等且并发安全。
+// 派生 Sender/Receiver 的关闭错误由各自 Close 的首个调用者报告，这里不上报。
 func (c *Client) Close(ctx context.Context) error {
 	if c == nil {
 		return nil
@@ -275,7 +274,7 @@ func (c *Client) dialAny(ctx context.Context, perBrokerTimeout time.Duration, fn
 			if cancel != nil {
 				cancel()
 			}
-			lastErr = fmt.Errorf("dial broker %s: %w", addr, err)
+			lastErr = fmt.Errorf("kafka: dial broker %s: %w", addr, err)
 			continue
 		}
 		err = fn(conn)
@@ -286,7 +285,7 @@ func (c *Client) dialAny(ctx context.Context, perBrokerTimeout time.Duration, fn
 		if err == nil {
 			return nil
 		}
-		lastErr = fmt.Errorf("broker %s: %w", addr, err)
+		lastErr = fmt.Errorf("kafka: broker %s: %w", addr, err)
 	}
 	if lastErr == nil {
 		lastErr = ErrNoBrokers

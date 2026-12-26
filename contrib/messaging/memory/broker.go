@@ -1,4 +1,4 @@
-// Package memory 提供进程内消息引擎，用于业务单元测试与验证核心层跨引擎行为一致。
+// Package memory 提供进程内消息驱动，用于业务单元测试与验证核心层跨驱动行为一致。
 //
 // 它与 Kafka 的消费组与位点模型同构（而不是绑 NopAcknowledger 的伪队列）：
 //   - 每个物理 topic 是一条有容量上界的追加日志；不同 Group 各自维护独立消费进度、各自收到全量消息；
@@ -14,12 +14,13 @@
 //   - 无分区概念：投递的消息 Partition 一律为 messaging.NoPartition，不实现 PartitionedReceiver
 //     （因此在内存订阅上配置 OrderByPartition 会在 Subscribe 装配期直接报错）；
 //     同 Key 顺序在单个 Receiver 内由核心顺序模式保证，跨同组多个竞争 Receiver 不承诺全局顺序；
-//   - 引擎不修改 Message.Destination（逻辑 topic 由核心 Subscriptions 统一设置）。
+//   - 驱动不修改 Message.Destination（逻辑 topic 由核心 Subscriptions 统一设置）。
 package memory
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/deeplooplabs/ignite/contrib/messaging"
@@ -43,20 +44,18 @@ func Offset(msg *messaging.Message) int64 {
 // Option 配置 Broker。
 type Option func(*Broker)
 
-// WithCapacity 设置每个物理 topic 保留日志的最大条数，默认 1024（n <= 0 时忽略）。
+// WithCapacity 设置每个物理 topic 保留日志的最大条数，未传时默认 1024。n <= 0 非法，在 NewBroker 返回错误（不忽略、不钳制）。
 // 当最慢消费组的提交进度落后使日志达到容量上限时，Send 会阻塞背压直到腾出空间或 ctx 取消。
 func WithCapacity(n int) Option {
 	return func(b *Broker) {
-		if n > 0 {
-			b.capacity = n
-		}
+		b.capacity = n
 	}
 }
 
 // ConsumerConfig 是 memory Receiver 的消费配置。
 type ConsumerConfig struct {
 	// Group 是消费组名。同一 group 内的多个会话竞争消费；不同 group 各自收到全量消息。
-	// memory 允许空字符串作为组名（注意：Kafka 要求非空 Group，跨引擎代码应始终显式给出非空 Group）。
+	// memory 允许空字符串作为组名（注意：Kafka 要求非空 Group，跨驱动代码应始终显式给出非空 Group）。
 	Group string
 	// StartFromLatest 决定该 Group 首次创建时的起始位置：
 	// false（默认，对齐 ignite Kafka 配置默认 earliest）从最早保留的日志开始读；true 从最新位置开始读。
@@ -64,7 +63,7 @@ type ConsumerConfig struct {
 	StartFromLatest bool
 }
 
-// Broker 是进程内消息引擎本体。
+// Broker 是进程内消息驱动本体。
 type Broker struct {
 	mu       sync.Mutex
 	capacity int
@@ -135,8 +134,8 @@ type session struct {
 	closed   bool // 受 Broker.mu 保护：置位后该会话的 Ack 一律变为 no-op（确认的失效边界）
 }
 
-// NewBroker 创建进程内消息引擎。
-func NewBroker(opts ...Option) *Broker {
+// NewBroker 创建进程内消息驱动。选项非法（如 WithCapacity(n) 的 n <= 0）时返回错误。
+func NewBroker(opts ...Option) (*Broker, error) {
 	b := &Broker{
 		capacity:  1024,
 		closeCh:   make(chan struct{}),
@@ -150,7 +149,10 @@ func NewBroker(opts ...Option) *Broker {
 			opt(b)
 		}
 	}
-	return b
+	if b.capacity <= 0 {
+		return nil, fmt.Errorf("memory: capacity must be > 0, got %d", b.capacity)
+	}
+	return b, nil
 }
 
 // NewSender 创建一个绑定到物理 topic 的发送句柄。句柄本身无独占资源，Close 为 no-op。
@@ -191,7 +193,7 @@ func (b *Broker) WaitSubscribed(ctx context.Context, topic string, n int) error 
 // 在 ctx 预算内等待活跃泵退出；幂等且并发安全。
 func (b *Broker) Close(ctx context.Context) error {
 	if ctx == nil {
-		return errors.New("messaging/memory: nil context")
+		return errors.New("memory: nil context")
 	}
 	b.mu.Lock()
 	if !b.closed {
@@ -242,7 +244,7 @@ func (s *senderHandle) Send(ctx context.Context, msgs ...*messaging.Message) err
 		return nil
 	}
 	if ctx == nil {
-		return errors.New("messaging/memory: nil context")
+		return errors.New("memory: nil context")
 	}
 	if s.topic == "" {
 		return errors.New("memory: physical topic must not be empty")
@@ -336,7 +338,7 @@ var _ messaging.Receiver = (*receiverHandle)(nil)
 
 func (r *receiverHandle) Receive(ctx context.Context) (<-chan *messaging.Message, <-chan error, error) {
 	if ctx == nil {
-		return nil, nil, errors.New("messaging/memory: nil context")
+		return nil, nil, errors.New("memory: nil context")
 	}
 	r.mu.Lock()
 	if r.closed || ctx.Err() != nil {
@@ -346,7 +348,7 @@ func (r *receiverHandle) Receive(ctx context.Context) (<-chan *messaging.Message
 	}
 	if r.started {
 		r.mu.Unlock()
-		return nil, nil, errors.New("messaging/memory: Receive can only be called once per Receiver")
+		return nil, nil, errors.New("memory: Receive can only be called once per Receiver")
 	}
 	if r.topic == "" {
 		r.mu.Unlock()
@@ -447,7 +449,7 @@ func (r *receiverHandle) pump(sess *session, msgCh chan<- *messaging.Message, er
 
 func (r *receiverHandle) Close(ctx context.Context) error {
 	if ctx == nil {
-		return errors.New("messaging/memory: nil context")
+		return errors.New("memory: nil context")
 	}
 	r.mu.Lock()
 	r.closed = true

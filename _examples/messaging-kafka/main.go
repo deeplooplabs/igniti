@@ -105,7 +105,7 @@ type Config struct {
 	RetryAttempts        int           `yaml:"retry_attempts"`
 	RetryDelay           time.Duration `yaml:"retry_delay"`
 	Concurrency          int           `yaml:"concurrency"`
-	DrainTimeout         time.Duration `yaml:"drain_timeout"`
+	InflightTimeout      time.Duration `yaml:"inflight_timeout"`
 	ReceiverCloseTimeout time.Duration `yaml:"receiver_close_timeout"`
 	ShutdownTimeout      time.Duration `yaml:"shutdown_timeout"`
 	PublishDemo          bool          `yaml:"publish_demo"`
@@ -124,9 +124,9 @@ func defaultConfig() Config {
 		RetryAttempts:        3,
 		RetryDelay:           50 * time.Millisecond,
 		Concurrency:          4,
-		DrainTimeout:         3 * time.Second,
+		InflightTimeout:      3 * time.Second,
 		ReceiverCloseTimeout: 5 * time.Second,
-		ShutdownTimeout:      15 * time.Second, // >= DrainTimeout(3s) + ReceiverCloseTimeout(5s)
+		ShutdownTimeout:      15 * time.Second, // >= InflightTimeout(3s) + ReceiverCloseTimeout(5s)
 		PublishDemo:          true,
 	}
 }
@@ -237,7 +237,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	},
 		messaging.WithConcurrency(cfg.Concurrency),
 		messaging.WithOrdering(messaging.OrderByKey), // 同一 OrderID（Key）哈希落同一分区，同分区串行、跨 worker 并行
-		messaging.WithDrainTimeout(cfg.DrainTimeout),
+		messaging.WithInflightTimeout(cfg.InflightTimeout),
 	); err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		stats.noteDead(d)
 		logger.WarnContext(hctx, "kafka DLQ consumed", "key", d.Key, "origin", d.Origin, "reason", d.Reason)
 		return nil
-	}, messaging.WithDrainTimeout(cfg.DrainTimeout)); err != nil {
+	}, messaging.WithInflightTimeout(cfg.InflightTimeout)); err != nil {
 		return err
 	}
 
@@ -289,7 +289,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 
 	opts := []ignite.Option{
 		ignite.WithLogger(logger),
-		ignite.WithShutdownTimeout(cfg.ShutdownTimeout), // >= DrainTimeout + ReceiverCloseTimeout，保证位点来得及 Flush
+		ignite.WithShutdownTimeout(cfg.ShutdownTimeout), // >= InflightTimeout + ReceiverCloseTimeout，保证位点来得及 Flush
 		// 所有权与关闭顺序（唯一责任）：
 		//   - kc（共享 Client）与 pubs（Sender 集合）都是用户的被动资源 → 放 WithClosers；
 		//   - WithClosers 是 LIFO：写 (kc, pubs) → 先 pubs.Close（关 Sender）再 kc.Close（关共享 Transport）；
@@ -299,5 +299,5 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	}
 	opts = append(opts, extraOpts...)
 	logger.Info("starting kafka messaging demo; press Ctrl+C to drain and flush offsets")
-	return ignite.Run(ctx, []ignite.Unit{subs, producer}, opts...)
+	return ignite.Run(ctx, []ignite.Unit{ignite.Named("kafka-order-consumer", subs), producer}, opts...)
 }

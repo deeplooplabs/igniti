@@ -35,12 +35,12 @@ func Retry(maxAttempts int, delay time.Duration) SubscribeMiddleware {
 }
 
 // Logging 记录每条消息的处理日志：成功在 Debug 级别，失败在 Error 级别。
-// logger 为 nil 时中间件是纯粹的透传（不读取 slog.Default()，不引入全局日志暗管）。
+// logger 未注入（传 nil）时使用 slog.Default()，从不修改它。
 func Logging(logger *slog.Logger) SubscribeMiddleware {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(next HandlerFunc) HandlerFunc {
-		if logger == nil {
-			return next
-		}
 		return func(ctx context.Context, msg *Message) error {
 			start := time.Now()
 			if logger.Enabled(ctx, slog.LevelDebug) {

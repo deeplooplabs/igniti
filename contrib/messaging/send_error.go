@@ -4,8 +4,8 @@ import "fmt"
 
 // SendError 是一次批量发送的逐条结果：Errs 与发送时传入的消息一一对应，成功位置为 nil。
 //
-// 引擎不一定都提供逐条结果：整批失败时也可能只返回普通错误，调用方统计失败条数时需同时处理两种形态
-// （非 *SendError 按整批失败计）。Errs 保留引擎原始错误，errors.Is / errors.As 可正常穿透。
+// 驱动不一定都提供逐条结果：整批失败时也可能只返回普通错误，调用方统计失败条数时需同时处理两种形态
+// （非 *SendError 按整批失败计）。Errs 保留驱动原始错误，errors.Is / errors.As 可正常穿透。
 type SendError struct {
 	Errs []error
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +16,7 @@ import (
 )
 
 func TestMemoryInterfaceCompliance(t *testing.T) {
-	b := memory.NewBroker()
+	b := mustBroker(t)
 	var s messaging.Sender = b.NewSender("x")
 	var r messaging.Receiver = b.NewReceiver("x", memory.ConsumerConfig{Group: "g"})
 	if s == nil || r == nil {
@@ -28,7 +30,7 @@ func TestMemoryInterfaceCompliance(t *testing.T) {
 }
 
 func TestMemoryGroupAndRetentionSemantics(t *testing.T) {
-	b := memory.NewBroker()
+	b := mustBroker(t)
 	defer b.Close(context.Background())
 
 	// 1) 没有消费者时 Publish 正常成功（不报无消费者错误）
@@ -91,7 +93,7 @@ func TestMemoryGroupAndRetentionSemantics(t *testing.T) {
 }
 
 func TestMemoryContiguousPrefixCommitAndRedelivery(t *testing.T) {
-	b := memory.NewBroker()
+	b := mustBroker(t)
 	defer b.Close(context.Background())
 	s := b.NewSender("orders")
 	for i := range 4 {
@@ -157,7 +159,7 @@ func TestMemoryContiguousPrefixCommitAndRedelivery(t *testing.T) {
 }
 
 func TestMemoryGroupSessionFailoverAndCompetition(t *testing.T) {
-	b := memory.NewBroker()
+	b := mustBroker(t)
 	defer b.Close(context.Background())
 	s := b.NewSender("t")
 
@@ -227,7 +229,7 @@ func TestMemoryGroupSessionFailoverAndCompetition(t *testing.T) {
 }
 
 func TestMemoryCapacityBackpressureAndClose(t *testing.T) {
-	b := memory.NewBroker(memory.WithCapacity(2))
+	b := mustBroker(t, memory.WithCapacity(2))
 	s := b.NewSender("bounded")
 	ctx := context.Background()
 	if err := s.Send(ctx, msgBytes("1"), msgBytes("2")); err != nil {
@@ -269,7 +271,7 @@ func TestMemoryCapacityBackpressureAndClose(t *testing.T) {
 }
 
 func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
-	b := memory.NewBroker()
+	b := mustBroker(t)
 	defer b.Close(context.Background())
 
 	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
@@ -285,7 +287,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	r1 := b.NewReceiver("orders", memory.ConsumerConfig{Group: "billing"})
 	sm1, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
 		messaging.NewTopic("orders", "orders"): r1,
-	})
+	}, messaging.WithSubscriberLogger(discardLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,3 +398,48 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 }
 
 func msgBytes(s string) *messaging.Message { return messaging.NewMessage([]byte(s)) }
+
+// mustBroker 构造 Broker 并在失败时终止测试（未传 capacity 选项时验证默认 1024 生效）。
+func mustBroker(t *testing.T, opts ...memory.Option) *memory.Broker {
+	t.Helper()
+	b, err := memory.NewBroker(opts...)
+	if err != nil {
+		t.Fatalf("NewBroker failed: %v", err)
+	}
+	return b
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestNewBrokerCapacityValidation(t *testing.T) {
+	t.Run("未传 WithCapacity 时默认 1024 生效", func(t *testing.T) {
+		b := mustBroker(t)
+		defer b.Close(context.Background())
+		s := b.NewSender("cap")
+		for i := range 1024 {
+			if err := s.Send(context.Background(), msgBytes(fmt.Sprintf("m%d", i))); err != nil {
+				t.Fatalf("send #%d: %v", i, err)
+			}
+		}
+		// 第 1025 条必须因容量已满而背压阻塞（短预算内到期），证明默认容量恰好是 1024。
+		fullCtx, cancelFull := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancelFull()
+		if err := s.Send(fullCtx, msgBytes("overflow")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("default capacity must be exactly 1024 (send #1025 must backpressure), got %v", err)
+		}
+	})
+
+	t.Run("WithCapacity(0) 与负数在构造期报错", func(t *testing.T) {
+		for _, n := range []int{0, -1, -128} {
+			_, err := memory.NewBroker(memory.WithCapacity(n))
+			if err == nil {
+				t.Fatalf("WithCapacity(%d) must fail construction", n)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("memory: capacity must be > 0, got %d", n)) {
+				t.Fatalf("unexpected capacity error for n=%d: %v", n, err)
+			}
+		}
+	})
+}

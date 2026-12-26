@@ -50,7 +50,7 @@ func createTopic(t *testing.T, brokers []string, topic string, partitions int) {
 }
 
 // assertOffsetsFlushed 直接读取 broker 上该 Group 的已提交位点，断言已追平当前 topic 各分区的末端位点。
-// 这直接证明：① 成功消息已 Ack；② DLQ 落盘后的 poison 原消息也已 Ack；③ 优雅停机在 Close 里完成了最终位点 Flush。
+// 这直接证明：① 成功消息已 Ack；② DLQ 落盘后的 poison 原消息也已 Ack；③ 优雅关停在 Close 里完成了最终位点 Flush。
 func assertOffsetsFlushed(t *testing.T, brokers []string, topic, group string, partitions int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -119,7 +119,7 @@ func TestKafkaRetryDLQAndOffsetFlush(t *testing.T) {
 	cfg.DLQPhysical = dlqTopic
 	cfg.Group = "ex-group-" + suffix
 	cfg.DLQGroup = "ex-dlq-group-" + suffix
-	cfg.DrainTimeout = 5 * time.Second
+	cfg.InflightTimeout = 5 * time.Second
 	cfg.ShutdownTimeout = 25 * time.Second
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))

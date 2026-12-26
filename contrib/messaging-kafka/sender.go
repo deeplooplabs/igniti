@@ -122,12 +122,15 @@ func (s *Sender) Send(ctx context.Context, msgs ...*messaging.Message) error {
 }
 
 // Close 刷新并关闭 Writer。共享的 Transport 由 Client.Close 统一释放，这里不越权关闭。
-// 尊重 ctx 预算；幂等且并发安全（首个调用者拿到 writer.Close 错误，后续等待者返回 nil）。
+// 尊重 ctx 预算；幂等且并发安全：首个调用者拿到 writer.Close 错误，后到者等完成后返回 nil
+// （关闭错误只报告一次，与 readSession.close 的语义一致）。
 func (s *Sender) Close(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("kafka: nil context")
 	}
+	leader := false
 	s.closeOnce.Do(func() {
+		leader = true
 		s.closed.Store(true)
 		s.client.removeSender(s)
 		go func() {
@@ -137,7 +140,10 @@ func (s *Sender) Close(ctx context.Context) error {
 	})
 	select {
 	case <-s.closeDone:
-		return s.closeErr
+		if leader {
+			return s.closeErr
+		}
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}

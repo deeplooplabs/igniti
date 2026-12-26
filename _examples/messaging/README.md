@@ -1,6 +1,6 @@
 # messaging：进程内消息收发、Retry + DLQ 与顺序并发（零外部依赖）
 
-使用内置内存引擎 `contrib/messaging/memory`（与 Kafka 驱动实现同一套 Sender/Receiver SPI 和同构位点语义），不需要 Docker 或 Kafka 即可直接跑。
+使用内置内存驱动 `contrib/messaging/memory`（与 Kafka 驱动实现同一套 Sender/Receiver SPI 和同构位点语义），不需要 Docker 或 Kafka 即可直接跑。
 
 ## 运行
 
@@ -15,7 +15,7 @@ go run .
 - `o-poison-1` / `o-poison-2` 各尝试 3 次仍失败 → 投递到 `<原逻辑 topic>.DLT`（即逻辑名 `order.created.DLT`、物理名 `orders-dlt-v1`）→ DLQ 投递成功后才 Ack 原消息，**后续正常订单 `o-ok-3` 照常消费**，不被毒丸卡死；
 - 每条正常业务消息 `headers_total` 都是 **1**（只有你显式写的 `source: checkout`）——框架零自动 header 注入。
 
-处理完后按 `Ctrl+C` 优雅退出，观察 drain（等在途 handler）→ 提交位点/关 Receiver → 关 Publisher → 关 Broker 的完整收尾。
+处理完后按 `Ctrl+C` 优雅退出，观察排空（等在途 handler）→ 提交位点/关 Receiver → 关 Publisher → 关 Broker 的完整收尾。
 
 ## 接线要点（别踩坑）
 
@@ -35,7 +35,7 @@ go run .
    ├─ 某次成功 → Ack 原消息（一次）
    └─ 仍失败 → 交给 ErrorHandler（外层只调一次）：
         ├─ 默认 ErrorHandler：返回非 nil → 不 Ack，本订阅退出 → 默认 fail-fast 触发全应用关停
-        │     （日志里不确认位点，重启/重平衡后由引擎从上次提交位点重投 → 至少一次）
+        │     （日志里不确认位点，重启/重平衡后由驱动从上次提交位点重投 → 至少一次）
         └─ DLQErrorHandler（本示例）：把原消息（含 Key/原 Header/Payload 副本）发到死信 topic
               ├─ 死信发成功 → 返回 nil → 原消息 Ack，订阅继续
               └─ 死信发失败/死信逻辑 topic 未注册 → 返回非 nil → 原消息绝不 Ack，订阅失败退出
@@ -44,7 +44,7 @@ go run .
 配套选项：
 
 - `WithErrorIsolation(fn)`（可选）：开启订阅失败隔离——某条订阅彻底失败只停它自己、回调 `fn(topic, err)`，其他订阅继续；不传则默认 fail-fast。
-- **停机预算公式**：`ignite.WithShutdownTimeout` ≥ `DrainTimeout`（订阅级，默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。否则在 drain 窗口快结束时完成的 Ack 可能来不及在 `Receiver.Close` 中 Flush 提交。示例配置 `3s + 5s ≤ 12s` 保证宽裕。
+- **停机预算公式**：`ignite.WithShutdownTimeout` ≥ `InflightTimeout`（订阅级，默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。否则在排空窗口快结束时完成的 Ack 可能来不及在 `Receiver.Close` 中 Flush 提交。示例配置 `3s + 5s ≤ 12s` 保证宽裕。
 
 ## 切换到 Kafka
 

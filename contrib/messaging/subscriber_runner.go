@@ -19,7 +19,7 @@ var workerExitGrace = 5 * time.Second
 // 所有退出路径共享同一个停止顺序（物理约束：后端最终位点冲刷必须晚于窗口内的全部 Ack）：
 //  1. 取消 subCtx：Receiver 停止拉取，核心停止向 slot 投递新消息；
 //  2. worker 跳过一切尚未开始的排队消息（不处理、不 Ack，留给后端重启后重投）；
-//  3. 已开始执行的 handler 使用不含取消信号的 handlerCtx 继续运行，最长等 DrainTimeout
+//  3. 已开始执行的 handler 使用不含取消信号的 handlerCtx 继续运行，最长等 InflightTimeout
 //     （或外部 Shutdown 预算耗尽触发的 forceCtx）——超时则取消 handlerCtx；
 //  4. 之后才关闭 Receiver（内部：置 closing 使后续 Ack 失效 → 停泵 → 停周期提交 → 最终 Flush 连续前缀 → 关会话）；
 //  5. 有界等待 worker 与错误读取循环退出（防御忽略 ctx 的 handler 无限期拖住关停）。
@@ -32,7 +32,7 @@ func (m *Subscriptions) run(s *subscriber, runCtx, forceCtx context.Context) err
 	stopForce := context.AfterFunc(forceCtx, cancelHandlers)
 	defer stopForce()
 
-	// 启动竞态：还没调用 Receive 就已收到停止信号，直接关闭句柄退出，不启动引擎。
+	// 启动竞态：还没调用 Receive 就已收到停止信号，直接关闭句柄退出，不启动驱动。
 	if subCtx.Err() != nil || forceCtx.Err() != nil {
 		return m.closeHandleBounded(s.handle)
 	}
@@ -113,7 +113,7 @@ dispatch:
 				fail(fmt.Errorf("messaging: receiver for %s delivered a nil message", s.topic))
 				break dispatch
 			}
-			// 顺序派发以引擎能力声明为准，不信任未声明分区能力的 Receiver 的零值 Partition。
+			// 顺序派发以驱动能力声明为准，不信任未声明分区能力的 Receiver 的零值 Partition。
 			if !s.sub.partitioned {
 				msg.Partition = NoPartition
 			}
@@ -141,37 +141,37 @@ dispatch:
 		close(drained)
 	}()
 
-	// —— 排空窗口：在途 handler 不被普通停止信号打断，超过 DrainTimeout 或 forceCtx 才取消 handlerCtx ——
+	// —— 排空窗口：在途 handler 不被普通停止信号打断，超过 InflightTimeout 或 forceCtx 才取消 handlerCtx ——
 	var drainErr error
-	if s.sub.drainTimeout == 0 {
+	if s.sub.inflightTimeout == 0 {
 		// 显式零预算：若已全部完成则不报错；未完成则立即取消在途 handler。
 		select {
 		case <-drained:
 		default:
 			cancelHandlers()
 			if forceCtx.Err() == nil {
-				drainErr = fmt.Errorf("%w (drain timeout is 0)", ErrDrainTimeout)
+				drainErr = fmt.Errorf("%w (inflight timeout is 0)", ErrInflightTimeout)
 			}
 		}
 	} else {
-		timer := time.NewTimer(s.sub.drainTimeout)
+		timer := time.NewTimer(s.sub.inflightTimeout)
 		select {
 		case <-drained:
 			timer.Stop()
 		case <-timer.C:
 			cancelHandlers()
-			drainErr = fmt.Errorf("%w after %s", ErrDrainTimeout, s.sub.drainTimeout)
+			drainErr = fmt.Errorf("%w after %s", ErrInflightTimeout, s.sub.inflightTimeout)
 		case <-forceCtx.Done():
 			timer.Stop()
 			cancelHandlers()
-			// 外层 Shutdown 已因自身预算到期返回 ctx.Err()，这里不再重复报 drain timeout。
+			// 外层 Shutdown 已因自身预算到期返回 ctx.Err()，这里不再重复报 inflight timeout。
 		}
 	}
 
 	// —— 关键时序：先完成排空（或排空窗口结束），再关闭 Receiver 做最终位点提交 ——
 	closeErr := m.closeHandleBounded(s.handle)
 
-	// 有界等待 worker 真正退出与错误通道读完（防御 handler 忽略 ctx 或引擎违反通道关闭契约）。
+	// 有界等待 worker 真正退出与错误通道读完（防御 handler 忽略 ctx 或驱动违反通道关闭契约）。
 	select {
 	case <-drained:
 	case <-time.After(workerExitGrace):
@@ -224,7 +224,7 @@ func (d *slotter) slot(msg *Message) (int, error) {
 	switch d.ordering {
 	case OrderByPartition:
 		if msg.Partition < 0 {
-			return 0, errors.New("negative partition number")
+			return 0, errors.New("messaging: negative partition number")
 		}
 		return int(msg.Partition) % d.n, nil
 	case OrderByKey:

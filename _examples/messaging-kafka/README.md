@@ -30,7 +30,7 @@ CONFIG_FILE=config.yaml go run .
 EX_GROUP=another-worker EX_DLQ_GROUP=another-dlq go run .
 ```
 
-现象与 [`../messaging`](../messaging/) 内存示例一致：正常单成功、`flaky` 第 3 次成功、`poison` 重试耗尽进 DLQ、原消息才 Ack，框架零自动 header。观察完毕后按 `Ctrl+C` 优雅停机（排空在途 → `Receiver.Close` 做最终位点 Flush 并退组 → `pubs.Close` 关 Sender → `kc.Close` 关共享 Transport）。
+现象与 [`../messaging`](../messaging/) 内存示例一致：正常单成功、`flaky` 第 3 次成功、`poison` 重试耗尽进 DLQ、原消息才 Ack，框架零自动 header。观察完毕后按 `Ctrl+C` 优雅关停（排空在途 → `Receiver.Close` 做最终位点 Flush 并退组 → `pubs.Close` 关 Sender → `kc.Close` 关共享 Transport）。
 
 重复执行 `go run .` 时，消费组会从上次提交的位点继续读本轮新追加的消息；想清空位点重新演示，执行 `docker compose down -v` 后再 `docker compose up -d`（或换 `EX_GROUP`）。
 
@@ -41,7 +41,7 @@ EX_GROUP=another-worker EX_DLQ_GROUP=another-dlq go run .
 | `*kafka.Client`（共享 Transport/Dialer） | `Closer`（用户拥有） | 用户 | `ignite.WithClosers(kc, pubs)` 中写前面 |
 | `*messaging.Publishers`（接管 Sender） | `Closer` | 用户（`WithClosers`） | `ignite.WithClosers(kc, pubs)` 中写后面（LIFO 先关它） |
 | `*messaging.Subscriptions`（接管 Receiver） | `Unit` | 框架（`ignite.Run`） | 放进 `[]ignite.Unit{subs, ...}`，**不要**放 `WithClosers` |
-| 各个 `Receiver` 句柄 | 引擎句柄 | **`Subscriptions` 独有** | **绝不**单独放进 `WithClosers`（否则破坏“先 drain 后 Flush 位点再关连接”的顺序） |
+| 各个 `Receiver` 句柄 | 驱动句柄 | **`Subscriptions` 独有** | **绝不**单独放进 `WithClosers`（否则破坏“先排空后 Flush 位点再关连接”的顺序） |
 
 ## 4. 为什么消费者与生产者都不主动建 topic
 
@@ -66,7 +66,7 @@ $env:IGNITE_KAFKA_BROKERS="127.0.0.1:19092"; go test -race -v -run TestKafka ./.
 
 1. `Retry` 次数精确（正常 1 次、`flaky` 3 次、`poison` 各 3 次后进 DLQ）；
 2. 线上传输的消息零自动 header（`len(Headers) == 1`）；
-3. 优雅停机后通过 broker 管理 API `OffsetFetch` 直接核验：`order-worker` 与 `dlq-inspector` 两个消费组在所有分区上的已提交位点都已追平末端位点（证明 poison 已 Ack、停机 Flush 生效）。
+3. 优雅关停后通过 broker 管理 API `OffsetFetch` 直接核验：`order-worker` 与 `dlq-inspector` 两个消费组在所有分区上的已提交位点都已追平末端位点（证明 poison 已 Ack、停机 Flush 生效）。
 
 ## 清理
 
