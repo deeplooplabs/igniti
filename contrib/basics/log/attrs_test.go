@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	ignitelog "github.com/deeplooplabs/ignite/contrib/log"
+	ignitelog "github.com/deeplooplabs/ignite/contrib/basics/log"
 )
 
 func attrsEqual(a, b []slog.Attr) bool {

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/basics/health"
 	"github.com/deeplooplabs/ignite/contrib/clock"
-	"github.com/deeplooplabs/ignite/contrib/health"
 	"github.com/deeplooplabs/ignite/ignitetest"
 )
 

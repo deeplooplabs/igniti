@@ -34,7 +34,7 @@ func Named(name string, u Unit) Unit                      // 仅用于日志/事
 type Closer interface{ Close(ctx context.Context) error }
 func CloseFunc(fn func(ctx context.Context) error) Closer
 
-// —— 健康状态与检查注册表（HTTP 呈现层在 contrib/health）——
+// —— 健康状态与检查注册表（HTTP 呈现层在 contrib/basics/health）——
 type State int
 
 const (
@@ -143,7 +143,7 @@ func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式�
 
 - **unit 之间无序**（并发启动、并发 Shutdown）。需要顺序就分层表达：`unit → closer`。
 - 例：HTTP server 与 consumer 是 unit（并发停）；Bus 是 closer（在它们之后关）；DB 用 `defer`（最后关）。
-- 少数"必须等 A 进入运行态再启动 B"的场景用 `contrib/ordered` 组合子（见 §14），不进核心。
+- 少数"必须等 A 进入运行态再启动 B"的场景用 `contrib/basics/ordered` 组合子（见 §14），不进核心。
 
 ## 4. `Run` 的状态机
 
@@ -291,38 +291,38 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 - `Add(name, check) error`：显式注册，无接口断言自动收集。`name` 为空、`check` 为 nil、或与已有检查项**重名**时返回 `error`（不静默忽略、不重复注册；失败调用不污染注册表）。返回 `error` 不妨碍旧式 `h.Add("x", fn)` 语句写法（Go 允许忽略返回值）。
 - `State()`：当前状态（`StateStarting` → `StateRunning` → `StateDraining`）。通过内部 CAS 单调递增推进（`advance(to)` 只在 `to > cur` 时生效），**任何并发交错或重复 `Run` 复用同一个 `Health` 都不会让状态从 `Draining` 回退到 `Running`**。
 - `Check(ctx) error`：并发执行全部 check（每个 check 独立 goroutine，`panic` 被 recover 为含堆栈的错误），按**注册顺序**把非 nil 错误包成 `"<name>: <err>"` 做 `errors.Join`（聚合顺序确定，不受 goroutine 完成先后影响）。
-- `Report(ctx) map[string]error`：与 `Check` 同一套并发执行逻辑，返回非 nil 的 `map[检查名]结果`（通过的项值为 `nil`；因为 `Add` 禁止重名，map key 不会互相覆盖）。供需要结构化逐项输出的调用方使用（如 `contrib/health` 的 `checks` 字段）。
+- `Report(ctx) map[string]error`：与 `Check` 同一套并发执行逻辑，返回非 nil 的 `map[检查名]结果`（通过的项值为 `nil`；因为 `Add` 禁止重名，map key 不会互相覆盖）。供需要结构化逐项输出的调用方使用（如 `contrib/basics/health` 的 `checks` 字段）。
 
 **`Check` / `Report` 的共同 ctx 契约（防卡死兜底）**：核心不内置超时策略，但**严格响应调用方 `ctx` 的取消与超时**。所有检查 goroutine 把结果写入**容量为 `len(checks)` 的带缓冲 channel**；主流程在「全部收齐」与「`ctx.Done()`」之间 select，且命中 `ctx.Done()` 时会先非阻塞排空已到达的结果，再把**仍未返回的检查项**标记为 `"<name>: <ctx.Err()>"` 后立即返回。
-- 因此即使某个业务 check 函数**完全无视 `ctx` 死循环/死锁**，`Check`/`Report`/`contrib/health.ReadinessHandler` 也照样按预算返回，不会因为 `wg.Wait()` 裸等而永久挂起。
+- 因此即使某个业务 check 函数**完全无视 `ctx` 死循环/死锁**，`Check`/`Report`/`contrib/basics/health.ReadinessHandler` 也照样按预算返回，不会因为 `wg.Wait()` 裸等而永久挂起。
 - 边界说明：那个死锁的检查 goroutine 本身无法被 Go 强制杀死，但它写 channel 不会阻塞（有缓冲），不会在 `Check` 返回后造成额外的发送阻塞或堆积。
 
-呈现层在 `contrib/health`：
+呈现层在 `contrib/basics/health`：
 
 | 端点 | 200 条件 | 说明 |
 |---|---|---|
 | `health.LivenessHandler(h)` | 恒 200 | 只反映进程存活，**绝不调用业务 check** |
 | `health.ReadinessHandler(h, opts...)` | `State() == StateRunning` 且 `Report(ctx)` 全部通过 | `starting` / `draining` / 任一 check 失败或超时 → 503；超时预算由 `WithCheckTimeout`（默认 2s）给出 |
 
-`contrib/health` 响应体（`status` 取 `ok|starting|draining|unhealthy`）：
+`contrib/basics/health` 响应体（`status` 取 `ok|starting|draining|unhealthy`）：
 - 通过：`{"status":"ok","checks":{"postgres":"ok"}}`（无检查项时 `checks` 字段省略）
 - 失败：`{"status":"unhealthy","checks":{"postgres":"connection refused","redis":"ok"}}`（未在超时前完成的项值为 `... context deadline exceeded`）
 - 未运行/摘流：`{"status":"starting"}` / `{"status":"draining"}`（不跑业务 check）
 
-不用 `contrib/health` 也完全可以：自己读 `h.State()` + `h.Check(ctx)` / `h.Report(ctx)` 就能接 gRPC health、Prometheus、Consul。
+不用 `contrib/basics/health` 也完全可以：自己读 `h.State()` + `h.Check(ctx)` / `h.Report(ctx)` 就能接 gRPC health、Prometheus、Consul。
 
 `Health` 与 `Run` 通过 `WithHealth` 绑定；不传则 `Run` 不接触任何健康状态，应用也完全可以不要健康端点。
 
-## 7. 参考适配器：`contrib/http`
+## 7. 参考适配器：`contrib/basics/http`
 
-**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitehttp "github.com/deeplooplabs/ignite/contrib/http"`；包内实现用 `nethttp` 引用标准库）。
+**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"`；包内实现用 `nethttp` 引用标准库）。
 
 类型命名与构造函数约定（`contrib/grpc` 未来同样遵守）：
 - 适配器类型叫 **`Unit`** 而不叫 `Server` —— 避免 `http.Server` / `grpc.Server` 被误认成标准库或官方包的类型；
 - 构造函数统一 **`New(srv, ln) *Unit`**（包名已表达技术栈，不需要 `NewServer`/`NewUnit` 之类重复词）。
 
 ```go
-package http // github.com/deeplooplabs/ignite/contrib/http
+package http // github.com/deeplooplabs/ignite/contrib/basics/http
 
 import (
 	"context"
@@ -367,7 +367,7 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 3. 在途工作若必须完成 → `context.WithoutCancel(ctx)` 自己持有，在 `Shutdown` 里等。
 4. `Shutdown`：处理与 `Run` 并发交错；框架保证每个传入元素恰好调用一次（不要求幂等，同一实例勿重复传入 `units`）；尊重 ctx 预算，耗尽要强制收尾并报错。收尾逻辑只放在 `Shutdown` 或 `Run` 取消分支的一处，不重复释放。
 5. 被动资源：实现 `Close(ctx) error`，交给 `WithClosers`（按注册逆序关闭，即与构造顺序相反）或直接在 `run()` 里 `defer`。
-6. 顺序：unit 之间并发无序，要顺序就分层（unit → closer），或用 `contrib/ordered`。
+6. 顺序：unit 之间并发无序，要顺序就分层（unit → closer），或用 `contrib/basics/ordered`。
 7. 多任期（Leader Election）：包装成函数，每任期**新调用一次** `Run`，不复用一次性对象。
 8. 日志：构造函数注入 `*slog.Logger`，不要 `slog.SetDefault`。
 
@@ -390,21 +390,21 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 | — | 运行单元命名 | `Unit`（拒绝 `Actor` / `Service` / `Task` / `Runner`） |
 | — | 入口签名 | `Run(ctx, units []Unit, opts ...Option)` —— 函数式选项能区分"未设置"与"显式 0"，避免 lynx `Timeout=0` 折叠成默认值的歧义 |
 | — | 预算模型 | 停止 `ShutdownTimeout`(10s) 与关资源 `CloseTimeout`(5s) 独立；drain 拆为 `DrainTimeout`（传播窗口，默认 0，仅优雅路径等待）+ `DrainFuncTimeout`（drain 函数预算，默认 3s），两者并行，阶段上界为 `max(...)`；所有 timeout Option 显式 `0` 生效、负数忽略 |
-| — | `Health` | 状态 + check 注册表留核心（`Add` 返回 error 防重名/空值、`Check` + `Report` 均严格响应 ctx 超时、状态 CAS 单调不回退），`Liveness`/`Readiness` handler 移出到 `contrib/health`（输出逐项 `checks`） |
+| — | `Health` | 状态 + check 注册表留核心（`Add` 返回 error 防重名/空值、`Check` + `Report` 均严格响应 ctx 超时、状态 CAS 单调不回退），`Liveness`/`Readiness` handler 移出到 `contrib/basics/health`（输出逐项 `checks`） |
 | — | `Unit.Shutdown` 幂等 | **不要求幂等**：框架对每个传入元素恰好调用一次 `Shutdown`（同一实例不要在 `units` 里重复传）；组件需处理与 `Run` 并发交错，收尾逻辑只写一处 |
 | — | 启动前 `ctx` 已取消 | `Run` 立即返回 `ctx.Err()`，不启动任何 unit、不改健康状态、不发事件 |
-| — | `HTTP` 适配器 | 移出核心 → `contrib/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
+| — | `HTTP` 适配器 | 移出核心 → `contrib/basics/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
 | — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
 | — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
-| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）合并进核心扩展 module `contrib`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
+| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）合并进核心扩展 module `contrib/basics`；`clock` 作为被多个独立模块引用的纯标准库基础件单独拆成零依赖 module；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`）各自独立 `go.mod`（见 §12） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
 | D1 | `config` / `messaging` 归属 | 都进 `contrib/`（`contrib/config`、`contrib/messaging`） |
-| D2 | 顺序启动 | 做 `contrib/ordered` |
+| D2 | 顺序启动 | 做 `contrib/basics/ordered` |
 | D3 | 时间接缝 | 做 `contrib/clock`（接口 + **公开** Fake） |
 | D4 | 测试辅助 | 做 `ignitetest`（放仓库根目录：它是核心的测试配套，不是外部集成） |
-| D5 | 有意削减 | 配置动态更新**保留**，改为 `contrib/config` 的 `Store[T]` 快照模型（见 CONFIG.md）；生命周期事件**保留**，改为同步 sink（见 §13）；Wire 支持**保留**为 `contrib/wire`；其余（全局槽、`AppContext`、`lynxtest` L1 fake、键级配置查找）确认削减 |
+| D5 | 有意削减 | 配置动态更新**保留**，改为 `contrib/config` 的 `Store[T]` 快照模型（见 CONFIG.md）；生命周期事件**保留**，改为同步 sink（见 §13）；Wire 支持**保留**为 `contrib/basics/wire`；其余（全局槽、`AppContext`、`lynxtest` L1 fake、键级配置查找）确认削减 |
 | — | `Plan` 装配器 | **不引入**。它不解锁任何新能力（`[]Unit` + `[]Option` 全能表达），却是第二条入口路径，且把配置从"一个调用点可见"退化为"分散在各处的 `p.Add`/`p.Drain`/`p.Check`"——与第一条硬规矩冲突，也与反对胖 App 的论证自相矛盾。**约定**：模块只贡献 `[]ignite.Unit`；跨切面的三件事（健康检查、摘流动作、closers）集中在装配点显式列出。迁移示例见 [MIGRATION.md](./MIGRATION.md) |
 
 ## 11. 与 oklog/run 的关系
@@ -442,15 +442,15 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 │                      每个子目录各自独立 go.mod（module path == 目录路径，只 require 自己用到的模块）；
 │                      _ 前缀使根 module ./... 天然忽略它们，hack/test.sh 自动发现并逐模块测试
 └─ contrib/
-   ├─ go.mod           module github.com/deeplooplabs/ignite/contrib（核心扩展 module）
-   │                   require：仅核心 ignite（零第三方）
-   ├─ http/            *http.Server → Unit 适配器（package http）   ┐
-   ├─ health/          Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
-   ├─ web/             HTTP 日常件：中间件链 + JSON/Decode/Problem/Handle + NewServer + MountHealth（import 核心）
-   ├─ ordered/         顺序启动组合子（不 import 核心）              │
-   ├─ debug/           pprof + /loglevel（slog.LevelVar）+ /version   │
-   ├─ log/             slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心）
-   ├─ wire/            Cleanup 幂等关闭适配器（不 import 核心）       ┘
+   ├─ basics/         module github.com/deeplooplabs/ignite/contrib/basics（核心扩展 module）
+   │  │                require：仅核心 ignite（零第三方）
+   │  ├─ http/         *http.Server → Unit 适配器（package http）   ┐
+   │  ├─ health/       Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
+   │  ├─ web/          HTTP 日常件：中间件链 + JSON/Decode/Problem/Handle + NewServer + MountHealth（import 核心）
+   │  ├─ ordered/      顺序启动组合子（不 import 核心）              │
+   │  ├─ debug/        pprof + /loglevel（slog.LevelVar）+ /version   │
+   │  ├─ log/          slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心）
+   │  └─ wire/         Cleanup 幂等关闭适配器（不 import 核心）       ┘
    ├─ clock/           独立 module（go.mod）：时间接缝 + 公开 Fake（require 空）
    │                   └─ 独立原因：被 schedule / cluster require，拆出后它们不必 require 整个扩展 module
    ├─ config/          独立 module（go.mod）：require yaml.v3
@@ -467,18 +467,18 @@ ignite/                module github.com/deeplooplabs/ignite（核心 + ignitete
 **module 切分规则（4 条硬规矩）**：
 
 1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
-   - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）→ 合并进 `contrib` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
+   - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`）→ 合并进 `contrib/basics` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
    - **被多个独立 module 共用的纯标准库基础件（如 `clock`）单独拆成零依赖 module**：否则 `schedule` / `cluster` 为了引一个 `Clock` 接口就得 `require` 整个扩展 module（连带核心版本），徒增耦合。
    - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
-2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/http` 属于 module `.../ignite/contrib`，import path 就是 `.../ignite/contrib/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
+2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/basics/http` 属于 module `.../ignite/contrib/basics`，import path 就是 `.../ignite/contrib/basics/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../ignite/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
    - 实测教训：只写 `use` 不够 —— `use` 声明主模块，但 MVS 在模块图里仍会按 `require` 的版本号去远端拉 `go.mod`（未发布版本直接失败）；而不带版本号的 `replace` 在 `go.work` 里也不合法（Go 会拒绝"对 workspace 模块的所有版本替换"）。
 4. **`go` 指令只写主.次版本**（`go 1.25`），不写 patch 版本（避免 lynx 全部 `go 1.26.5` 那种"强制所有用户升级工具链"的效果）。
 
 **tag 与发布规则**：
 
-- **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib` 扩展打 `contrib/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
-- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
+- **子目录 module 的 tag 必须带目录前缀**：核心 `ignite` 打 `vX.Y.Z`；`contrib/basics` 扩展打 `contrib/basics/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
+- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/basics` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
 - **`require` 是最低版本，不是锁定**：子模块 `require ignite v0.1.0` 不会阻止用户用 `ignite v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 ignite 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
@@ -535,21 +535,21 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitStopped`）只
 
 | 包 | 核心 API | 说明 |
 |---|---|---|
-| `contrib/ordered` | `ordered.New(name string, units ...Unit) *ordered.Group` | 顺序启动（前一个 `Ready()` 关闭后才启动下一个；未实现可选接口 `Ready() <-chan struct{}` 则视为"已调用 `Run`"），**逆序** `Shutdown`，共享框架给的 `sctx` 预算。文档写明：这是唯一一处"顺序"语义，且串行 Shutdown 下前一个吃光预算会影响后一个 |
+| `contrib/basics/ordered` | `ordered.New(name string, units ...Unit) *ordered.Group` | 顺序启动（前一个 `Ready()` 关闭后才启动下一个；未实现可选接口 `Ready() <-chan struct{}` 则视为"已调用 `Run`"），**逆序** `Shutdown`，共享框架给的 `sctx` 预算。文档写明：这是唯一一处"顺序"语义，且串行 Shutdown 下前一个吃光预算会影响后一个 |
 | `contrib/clock` | `clock.Clock{ Now() time.Time; After(d) <-chan time.Time }`、`clock.Real`、`clock.Fake`（`Advance`） | 与 lynx 同形状（消费方是 cluster 租约续约、registry stale 判定、schedule）；Fake 必须**公开**（lynx 放在 `internal/clock` 是缺陷） |
-| `contrib/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
+| `contrib/basics/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`FileSource`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
 | `contrib/messaging`（独立 module，含子包 `memory`） | `Topic`（`NewTopic(logical, physical)` 固定双参）、`Publishers`（`Close(ctx)`）/`Publisher`（`Publish`/`MarshalAndPublish`）、`Subscriptions`（`Run`/`Shutdown`，`Subscribe` 只返回 `error`）、`Sender`/`Receiver` 泵 SPI、`SubscribeTyped`/`HandleTyped`、`Retry`/`DLQErrorHandler` | **分层契约自建（不 import 也不依赖私有 `messaging-go`）**：详见 [MESSAGING.md](./MESSAGING.md)。`Group` 在 `Receiver` 配置固定（无 `WithGroup`/跨调用合并 fanout），一个逻辑 topic 一条订阅；引擎只产出无缓冲单流并绑单方法 `Acknowledger`；核心 runner 负责 `WithConcurrency`/`OrderAuto/Key/Partition` 派发（纯背压，无 `OverflowDrop`）、先排空后关 `Receiver`、`AckAuto/AckManual`（仅 `Ack` 无 `Nack`）+ `Retry` 中间件 + `ErrorHandler`（默认失败不 Ack 停订阅保至少一次）；公开哨兵仅 6 个（其余返回带上下文普通 error）；零第三方、零根包 require（结构化满足 `Unit`/`Closer`），不提供自动写 header 开关、不写 `slog.Default`；`memory` 子包实现与 Kafka 同构的组位点/连续确认/重投语义 |
 | `contrib/messaging-kafka`（独立 module） | `kafka.NewClient(Config, ...)`（`Client.Close(ctx)`/`Ping(ctx)`）、`client.NewSender(ProducerConfig)`、`client.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`，导入路径 `github.com/deeplooplabs/ignite/contrib/messaging-kafka`，建议显式 `import kafka "..."`）。显式 `Client` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；`Tracker` 连续已确认前缀 + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算（消费者绝不主动 `CreateTopics`，`ConsumerConfig` 无自动建 topic 字段；生产端 `AllowAutoTopicCreation` 为普通 `bool` 默认 false）；已通过 Docker 真实 Kafka 3.8.1 集成测试（`hack/kafka-it.sh`） |
-| `contrib/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
-| `contrib/web`（扩展 module 内） | `Chain(h, mws...)`、`Middleware`、`RequestID()`/`RequestIDFromContext(ctx)`、`AccessLog(logger)`、`Recover(logger)`、`MaxBody(n)`、`Timeout(d)`、`JSON(w, status, v)`、`Decode(r, dst)`、`Problem`/`Errorf`/`DefaultErrorMapper`/`ErrorMapper`、`Handler`/`Handle(fn, opts...)`（`WithErrorMapper`/`WithHandlerLogger`）、`NewServer(handler, opts...)`（`WithReadHeaderTimeout`/`WithReadTimeout`/`WithWriteTimeout`/`WithIdleTimeout`）、`MountHealth(mux, h)` | 标准库 `net/http` 形状（`Middleware` 即 `func(http.Handler) http.Handler`，零第三方，可与 chi/otelhttp 等混用）；`Chain` 首个参数最外层、nil 中间件跳过；`Problem` 为 RFC 9457 `application/problem+json` 且实现 `error`；`Decode` 严格（未知字段/多值/空体拒绝，不查 Content-Type、不设上限——上限用 `MaxBody`，超限→413）；`DefaultErrorMapper`：`*Problem` 原样、`*http.MaxBytesError`→413、`context.DeadlineExceeded`→504、其余→500 且不泄漏 detail（`Handle` 记 5xx 原始 error 日志，已写响应则不再改写）；`Timeout` 同标准库 `TimeoutHandler` 缓冲整响应、超时写 503 Problem、`d<=0` 透传，不支持 Flusher/Hijacker（流式/WebSocket 路由别套）；`Recover` 已写响应时记日志后重 panic `http.ErrAbortHandler`；`NewServer` 默认 `ReadHeaderTimeout=10s`/`IdleTimeout=120s`、nil handler→404；`MountHealth` 挂 `GET /healthz/live` 与 `GET /healthz/ready`；不造路由器、不做绑定校验/鉴权/限流、不读全局 |
-| `contrib/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
+| `contrib/basics/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
+| `contrib/basics/web`（扩展 module 内） | `Chain(h, mws...)`、`Middleware`、`RequestID()`/`RequestIDFromContext(ctx)`、`AccessLog(logger)`、`Recover(logger)`、`MaxBody(n)`、`Timeout(d)`、`JSON(w, status, v)`、`Decode(r, dst)`、`Problem`/`Errorf`/`DefaultErrorMapper`/`ErrorMapper`、`Handler`/`Handle(fn, opts...)`（`WithErrorMapper`/`WithHandlerLogger`）、`NewServer(handler, opts...)`（`WithReadHeaderTimeout`/`WithReadTimeout`/`WithWriteTimeout`/`WithIdleTimeout`）、`MountHealth(mux, h)` | 标准库 `net/http` 形状（`Middleware` 即 `func(http.Handler) http.Handler`，零第三方，可与 chi/otelhttp 等混用）；`Chain` 首个参数最外层、nil 中间件跳过；`Problem` 为 RFC 9457 `application/problem+json` 且实现 `error`；`Decode` 严格（未知字段/多值/空体拒绝，不查 Content-Type、不设上限——上限用 `MaxBody`，超限→413）；`DefaultErrorMapper`：`*Problem` 原样、`*http.MaxBytesError`→413、`context.DeadlineExceeded`→504、其余→500 且不泄漏 detail（`Handle` 记 5xx 原始 error 日志，已写响应则不再改写）；`Timeout` 同标准库 `TimeoutHandler` 缓冲整响应、超时写 503 Problem、`d<=0` 透传，不支持 Flusher/Hijacker（流式/WebSocket 路由别套）；`Recover` 已写响应时记日志后重 panic `http.ErrAbortHandler`；`NewServer` 默认 `ReadHeaderTimeout=10s`/`IdleTimeout=120s`、nil handler→404；`MountHealth` 挂 `GET /healthz/live` 与 `GET /healthz/ready`；不造路由器、不做绑定校验/鉴权/限流、不读全局 |
+| `contrib/basics/http`（扩展 module 内） | `ignitehttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
 | `contrib/grpc`（独立 module） | `ignitegrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Run` 调 `Serve`（归一化 `ErrServerStopped`）；`Shutdown` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Shutdown` 的 ctx 决定优雅预算，重复/并发幂等 |
 | `contrib/schedule`（独立 module） | `schedule.New(opts...)`、`s.Cron(spec, fn, taskOpts...)`、`s.Every(d, fn, ...)`、`Remove(id)` | `Scheduler` 本身是 Unit（一次 Run）；无 `Init`；任务 ctx 派生自 Run 的 ctx（Shutdown 先停触发 → 取消任务 ctx → 在预算内等在途）；`WithExclusive` 本实例跳过重叠、`WithLock(Locker, key)` 显式跨实例互斥；cron 解析用 `robfig/cron/v3`（零传递依赖），时间源用 `clock.Clock`（Fake 可确定性测试） |
 | `contrib/registry`（独立 module） | `NewRegistrar(backend, inst, opts...)`（`Run`/`Shutdown` + `Deregister(ctx)`）、`Backend`/`Discovery`/`Watcher`、`NewMemory()` | Registrar 本身是 Unit；注销幂等且 `WithDrain(reg.Deregister)` 与 `Shutdown` 共享同一次执行，注销开始后立刻停发心跳；`inst.Addr` 装配时给定（提前 Listen，无轮询）；`Backend` 显式要求 Register/Deregister 幂等 |
 | `contrib/cluster`（独立 module） | `NewSingleton(name, elector, term TermFunc, opts...)`、`Elector`/`Lease` 接口、`NewMemoryElector(...)`（含 TTL 与 fencing） | Singleton 是 Unit。每次当选**全新调用** `term(termCtx)`（局部状态天然全新，杜绝跨任期 `doneOnce`/`taskCtx` 残留）；丢租约先取消 termCtx **并 join 任期退出**再竞选，结构上消除脑裂双跑；term 自然返回 nil → 释放租约并返回 nil；panic recover 成错误；Shutdown 有预算上界 |
-| `contrib/debug`（扩展 module 内） | `debug.New(opts...) http.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
-| `contrib/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`；`Closer{F}` 不 import 核心、结构化满足 `ignite.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitelog` |
+| `contrib/basics/debug`（扩展 module 内） | `debug.New(opts...) http.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
+| `contrib/basics/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`；`Closer{F}` 不 import 核心、结构化满足 `ignite.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitelog` |
 | `ignitetest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 `Event`（`Sink`/`All`/`Kinds`/`Wait`/`Reset`）供顺序断言；包内已含自测 |
 
 `ignitetest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
-	"github.com/deeplooplabs/ignite/contrib/health"
+	"github.com/deeplooplabs/ignite/contrib/basics/health"
 )
 
 // 默认服务器超时：ReadHeaderTimeout 只约束请求头读取（防 Slowloris），
@@ -61,7 +61,7 @@ func WithIdleTimeout(d time.Duration) ServerOption {
 //   - IdleTimeout = DefaultIdleTimeout（120s）；
 //   - ReadTimeout / WriteTimeout 默认 0（不限制）。
 //
-// 返回的仍是标准 *http.Server，继续用 net.Listen 提前绑定端口 + contrib/http 的 New(srv, ln)
+// 返回的仍是标准 *http.Server，继续用 net.Listen 提前绑定端口 + contrib/basics/http 的 New(srv, ln)
 // 交给 ignite.Run 管理生命周期；本函数不启动服务、不读环境变量、不设 Addr。
 func NewServer(handler http.Handler, opts ...ServerOption) *http.Server {
 	if handler == nil {
@@ -90,7 +90,7 @@ const (
 //   - GET LivenessPath  → health.LivenessHandler(h)
 //   - GET ReadinessPath → health.ReadinessHandler(h)（默认 2s 检查预算）
 //
-// 需要自定义路径或检查预算时直接调用 contrib/health 的两个 Handler 自行注册。
+// 需要自定义路径或检查预算时直接调用 contrib/basics/health 的两个 Handler 自行注册。
 // mux 或 h 为 nil 会在调用时 panic（装配期尽快暴露错误）。
 func MountHealth(mux *http.ServeMux, h *ignite.Health) {
 	if mux == nil {

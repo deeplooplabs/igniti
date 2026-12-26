@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/ignite"
+	"github.com/deeplooplabs/ignite/contrib/basics/debug"
+	"github.com/deeplooplabs/ignite/contrib/basics/health"
+	ignitehttp "github.com/deeplooplabs/ignite/contrib/basics/http"
 	"github.com/deeplooplabs/ignite/contrib/config"
-	"github.com/deeplooplabs/ignite/contrib/debug"
-	"github.com/deeplooplabs/ignite/contrib/health"
-	ignitehttp "github.com/deeplooplabs/ignite/contrib/http"
 )
 
 // Config 是可热改配置（端口等静态项改了也不生效，需重启进程）。
@@ -66,7 +66,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// LevelVar 显式接线：同时传给 slog.HandlerOptions 与 contrib/debug，运维端点改级别直接作用到业务 logger。
+	// LevelVar 显式接线：同时传给 slog.HandlerOptions 与 contrib/basics/debug，运维端点改级别直接作用到业务 logger。
 	lv := new(slog.LevelVar)
 	lv.Set(slog.LevelInfo)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
