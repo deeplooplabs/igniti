@@ -29,9 +29,49 @@ cfg, err := config.Load(Config{HTTPAddr: ":8080", Timeout: 5 * time.Second}, con
 
 - 优先级只有一句：**代码字面量默认值 < YAML 文件 < 环境变量**；命令行参数由 `main` 解析后显式覆盖。
 - 未知配置文件键报错（`yaml.Decoder.KnownFields(true)`，原生能力，不需要 400 行反射 walker）；**未知环境变量不检查**（容器里有一堆系统变量，语义不同）。
-- 环境变量写完整名 `env:"APP_HTTP_ADDR"`，可直接全局搜索定位；没有 `SetEnvPrefix` + key replacer 拼双下划线的坑。
-- 必填项写 `env:"APP_KAFKA_BROKERS,required"`，缺失时 `Load` 返回 `config: env APP_KAFKA_BROKERS is required`；切片字段的环境变量用逗号分隔。
 - 加载是 `Run` 之前的纯函数；结果不可变，传给各构造函数。
+
+### 环境变量的两个入口
+
+两种语义，互补而不是替代。都默认开启，`config.WithoutEnv()` 一起关闭。
+
+| | `env` tag：变量覆盖键 | YAML 占位符：文件引用变量 |
+|---|---|---|
+| 写法 | 字段上 `env:"APP_HTTP_ADDR"` | 文件值里 `${APP_HTTP_ADDR}`、`${APP_HTTP_ADDR:-:8080}` |
+| 没有配置文件（`WithFile("")`） | **可用** | 不可用（占位符只能长在文件的值里） |
+| 文件省略的键 | **可被环境变量补上** | 不可用 |
+| 值内组合 | 不可（变量必须带整个值） | **可用**：`dsn: postgres://app:${PGPASSWORD}@db/app` |
+| 变量 → 键的映射对运维可见 | 要读 Go tag | 就在 YAML 里 |
+| 写错变量名 | 静默不生效（未知环境变量不检查） | **加载报错**，带行号 |
+| 格式 | YAML / JSON | 仅 YAML |
+
+**`env` tag**
+
+- 写完整名，可直接全局搜索定位；没有 `SetEnvPrefix` + key replacer 拼双下划线的坑。
+- 必填项写 `env:"APP_KAFKA_BROKERS,required"`，缺失时 `Load` 返回 `config: env APP_KAFKA_BROKERS is required`；切片字段的环境变量用逗号分隔。
+- 指针标量（`*int` / `*bool`）：环境变量一旦设置就新分配指针 —— 非 nil 即"显式设置"，不穿透写默认值里可能被共享的旧目标。
+- 指针块（`*BatchingConfig` 这类"存在即开启"的块）：只在块已非 nil（文件或默认值种下）时覆盖块内带 tag 的叶子；**nil 块不会被环境变量凭空激活**。
+
+**YAML 占位符**
+
+```yaml
+database:
+  dsn: postgres://app:${PGPASSWORD}@db:5432/app  # 值内组合；未设置 → 报错
+server:
+  addr: ${SERVER_ADDR}             # 裸值：按展开后的文本判定类型（8080 是整数）
+  timeout: ${SERVER_TIMEOUT:-30s}  # 未设置或为空串 → 默认值
+  name: "${SERVER_NAME}"           # 带引号：一定是字符串（即使是 8080 / null）
+  password: ${PGPASSWORD}          # 变量值里的 ": "、" #"、"[" 原样保留
+```
+
+- 展开发生在 YAML 解析**之后**、按节点进行，不是对原文做文本替换：密码里的 `#` 不会被当注释吃掉；裸值只重新判定类型，不会重新解析语法。
+- 只展开**值**，不展开键（键变了结构就变了）。别名指向的节点只展开一次；环境变量的值里即使有 `${...}` 也原样保留，不会被再次展开。
+- `${VAR}` 未设置报错：`config: parse config.yaml: line 7: env PGPASSWORD is not set (use ${PGPASSWORD:-default} to provide a fallback)` —— 绝不静默变成空字符串（空值在 YAML 里是 null，会把非指针标量清成零值）。
+- `${VAR:-default}`：未设置**或为空串**时取默认值（与 shell 一致）；`${VAR:-}` 表示允许为空。占位符到配对的 `}` 结束，不支持嵌套。变量名只允许字母、数字、下划线。
+- `$${VAR}` 转义为字面量 `${VAR}`。
+- 流式集合（`[...]` / `{...}`）里的占位符必须加引号：`["${PORT}"]`。裸写的 `[${PORT}]` 不是合法 YAML（`{` 会开一个流式映射），解析阶段就失败。
+- 未设置的变量、未知键、类型错误，报的行号都是**原文**的行号。
+- 动态配置的 `YAMLDecoder` 走同一套规则。`WithoutEnv()` 下文件里出现占位符直接报错：文件已声明依赖环境，不能静默留成字面量。
 
 ## 3. 动态配置：`Store[T]`
 
@@ -61,7 +101,7 @@ func WithOnError(fn func(error)) FileOption      // 出错时的额外回调；W
 func WithLogger(l *slog.Logger) FileOption        // 记 Warn 日志的 logger；未注入（nil）读 slog.Default()
 // etcd / consul / k8s ConfigMap 各自实现 Source
 
-// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错）。
+// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错；值里的 ${VAR} 占位符按 §2 的规则展开）。
 func YAMLDecoder[T any]() func([]byte) (T, error)
 
 // WatchUnit 把"监听来源 + 解码 + 校验 + 替换"包成一个 igniti.Unit。

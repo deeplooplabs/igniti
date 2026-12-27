@@ -15,7 +15,10 @@ CONFIG_FILE=config.yaml go run .
 # Windows PowerShell:
 # $env:CONFIG_FILE="config.yaml"; go run .
 
-# 环境变量覆盖（env tag 写完整变量名）
+# YAML 值里的占位符（文件引用变量）：config.yaml 的 greeting 写的是 "hello from ${EX_GREETING_SOURCE:-config.yaml}"
+CONFIG_FILE=config.yaml EX_GREETING_SOURCE=staging go run .   # /hello → {"message":"hello from staging"}
+
+# 环境变量覆盖（env tag 写完整变量名，没有配置文件也能用）
 EX_HTTP_ADDR=127.0.0.1:8081 go run .
 ```
 

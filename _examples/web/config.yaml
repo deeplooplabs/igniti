@@ -1,4 +1,5 @@
 http_addr: "127.0.0.1:18080"
 ops_addr: "127.0.0.1:19091"
 drain_timeout: 2s
-greeting: "hello from config.yaml"
+# 值里可写 ${VAR} / ${VAR:-默认值} 占位符（只展开值、不展开键）；未设置的 ${VAR} 会让 Load 报错。
+greeting: "hello from ${EX_GREETING_SOURCE:-config.yaml}"

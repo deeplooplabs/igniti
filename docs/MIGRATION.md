@@ -206,6 +206,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `lynx.NewRunner(setup, opts...)` | 普通 `main` + `run(ctx)` |
 | `setup(app lynx.App) error` | `run()` 里的普通代码，控制权在你手里 |
 | `app.Config().Unmarshal(&cfg)` / `GetString` | `config.Load(defaults, opts...)`（泛型，`T` 按值返回） |
+| `c.SetEnvPrefix("LYNX")` / `c.AutomaticEnv()` / `c.BindEnv("addr", "LYNX_ADDR")` | 字段 tag `env:"APP_HTTP_ADDR"`（变量覆盖键，没有文件也能用）；YAML 值里 `${VAR}` / `${VAR:-默认值}` 占位符（值内组合，未设置报错）。不做前缀拼接与 key replacer，见 [CONFIG.md](./CONFIG.md) §2 |
 | `app.Register(svc...)` | 收集 `[]igniti.Unit` 传给 `igniti.Run` |
 | `app.RegisterFactory` / `ServiceFactory` | 普通 `for` 循环 |
 | `app.OnPreStart` / `OnPostStart` | `igniti.Run` 之前的同步代码（迁移、预热） |

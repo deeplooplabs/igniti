@@ -1,16 +1,12 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Source 是配置来源抽象：阻塞监听，变更时把完整原文交给 apply。
@@ -168,13 +164,11 @@ func (w *Watcher[T]) apply(raw []byte) error {
 	return nil
 }
 
-// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错）。
+// YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错，值里的 ${VAR} 占位符按 Load 的规则展开）。
 func YAMLDecoder[T any]() func([]byte) (T, error) {
 	return func(raw []byte) (T, error) {
 		var v T
-		dec := yaml.NewDecoder(bytes.NewReader(raw))
-		dec.KnownFields(true)
-		if err := dec.Decode(&v); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeYAML(raw, &v, true); err != nil {
 			return v, fmt.Errorf("config: parse yaml: %w", err)
 		}
 		return v, nil

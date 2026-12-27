@@ -150,7 +150,7 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 
 | 路径 | 第三方依赖 | 内容 |
 |---|---|---|
-| `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `NewFileSource` / `YAMLDecoder` |
+| `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量：`env:"APP_X"` tag 覆盖键 + YAML 值内 `${VAR}` / `${VAR:-默认值}` 占位符）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `NewFileSource` / `YAMLDecoder` |
 | `contrib/messaging`（含 `memory` 子包） | 无（不 require 核心） | `Topic`（逻辑/物理固定双参）、`Publishers`/`Publisher`、`Subscriptions`（本身即 `Unit`）、`Sender`/`Receiver` 泵 SPI、Ack 协议 + `Retry`/`ErrorHandler`/`DLQ`、`SubscribeTyped`/`HandleTyped`、取消后等在途的 `WithInflightTimeout`；`memory` 为与 Kafka 同构的内存驱动 |
 | `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Broker`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Broker.NewSender` / `NewReceiver`、连续前缀位点同步提交与关停前 Flush；消费者不主动建 topic |
 | `contrib/grpc` | `google.golang.org/grpc` | 包名 `grpc`：`New(srv, ln) *Unit`，`Serve` / `GracefulStop`，预算耗尽强制 `Stop` |
