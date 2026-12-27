@@ -107,7 +107,8 @@ func resolveConfig(cfg Config) (Config, error) {
 // 返回的 Flushable 选取顺序：
 //  1. build 返回的 handler 自身实现 Flush() error；
 //  2. cfg.Writer（归一化后）实现 Flush() error（如 *bufio.Writer）；
-//  3. cfg.Writer 实现 Sync() error（如 *os.File）；
+//  3. cfg.Writer 实现 Sync() error（如自定义 sink；*os.File 只在它是普通文件时真正 fsync——
+//     管道 / 终端 / 设备上 fsync 必然失败且无物可刷，视为成功，容器里的 os.Stderr 就是管道）；
 //  4. cfg.Writer 实现无返回值的 Flush()；
 //  5. 以上都没有时为 no-op（Flush 返回 nil），保证返回值恒非 nil。
 //

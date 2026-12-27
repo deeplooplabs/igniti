@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 )
 
 // Flushable 是日志输出端的显式刷出能力（如 *bufio.Writer 的 Flush、*os.File 的 Sync）。
@@ -56,6 +57,8 @@ func flushableWriter(w io.Writer) Flushable {
 	switch v := w.(type) {
 	case Flushable:
 		return v
+	case *os.File:
+		return fileFlushable{f: v}
 	case interface{ Sync() error }:
 		return flushFunc(v.Sync)
 	case interface{ Flush() }:
@@ -66,4 +69,19 @@ func flushableWriter(w io.Writer) Flushable {
 	default:
 		return noopFlushable{}
 	}
+}
+
+// fileFlushable 对 *os.File 只在它是普通文件时 fsync。
+//
+// 管道 / 终端 / 设备（os.Stderr 在容器里就是管道，/dev/null 是字符设备）上的 fsync
+// 必然以 EINVAL 之类的错误失败——那里没有需要刷到磁盘的页缓存，这不是刷出失败。
+// 原样返回会让 Closer 把干净关停变成非零退出码。Stat 失败时仍然执行 Sync，
+// 让真正的错误（如文件已关闭）照常暴露。
+type fileFlushable struct{ f *os.File }
+
+func (s fileFlushable) Flush() error {
+	if fi, err := s.f.Stat(); err == nil && !fi.Mode().IsRegular() {
+		return nil
+	}
+	return s.f.Sync()
 }

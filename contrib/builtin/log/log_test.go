@@ -441,6 +441,44 @@ func TestNewHandlerFlushable(t *testing.T) {
 	}
 }
 
+// 非普通文件（管道 / 终端 / 设备）上 fsync 必然失败：os.Stderr 在容器里就是管道。
+// 若把这个错误原样返回，ignitilog.Closer 会让干净关停变成非零退出码。
+func TestNewHandlerFlushableNonRegularFile(t *testing.T) {
+	t.Run("pipe is not fsynced", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe() error = %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+		_, flush, err := ignitilog.NewHandler(ignitilog.StdlibJSON, ignitilog.Config{Writer: w})
+		if err != nil {
+			t.Fatalf("NewHandler() error = %v", err)
+		}
+		if err := flush.Flush(); err != nil {
+			t.Errorf("Flush() on pipe = %v, want nil", err)
+		}
+	})
+
+	t.Run("regular file is still fsynced", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "flush")
+		if err != nil {
+			t.Fatalf("CreateTemp() error = %v", err)
+		}
+		_, flush, err := ignitilog.NewHandler(ignitilog.StdlibJSON, ignitilog.Config{Writer: f})
+		if err != nil {
+			t.Fatalf("NewHandler() error = %v", err)
+		}
+		if err := flush.Flush(); err != nil {
+			t.Errorf("Flush() on regular file = %v, want nil", err)
+		}
+		// 已关闭的普通文件：Stat 失败后仍执行 Sync，真正的错误必须暴露而不是被吞掉。
+		_ = f.Close()
+		if err := flush.Flush(); err == nil {
+			t.Error("Flush() on closed regular file = nil, want error")
+		}
+	})
+}
+
 var stdlibBuilders = []struct {
 	name   string
 	build  func(ignitilog.Config) (slog.Handler, error)
