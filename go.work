@@ -23,6 +23,7 @@ use (
 	./contrib/messaging
 	./contrib/messaging-kafka
 	./contrib/registry
+	./contrib/registry-redis
 	./contrib/schedule
 	./contrib/web
 )
@@ -37,6 +38,7 @@ replace (
 	github.com/deeplooplabs/igniti/contrib/messaging v0.1.0 => ./contrib/messaging
 	github.com/deeplooplabs/igniti/contrib/messaging-kafka v0.1.0 => ./contrib/messaging-kafka
 	github.com/deeplooplabs/igniti/contrib/registry v0.1.0 => ./contrib/registry
+	github.com/deeplooplabs/igniti/contrib/registry-redis v0.1.0 => ./contrib/registry-redis
 	github.com/deeplooplabs/igniti/contrib/schedule v0.1.0 => ./contrib/schedule
 	github.com/deeplooplabs/igniti/contrib/web v0.1.0 => ./contrib/web
 )
