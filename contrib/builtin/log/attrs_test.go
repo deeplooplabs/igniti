@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"
+	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
 )
 
 func attrsEqual(a, b []slog.Attr) bool {

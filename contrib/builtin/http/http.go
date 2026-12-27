@@ -1,7 +1,7 @@
 // Package http 把标准库 *http.Server 适配为 igniti.Unit。
 //
 // 本包名就是 http，与标准库 net/http 同名：在同一个文件里同时 import 两者时，
-// 请给其中一个起别名（推荐别名本包，如 ignitihttp ".../contrib/basics/http"）。
+// 请给其中一个起别名（推荐别名本包，如 ignitihttp ".../contrib/builtin/http"）。
 // 包内用 nethttp 别名引用标准库以避免歧义。
 //
 // 不 import igniti：返回的 Unit 有 Run/Shutdown 两个方法，天然满足 igniti.Unit。

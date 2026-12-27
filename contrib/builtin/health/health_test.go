@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/basics/health"
+	"github.com/deeplooplabs/igniti/contrib/builtin/health"
 )
 
 func do(h http.Handler) *httptest.ResponseRecorder {

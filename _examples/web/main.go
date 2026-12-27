@@ -1,6 +1,6 @@
 // 命令 web 演示一个标准 igniti HTTP 微服务：
 // 配置加载 → 提前监听 → contrib/web 中间件链（请求 ID / 访问日志 / panic 恢复 / 请求体上限 / 请求超时）
-// 与 JSON、Problem 响应 → 健康探针 → contrib/basics/log 日志接线 → 独立运维端口 → 摘流传播窗口 → 优雅关停 → 被动资源 LIFO 关闭。
+// 与 JSON、Problem 响应 → 健康探针 → contrib/builtin/log 日志接线 → 独立运维端口 → 摘流传播窗口 → 优雅关停 → 被动资源 LIFO 关闭。
 package main
 
 import (
@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/basics/debug"
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
-	ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"
+	"github.com/deeplooplabs/igniti/contrib/builtin/debug"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
+	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
 	"github.com/deeplooplabs/igniti/contrib/config"
 	"github.com/deeplooplabs/igniti/contrib/web"
 )
@@ -72,7 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 日志接线用 contrib/basics/log：JSON handler，LevelVar 显式接线（同时传给 contrib/basics/debug，
+	// 日志接线用 contrib/builtin/log：JSON handler，LevelVar 显式接线（同时传给 contrib/builtin/debug，
 	// 运维端点改级别直接作用到业务 logger）；flush 交给 run 注册为 Closer，在关停末尾刷出。
 	lv := new(slog.LevelVar)
 	lv.Set(slog.LevelInfo)

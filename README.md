@@ -56,8 +56,8 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
-	ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
+	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
 	"github.com/deeplooplabs/igniti/contrib/web"
 )
 
@@ -132,18 +132,18 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 
 仓库按依赖边界拆成多个 module，**module path 严格等于目录路径**，合并或拆分不改变 import 路径。`go.work` 只用于本地联调（`use` + 带版本号的 `replace`），任何 `go.mod` 里都不写 `replace`。
 
-### 核心与 `contrib/basics` 扩展 module
+### 核心与 `contrib/builtin` 扩展 module
 
 | 路径 | 依赖 | 内容 |
 |---|---|---|
 | `igniti`（根目录） | 仅标准库（不 import `net/http`、`encoding/json`） | 核心模型、`Run` 与选项；`ignititest/` 测试配套（`Run` / `Logger` / `Events` 记录器） |
-| `contrib/basics` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
-| `contrib/basics/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
-| `contrib/basics/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s`；`ReadinessHandler` 返回 `(http.Handler, error)` |
-| `contrib/basics/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `igniti.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
-| `contrib/basics/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
-| `contrib/basics/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
-| `contrib/basics/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
+| `contrib/builtin` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
+| `contrib/builtin/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
+| `contrib/builtin/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s`；`ReadinessHandler` 返回 `(http.Handler, error)` |
+| `contrib/builtin/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `igniti.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
+| `contrib/builtin/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
+| `contrib/builtin/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
+| `contrib/builtin/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
 
 ### 独立 module
 
@@ -157,7 +157,7 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 | `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
 | `contrib/registry` | 无 | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
 | `contrib/cluster` | 本地 `clock` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
-| `contrib/web` | 本地 `basics` + 核心 | web 开发的主要扩展，独立成 module 以便后续按需引入依赖：标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
+| `contrib/web` | 本地 `builtin` + 核心 | web 开发的主要扩展，独立成 module 以便后续按需引入依赖：标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
 
 仅 `config`、`messaging-kafka`、`grpc`、`schedule` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
 
@@ -169,7 +169,7 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 
 | 示例 | 场景 |
 |---|---|
-| [`web`](_examples/web/) | HTTP 微服务：`contrib/web` 中间件链与 `contrib/basics/log` 日志接线、配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
+| [`web`](_examples/web/) | HTTP 微服务：`contrib/web` 中间件链与 `contrib/builtin/log` 日志接线、配置加载、探针、独立运维端口（`/loglevel`/pprof）、摘流传播窗口、优雅关停、LIFO 关资源 |
 | [`lifecycle`](_examples/lifecycle/) | 自定义 `Unit` 生命周期：自然完成不拖死别人、fail-fast 跳过 drain、`context.Cause`、异常仍执行 Shutdown/Closer |
 | [`messaging`](_examples/messaging/) | 内存消息驱动开箱即跑：`Publishers`/`Subscriptions` 分工、`Retry` + DLQ、按 Key 顺序并发、零自动 header |
 | [`messaging-kafka`](_examples/messaging-kafka/) | 真实 Kafka（`docker compose` 一键起 broker 并预建 topic）、显式 `Broker`、`WithClosers(broker, pubs)`、位点 Flush |

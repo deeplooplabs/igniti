@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"
+	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
 )
 
 func newLevelVar(level slog.Level) *slog.LevelVar {

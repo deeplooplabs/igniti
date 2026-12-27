@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/basics/wire"
+	"github.com/deeplooplabs/igniti/contrib/builtin/wire"
 )
 
 // 编译期断言：wire.Cleanup 满足核心 Closer（符合预期，放在有核心依赖的测试里或改用结构断言均可）。

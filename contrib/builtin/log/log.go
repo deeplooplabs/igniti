@@ -4,7 +4,7 @@
 //
 // 边界（与 igniti 核心一致）：
 //   - 不 import 核心 igniti，零第三方依赖，仅标准库。包名为 log，import 时建议起别名：
-//     ignitilog "github.com/deeplooplabs/igniti/contrib/basics/log"。
+//     ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"。
 //   - 不读环境变量、不读 os.Args、不读配置文件：所有输入由调用方通过 Config 显式传入；
 //     不调用 slog.SetDefault，不提供 logger-in-ctx（logger 是应用级单例，走构造参数/依赖注入）。
 //     请求级 []slog.Attr 仍走 context（ctx 只放 request-scoped 数据）。
@@ -49,7 +49,7 @@ type Config struct {
 	// 空字符串表示未指定。非空时作为初始级别写入 LevelVar。
 	Level string
 
-	// LevelVar 是可选的动态级别来源（例如与 contrib/basics/debug 的 /loglevel 共享）。
+	// LevelVar 是可选的动态级别来源（例如与 contrib/builtin/debug 的 /loglevel 共享）。
 	// 为 nil 时按 Level 新建；归一化后必非 nil，并作为 slog.HandlerOptions.Level。
 	LevelVar *slog.LevelVar
 

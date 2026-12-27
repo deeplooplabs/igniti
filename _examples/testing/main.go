@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/basics/health"
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
+	"github.com/deeplooplabs/igniti/contrib/builtin/health"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
 	"github.com/deeplooplabs/igniti/contrib/clock"
 )
 

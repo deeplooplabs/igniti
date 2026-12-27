@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/basics/health"
+	"github.com/deeplooplabs/igniti/contrib/builtin/health"
 )
 
 // waitRunning 用 igniti.Run 把 Health 推到 StateRunning（探针只有 running 态才会执行检查项）。

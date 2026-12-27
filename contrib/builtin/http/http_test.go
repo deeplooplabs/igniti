@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/basics/http"
+	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
 )
 
 // 不 import igniti：用结构化接口断言即可证明满足 Unit 形状。

@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/basics
+module github.com/deeplooplabs/igniti/contrib/builtin
 
 go 1.25
 

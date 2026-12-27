@@ -15,7 +15,7 @@ use (
 	./_examples/messaging-kafka
 	./_examples/schedule
 	./_examples/testing
-	./contrib/basics
+	./contrib/builtin
 	./contrib/clock
 	./contrib/cluster
 	./contrib/config
@@ -30,7 +30,7 @@ use (
 
 replace (
 	github.com/deeplooplabs/igniti v0.1.0 => .
-	github.com/deeplooplabs/igniti/contrib/basics v0.1.0 => ./contrib/basics
+	github.com/deeplooplabs/igniti/contrib/builtin v0.1.0 => ./contrib/builtin
 	github.com/deeplooplabs/igniti/contrib/clock v0.1.0 => ./contrib/clock
 	github.com/deeplooplabs/igniti/contrib/cluster v0.1.0 => ./contrib/cluster
 	github.com/deeplooplabs/igniti/contrib/config v0.1.0 => ./contrib/config
