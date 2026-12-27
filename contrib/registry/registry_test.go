@@ -56,7 +56,7 @@ func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	mem := registry.NewMemory()
 	backend := &countingBackend{inner: mem}
@@ -145,7 +145,9 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 	default:
 	}
 	cancel()
-	<-runDone
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run() = %v, want nil after cancel", err)
+	}
 
 	// WithHeartbeatFatal(true)：心跳失败返回错误
 	backend2 := &countingBackend{inner: registry.NewMemory(), heartErr: errors.New("flaky")}
@@ -164,7 +166,9 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("心跳致命模式下 Run 未返回错误")
 	}
-	reg2.Shutdown(context.Background())
+	if err := reg2.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() = %v", err)
+	}
 }
 
 func TestRegistrar_ConcurrentDeregisterRunsOnce(t *testing.T) {
@@ -193,7 +197,9 @@ func TestRegistrar_ConcurrentDeregisterRunsOnce(t *testing.T) {
 		t.Fatalf("并发 Deregister 后后端调用次数 = %d, want 1", got)
 	}
 	cancel()
-	<-runDone
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run() = %v, want nil after cancel", err)
+	}
 }
 
 func TestMemory_ListWatchAndIsolation(t *testing.T) {
@@ -249,7 +255,7 @@ func TestMemory_ListWatchAndIsolation(t *testing.T) {
 	if _, err := w2.Next(w2ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ctx 取消后 Next() = %v", err)
 	}
-	w2.Close()
+	_ = w2.Close()
 }
 
 func waitCond(t *testing.T, cond func() bool) {

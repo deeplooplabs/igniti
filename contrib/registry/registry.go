@@ -1,16 +1,20 @@
-// Package registry 提供服务注册、发现与监听器（Registrar 本身是一个 Unit）。
+// Package registry 提供服务注册、发现与监听器（Registrar 本身是一个 Unit），
+// 以及客户端解析栈（Resolver：watch 会话缓存 + stale max-age + 轮询兜底）
+// 与负载均衡 Picker（Random / RoundRobin / Rendezvous HRW）。
 //
 // 与 lynx 的区别：
 //   - 显式契约，不做接口断言自动报名（不会自动挂 OnDrain、不会自动进健康检查）。
 //     要在摘流阶段摘流（注销服务），在装配点显式写：igniti.WithDrain(reg.Deregister)。
 //   - Instance.Addr 是构造时给定的字符串：配合"提前 net.Listen"，端口在 Run 之前就确定，
-//     不需要 Ready 接口、AdvertiseAddr，也不需要 50ms 轮询等待端点。
+//     不需要 Ready 接口、AdvertiseAddr，也不需要 50ms 轮询等待端点。Addr 保留为主端点；
+//     额外的协议化端点挂在 Instance.Endpoints。
 //   - Registrar.Run 的 ctx 取消只停止心跳循环；真正的注销动作由 Shutdown / Deregister 执行，
 //     预算来自 Shutdown 的 ctx（不是已取消的 Run ctx）。
 package registry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,15 +25,47 @@ import (
 // ErrClosed 表示 Watcher 已被关闭。
 var ErrClosed = errors.New("registry: watcher closed")
 
-// Instance 是一个服务实例。
-type Instance struct {
-	ID       string
-	Name     string
+// ErrBadName 表示服务名为空或非法。
+var ErrBadName = errors.New("registry: empty or invalid service name")
+
+// ErrNotRegistered 表示实例尚未成功注册或已注销。由后端实现按需返回
+// （如对未注册实例的心跳/注销）；Backend 契约要求的「Deregister 不存在的
+// ID 视为成功」的幂等语义不受影响——是否区分「未注册」由实现的业务语义决定。
+var ErrNotRegistered = errors.New("registry: instance not registered")
+
+// ErrNoInstance 表示过滤后没有可用实例：空列表上的 Pick、Get/GetAll 过滤
+// 后为空、快照超过 stale 上限被丢弃，以及 EndpointOf 无匹配协议端点。
+var ErrNoInstance = errors.New("registry: no healthy instance")
+
+// Protocol 是 Endpoint 的应用层协议常量。未知值按 opaque 处理，不拒绝。
+const (
+	ProtocolHTTP  = "http"
+	ProtocolHTTPS = "https"
+	ProtocolGRPC  = "grpc"
+)
+
+// Endpoint 是一条可拨号地址：应用层协议 + host:port。
+type Endpoint struct {
+	Protocol string // http / https / grpc；未知值按 opaque 处理
 	Addr     string // host:port 形式
-	Metadata map[string]string
 }
 
-// Validate 校验实例必填字段。
+// Instance 是一个服务实例：主端点 Addr（host:port）加可选的协议化端点列表。
+// Endpoints 与 Addr 的关系是「附加而非覆盖」：Addr 是实例的主地址（Registrar
+// 契约不变），Endpoints 描述同一实例按协议区分的可拨号端点；两者无隐式回退
+// （见 EndpointOf）。
+type Instance struct {
+	ID        string
+	Name      string
+	Addr      string            // 主端点，host:port 形式
+	Endpoints []Endpoint        // 协议化端点；可为空（仅主端点）
+	Status    Status            // 健康状态；供 Filter/MatchFilter 消费，注册方应显式设置（如 StatusPassing）
+	Metadata  map[string]string // 自由元数据；后端快照须深拷贝隔离
+}
+
+// Validate 校验实例必填字段：Name 与 ID 必填；Addr 与 Endpoints 至少其一非空
+// （Validate 放宽：仅挂协议化端点、无主端点的实例同样合法；Addr 仍必填的
+// 场景由调用方语义保持）。
 func (i Instance) Validate() error {
 	if i.Name == "" {
 		return errors.New("registry: instance name is required")
@@ -37,10 +73,136 @@ func (i Instance) Validate() error {
 	if i.ID == "" {
 		return errors.New("registry: instance id is required")
 	}
-	if i.Addr == "" {
-		return errors.New("registry: instance addr is required")
+	if i.Addr == "" && len(i.Endpoints) == 0 {
+		return errors.New("registry: instance addr or endpoints is required")
 	}
 	return nil
+}
+
+// Status 是实例的健康状态。
+type Status int
+
+// Status 枚举：Unknown 为零值，Passing 为健康。
+const (
+	StatusUnknown Status = iota
+	StatusPassing
+	StatusWarning
+	StatusCritical
+	// 不定义 draining 态：排水时直接 Deregister（目录删除），客户端不会看到
+	// 「正在排水」的中间态。若以后要先改状态再删，另开 PR。
+)
+
+// statusNames 是 Status 枚举到小写字符串的映射（String 与 MarshalJSON 共用）。
+var statusNames = [...]string{
+	StatusUnknown:  "unknown",
+	StatusPassing:  "passing",
+	StatusWarning:  "warning",
+	StatusCritical: "critical",
+}
+
+// String 返回 Status 的小写字符串形式（unknown/passing/warning/critical），
+// 未知枚举值（手工构造的越界值，含负数）返回带数值的形式，便于日志定位。
+func (s Status) String() string {
+	// 边界两头都要防：负数下标与超上界一样会让数组访问越界 panic。
+	if s >= 0 && int(s) < len(statusNames) && statusNames[s] != "" {
+		return statusNames[s]
+	}
+	return fmt.Sprintf("status(%d)", int(s))
+}
+
+// MarshalJSON 把 Status 序列化为小写字符串（"passing" 等），调试端点与
+// JSON 消费方可读。越界值（含负数）同样走 String 的带数值形式，不 panic。
+func (s Status) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.String())
+}
+
+// UnmarshalJSON 是 MarshalJSON 的对侧：接受小写字符串（本版本序列化形态）
+// 与 JSON 数字（历史形态，向后兼容）。越界数字、未知字符串与非
+// number/string 形态返回错误；JSON null 按惯例为 no-op。
+func (s *Status) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(data, &n); err == nil {
+		if n < 0 || n >= len(statusNames) {
+			return fmt.Errorf("registry: status value %d out of range", n)
+		}
+		*s = Status(n)
+		return nil
+	}
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		return fmt.Errorf("registry: status must be number or string, got %s", data)
+	}
+	for i, want := range statusNames {
+		if name == want {
+			*s = Status(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("registry: unknown status %q", name)
+}
+
+// Filter 是 Resolver.Get/GetAll/Subscribe 的可选过滤。零值即安全默认
+// （只返回 Passing）：不用 Passing bool，避免零值踩坑。
+type Filter struct {
+	Protocol         string // 只保留含该协议 Endpoint 的实例；空 = 不过滤协议
+	IncludeUnhealthy bool   // 零值 false：丢掉非 StatusPassing 的实例
+}
+
+// MatchFilter 应用 Filter 的匹配语义，是 Resolver 读路径/订阅路径与各后端
+// 消费方的唯一实现：默认只保留 StatusPassing（Status 为零值 Unknown 的实例
+// 同样被默认过滤丢弃——注册方应显式设置 Status，或使用 IncludeUnhealthy）；
+// Protocol 要求实例至少有一条该协议 Endpoint。
+func MatchFilter(f Filter, i Instance) bool {
+	if !f.IncludeUnhealthy && i.Status != StatusPassing {
+		return false
+	}
+	if f.Protocol != "" {
+		found := false
+		for _, ep := range i.Endpoints {
+			if ep.Protocol == f.Protocol {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// filterInstances 返回符合 Filter 的新切片（始终新建，订阅推送与缓存
+// 快照隔离；Instance 内部切片仍按只读契约共享）。
+func filterInstances(f Filter, insts []Instance) []Instance {
+	out := make([]Instance, 0, len(insts))
+	for _, inst := range insts {
+		if MatchFilter(f, inst) {
+			out = append(out, inst)
+		}
+	}
+	return out
+}
+
+// EndpointOf 在已选 Instance 上按协议取端点：稳定顺序（切片下标）下第一条
+// Protocol 匹配的 Endpoint。protocol 空则取 Endpoints[0]。Endpoints 中无匹配
+// （含未挂任何 Endpoint）返回 ErrNoInstance——不回退 Instance.Addr（显式优于
+// 隐式：主端点能否充当某协议的端点由调用方决定，本函数不做隐式转换）。
+func EndpointOf(inst Instance, protocol string) (Endpoint, error) {
+	if protocol == "" {
+		if len(inst.Endpoints) == 0 {
+			return Endpoint{}, ErrNoInstance
+		}
+		return inst.Endpoints[0], nil
+	}
+	for _, ep := range inst.Endpoints {
+		if ep.Protocol == protocol {
+			return ep, nil
+		}
+	}
+	return Endpoint{}, ErrNoInstance
 }
 
 // Backend 是注册中心后端契约。

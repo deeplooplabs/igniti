@@ -8,6 +8,10 @@ import (
 
 // Memory 是进程内的 Backend + Discovery 实现，用于测试、本地开发和单进程演示。
 // 它不跨进程共享状态，也不做 TTL 过期（Heartbeat 为 no-op）。
+//
+// 实例按注册值原生存储（含多条 Endpoints 与 Status，不经任何 JSON 编码）；
+// 供 Resolver/MatchFilter 消费的场景应显式设置 Status（如 StatusPassing），
+// 否则默认 Filter（只保留 Passing）会将其过滤掉。
 type Memory struct {
 	mu        sync.RWMutex
 	instances map[string]map[string]Instance // service -> id -> instance
@@ -155,8 +159,11 @@ func (w *memWatcher) Close() error {
 	return nil
 }
 
+// cloneInstance 深拷贝 Endpoints 与 Metadata，保证快照不被调用方篡改。
+// Endpoint 只含字符串字段，切片浅拷贝即为深拷贝。
 func cloneInstance(inst Instance) Instance {
 	out := inst
+	out.Endpoints = append([]Endpoint(nil), inst.Endpoints...)
 	if inst.Metadata != nil {
 		out.Metadata = maps.Clone(inst.Metadata)
 	}
