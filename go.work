@@ -30,7 +30,7 @@ use (
 replace (
 	github.com/deeplooplabs/igniti v0.1.0 => .
 github.com/deeplooplabs/igniti v0.2.0 => .
-	github.com/deeplooplabs/igniti/contrib/registry v0.2.0 => ./contrib/registry
+	github.com/deeplooplabs/igniti/contrib/registry v0.3.0 => ./contrib/registry
 	github.com/deeplooplabs/igniti/contrib/builtin v0.1.0 => ./contrib/builtin
 	github.com/deeplooplabs/igniti/contrib/builtin v0.2.0 => ./contrib/builtin
 	github.com/deeplooplabs/igniti/contrib/cluster v0.1.0 => ./contrib/cluster
