@@ -3,7 +3,7 @@ module github.com/deeplooplabs/igniti/contrib/registry-redis
 go 1.25
 
 require (
-	github.com/deeplooplabs/igniti/contrib/registry v0.1.0
+	github.com/deeplooplabs/igniti/contrib/registry v0.2.0
 	github.com/redis/go-redis/v9 v9.22.0
 )
 
