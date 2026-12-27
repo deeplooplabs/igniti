@@ -398,7 +398,8 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 | — | `HTTP` 适配器 | 移出核心 → `contrib/builtin/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |
 | — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
 | — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
-| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`/`clock`）合并进核心扩展 module `contrib/builtin`；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron）或需独立演进的（`messaging`/`registry`/`cluster`，以及眼下零第三方、但预期引入更多依赖的 `web`）各自独立 `go.mod`（见 §12） |
+| — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`/`clock`）合并进核心扩展 module `contrib/builtin`；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron、日志后端 `log-zap` / `log-zerolog` 的 zap / zerolog）或需独立演进的（`messaging`/`registry`/`cluster`，以及眼下零第三方、但预期引入更多依赖的 `web`）各自独立 `go.mod`（见 §12） |
+| — | 日志后端接线 | zap / zerolog 各自独立 module（`contrib/log-zap`、`contrib/log-zerolog`），不进 `contrib/builtin`。只提供签名匹配 `ignitilog.NewHandler` 之 build 参数的 `JSON` / `Console`，基于官方 slog handler；`Config` 归一化与 `Flushable` 仍由 `log` 包负责，三个后端可互换（见 §14） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
@@ -455,13 +456,18 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
    │  ├─ health/       Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
    │  ├─ ordered/      顺序启动组合子（不 import 核心）              │
    │  ├─ debug/        pprof + /loglevel（slog.LevelVar）+ /version   │
-   │  ├─ log/          slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心）
+   │  ├─ log/          slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心；zap / zerolog 后端在独立 module log-zap / log-zerolog）
    │  ├─ wire/         Cleanup 幂等关闭适配器（不 import 核心）       │
    │  └─ clock/        时间接缝 Clock + 公开 Fake（不 import 核心）   ┘
    ├─ config/          独立 module（go.mod）：require yaml.v3
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
    ├─ messaging-kafka/  独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
+   ├─ log-zap/         独立 module（go.mod）：require 本地 builtin + go.uber.org/zap v1.28.0 + zap/exp v0.3.0
+   │                   （package zap）官方 zapslog handler + Config 接线；zap/exp 把 zap 的测试依赖带进模块图，不进编译
+   ├─ log-zerolog/     独立 module（go.mod）：require 本地 builtin + rs/zerolog v1.35.1
+   │                   （package zerolog）官方 SlogHandler + Config 接线
+   │                   └─ 独立原因：第三方日志库不该进入 contrib/builtin 用户的模块图；两者都不 import 核心
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 builtin 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 builtin 模块（零第三方）
    ├─ registry/        独立 module（go.mod）：require 本地 builtin 模块（零第三方；内存 Backend/Discovery + endpoint 模型 + Resolver/Picker）
@@ -479,7 +485,7 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 1. **按依赖边界切，不按目录一刀切**。判据只有一条：**这个包的 `go.mod` 会不会引入第三方 `require`、或它是否有独立演进节奏**。
    - 纯标准库、与核心契约一一对应的薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`/`clock`）→ 合并进 `contrib/builtin` 扩展 module（它只 `require` 核心、零第三方）：用户一次拿到全部薄适配，发版只需打一组 tag。
    - **「被多个独立 module 共用」不是拆 module 的理由**：共用越广的基础件越该放进公共底座；只要它零第三方，就留在 `contrib/builtin`，不单独拆（`clock` 曾因"被共用"单独成 module，已并回——那个口子会让每个共用的小 helper 都长成一个 module）。
-   - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
+   - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端；`log-zap` / `log-zerolog` 引 zap / zerolog）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
    - **预期会引入更多依赖的扩展方向提前独立，哪怕它眼下零第三方（`web`）**：`web` 是 web 开发的主要扩展，后续的依赖落在这里，不进入全部 `contrib/builtin` 用户的模块图。
 2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/builtin/http` 属于 module `.../igniti/contrib/builtin`，import path 就是 `.../igniti/contrib/builtin/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../igniti/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
@@ -489,7 +495,7 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 **tag 与发布规则**：
 
 - **子目录 module 的 tag 必须带目录前缀**：核心 `igniti` 打 `vX.Y.Z`；`contrib/builtin` 扩展打 `contrib/builtin/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
-- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/builtin` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）→ 同时 require 两者的 `contrib/web` 排在它们之后；`schedule` / `cluster` / `registry` 只 require `contrib/builtin`，也排在 `contrib/builtin` 之后。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
+- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/builtin` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）→ 同时 require 两者的 `contrib/web` 排在它们之后；`schedule` / `cluster` / `registry` / `log-zap` / `log-zerolog` 只 require `contrib/builtin`，也排在 `contrib/builtin` 之后。`config`（只依赖 yaml）和 `messaging`（零依赖）不依赖核心 tag，可随时独立发版。
 - **`require` 是最低版本，不是锁定**：子模块 `require igniti v0.1.0` 不会阻止用户用 `igniti v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 igniti 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
@@ -561,7 +567,9 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 | `contrib/registry-redis`（独立 module） | `registryredis.New(rdb redis.UniversalClient, opts...) *Client`（选项 `WithKeyPrefix` / `WithTTL` / `WithWatchFallbackInterval` / `WithLogger`） | `Client` 同时实现 `Backend` 与 `Discovery`。Register 是同 ID 覆盖更新的 upsert（实例键 `SET EX` + 索引 `SADD` + 通知 `PUBLISH` 同一 pipeline）；Heartbeat 用 Lua 条件 `PEXPIRE` 续命，实例键已过期返回 `registry.ErrNotRegistered`（Consul TTL check 失败同语义）；Deregister 对不存在的键/成员天然 no-op（幂等）。存储模型（默认前缀 `igniti/registry/`）：`instance/{svc}/{id}` 存 Instance 整体 JSON（模型加字段随整体编解码自然透传，TTL 键过期即下线）、`service/{svc}` 为实例 ID 索引 SET（过期成员读路径惰性 `SREM`、损坏成员 Warn 后移出）、`events/{svc}` 为通知频道。Watch：复用 `registry.WatcherBase` 推送骨架——订阅事件频道，事件消息或兜底轮询（默认 15s，覆盖键静默过期与 Pub/Sub 断线丢消息两个盲区）触发重拉全量快照 `Push`（缓冲 1 最新替换，快速变更合并不排队陈旧推送），首次 `Next` 立即查询（先排空积压）；Watcher 生命周期归 `Close`，不随 `Watch` 调用方的 ctx 取消。**「caller-built client 不负责关闭」**：`Close` 只停全部 watch 会话并拒绝后续读写（`registry.ErrClosed`），绝不关闭注入的 `redis.UniversalClient`——连接生命周期归调用方，三层显式 teardown（resolver→disc→client）依赖该契约 |
 | `contrib/cluster`（独立 module） | `NewSingleton(name, elector, term TermFunc, opts...) (*Singleton, error)`、`Elector`/`Lease` 接口、`NewMemoryElector(...) (*MemoryElector, error)`（含 TTL 与 fencing） | Singleton 是 Unit。每次当选**全新调用** `term(termCtx)`（局部状态天然全新，杜绝跨任期 `doneOnce`/`taskCtx` 残留）；丢租约先取消 termCtx **并 join 任期退出**再竞选，结构上消除脑裂双跑；term 自然返回 nil → 释放租约并返回 nil；panic recover 成错误；Shutdown 有预算上界 |
 | `contrib/builtin/debug`（扩展 module 内） | `debug.New(opts...) *debug.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（另有等价的 `POST /loglevel` 别名，兼容只支持 POST 的运维脚本；直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
-| `contrib/builtin/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`；`Closer{F}` 不 import 核心、结构化满足 `igniti.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitilog` |
+| `contrib/builtin/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`（`*os.File` 只对普通文件 fsync：管道 / 终端 / 设备上 fsync 必然失败且无物可刷，视为成功——容器里的 `os.Stderr` 就是管道，否则 `Closer` 会把干净关停变成非零退出）；`Closer{F}` 不 import 核心、结构化满足 `igniti.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitilog` |
+| `contrib/log-zap`（独立 module） | `ignitizap.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizap.Console(cfg)`（包名 `zap`，建议别名 `ignitizap`） | 签名即 `ignitilog.NewHandler` 的 build 参数，与 `StdlibJSON` / `StdlibText` 可互换。基于 zap 官方 `zapslog`：字段键跟 zap 预设（JSON：`level` / `ts` / `msg` / `caller`；Console：`L` / `T` / `M` / `C`），值的编码跟 slog（时间 RFC3339Nano、duration 纳秒整数——与 `StdlibJSON` 逐字段一致，换后端不改变量的单位）；级别门直接读 `Config.LevelVar`（运行时改即时生效，低于门槛不记；zap 没有 trace，门槛放到 Debug 以下时更低的自定义级别以 debug 写出）；`AddSource` 输出 `caller`（`包目录/文件:行`）；关掉 zapslog 默认的 Error 堆栈；Writer 不要求并发安全（handler 内加锁）；不做采样 / hooks / 多路输出——需要时自建 `zapcore.Core` 直接用 `zapslog.NewHandler` |
+| `contrib/log-zerolog`（独立 module） | `ignitizerolog.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizerolog.Console(cfg)`（包名 `zerolog`，建议别名 `ignitizerolog`） | 签名同上，基于 zerolog 官方 `zerolog.NewSlogHandler`（v1.35 起）。输出格式跟 zerolog 的包级变量（字段 `level` / `time` / `message`，时间按 `zerolog.TimeFieldFormat` 默认 RFC3339 秒级），与 `StdlibJSON` 的差异都是 zerolog 自己的约定：duration 毫秒整数、`[]byte` 为 JSON 字符串、组展平成点号键（`http.method`）；低于 Debug 的级别记为 `trace`，Error 及以上一律 `error`（永不映射到会 `os.Exit` 的 fatal / panic）；级别门直接读 `Config.LevelVar`；`AddSource` 用 zerolog 的 `CallerMarshalFunc` 输出 `caller`；组语义由本包持有——上游 v1.35.1 会把 `WithGroup` 之前的 `WithAttrs` 也塞进组里，违反 slog 契约；Console 无 ANSI 颜色、时间 RFC3339；zerolog 的全局级别（`zerolog.SetGlobalLevel`）照常生效 |
 | `ignititest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 `Event`（`Sink`/`All`/`Kinds`/`Wait`/`Reset`）供顺序断言；包内已含自测 |
 
 `ignititest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。

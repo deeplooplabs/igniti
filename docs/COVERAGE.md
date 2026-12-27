@@ -90,7 +90,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
 | `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`Subscriptions` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存驱动），Kafka 驱动为 **`contrib/messaging-kafka`**（`package kafka`，显式 `Broker` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`（规划）：显式 middleware + 显式 provider，不设全局 | contrib（未实现，见 §8） |
-| `contrib/zap`（`SyncableLogger`） | 直接用 zap 的 slog handler；`Sync` 用 `defer` | contrib / 不做 |
+| `contrib/zap`（`SyncableLogger`） | **`contrib/log-zap`**（独立 module，已实现）：基于 zap 官方 slog handler（`zapslog`），`JSON` / `Console` 是 `ignitilog.NewHandler` 的 build 参数，刷出走 `Flushable` / `ignitilog.Closer` 而不是 `defer Sync`；同一形状另有 `contrib/log-zerolog`（lynx 无对应物） | contrib |
 | `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/builtin/wire`**：`NewCleanup`（幂等 cleanup → `Closer` 适配器）+ `wire.Build` provider 模板，**不做聚合结构**；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | `contrib/builtin`（核心扩展 module） |
 | `logging`（ctx 传 `[]slog.Attr` + `Logger(kwargs...)`） | 构造期显式注入 `*slog.Logger`（核心 `WithLogger`）；**`contrib/builtin/log`**（包名 `log`，建议别名 `ignitilog`）：`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` 把请求级 `[]slog.Attr` 存 ctx 并显式注入记录；`Config`+`NewHandler`（`StdlibJSON`/`StdlibText`）+ `ParseLevel` + `Flushable`/`Closer{F}`（结构化满足 `igniti.Closer`）。**不提供 logger-in-ctx**；不做 Multi/Redact/Buffered/Sample，不调 `slog.SetDefault`，不读 env/`os.Args`/配置文件 | contrib |
 | `debug`（pprof + `/healthz` + `/loglevel` + `/version`） | `contrib/builtin/debug`：`debug.New(...)` 返回私有 mux handler，由应用挂到自己的 mux 上；`/loglevel` 用标准库 `slog.LevelVar`（比 lynx 靠 `AppContext.SetLogLevel` 更简单） | `contrib/builtin`（核心扩展 module） |
@@ -124,7 +124,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 
 ## 7. 结论
 
-核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/builtin/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `log` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `debug`；`telemetry` 尚未实现，见 §8）。
+核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/builtin/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `log` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `debug` / `log-zap` / `log-zerolog`；`telemetry` 尚未实现，见 §8）。
 
 其中纯标准库的轻量适配（`http` / `health` / `ordered` / `debug` / `log` / `wire` / `clock`）合并进核心扩展 module `contrib/builtin`，其余各自独立 `go.mod`（包括眼下同样零第三方、但预期引入更多依赖的 `web`；module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
@@ -139,7 +139,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/builtin/health` | 核心扩展 module `contrib/builtin` | 无（import 核心） | 已实现（已接入核心 `Report`，输出逐项 `checks` map；卡死检查项按超时返回 503；`ReadinessHandler` 返回 `(http.Handler, error)`，负的检查预算构造期报错） |
 | `contrib/builtin/ordered` | 核心扩展 module `contrib/builtin` | 无 | 已实现（子 unit 的 panic recover 成带堆栈的错误；`Shutdown` 幂等） |
 | `contrib/builtin/debug` | 核心扩展 module `contrib/builtin` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
-| `contrib/builtin/log` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（`Config`/`NewHandler` + `StdlibJSON`/`StdlibText` + `ParseLevel` + `Flushable`/`Closer{F}` + `WithAttrs`/`AttrsFrom`/`NewAttrsHandler`；零隐式环境读取；不做 Multi/Redact/Buffered/Sample） |
+| `contrib/builtin/log` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（`Config`/`NewHandler` + `StdlibJSON`/`StdlibText` + `ParseLevel` + `Flushable`/`Closer{F}` + `WithAttrs`/`AttrsFrom`/`NewAttrsHandler`；零隐式环境读取；不做 Multi/Redact/Buffered/Sample；`Flushable` 对 `*os.File` 只在普通文件上 fsync，管道 / 终端 / 设备上视为成功） |
 | `contrib/builtin/wire` | 核心扩展 module `contrib/builtin` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
 | `contrib/builtin/clock` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（时间接缝 `Clock` + 公开 `Fake`；供 schedule / cluster / registry 引用） |
 | `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
@@ -151,6 +151,8 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/registry-redis` | 独立 module | `redis/go-redis/v9` + 本地 `registry`（测试 `miniredis`） | **已实现**：`Client` 同时实现 `Backend`（Register 同 ID 覆盖更新 / Heartbeat Lua 条件续命，键过期返回 `registry.ErrNotRegistered` / Deregister 幂等）与 `Discovery`（List 全量快照 + Watch 复用 `registry.WatcherBase` 的 Pub/Sub 推送式 Watcher，兜底轮询覆盖键静默过期与断线丢消息）；存储模型 `{prefix}instance/{svc}/{id}`（Instance 整体 JSON，TTL 键，过期即下线）+ `{prefix}service/{svc}` 索引 SET（过期成员读路径惰性 SREM，损坏成员告警后移出）+ `{prefix}events/{svc}` 通知频道；默认前缀 `igniti/registry/`、TTL 30s、兜底 15s（`WithKeyPrefix`/`WithTTL`/`WithWatchFallbackInterval`/`WithLogger`）；「caller-built client 不负责关闭」：`Close` 只停 watch 会话与读写闸，不关闭注入的 `redis.UniversalClient`；hermetic miniredis `-race` 单测 + igniti 契约 conformance 套件 + 真实 Redis 集成探测（缺 Redis 静默 skip） |
 | `contrib/cluster` | 独立 module | 本地 `builtin`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
 | `contrib/web` | 独立 module | 无（import 核心与本地 `builtin`） | 已实现（中间件链 `RequestID`/`AccessLog`/`Recover`/`MaxBody`/`Timeout`、RFC 9457 `Problem` 错误模型与 `Handle` 映射、`JSON`/`Decode` 严格解码、`NewServer` 安全默认值（负超时构造期报错）、`MountHealth`；不含路由器/绑定校验/鉴权/限流） |
+| `contrib/log-zap` | 独立 module | `go.uber.org/zap` v1.28.0 + `zap/exp` v0.3.0（官方 `zapslog`）+ 本地 `builtin` | **已实现**：`JSON` / `Console` 是 `ignitilog.NewHandler` 的 build 参数（直接调用也走同一套 Config 归一化）；字段键跟 zap 预设、值的编码跟 slog（与 `StdlibJSON` 逐字段一致的对照测试钉死）；级别门读 `Config.LevelVar`（运行时改即时生效）；关掉 zapslog 默认的 Error 堆栈；非并发安全的 Writer 也能用；`Flushable` 由 `NewHandler` 按 Writer 派生；不做采样 / hooks / 多路输出；`-race` 单测 |
+| `contrib/log-zerolog` | 独立 module | `rs/zerolog` v1.35.1（官方 `NewSlogHandler`，v1.35 起）+ 本地 `builtin` | **已实现**：`JSON` / `Console` 同上；输出格式跟 zerolog 惯例（`level` / `time` / `message`，duration 毫秒整数，组展平成点号键，`[]byte` 为字符串）；低于 Debug 的级别记为 `trace`、永不映射到 fatal / panic；级别门读 `Config.LevelVar`；组语义由本包持有（绕开上游 v1.35.1 把 `WithGroup` 之前的 `WithAttrs` 塞进组里的问题）；Console 无 ANSI 颜色；`-race` 单测 |
 
 **尚未实现**（留待后续按需扩展）：
 - `telemetry`（OTel 显式 middleware 与 provider 生命周期，messaging 侧可通过 `WithPublishMiddleware` / `WithSubscribeMiddleware` 接入）

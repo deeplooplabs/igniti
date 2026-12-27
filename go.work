@@ -19,6 +19,8 @@ use (
 	./contrib/cluster
 	./contrib/config
 	./contrib/grpc
+	./contrib/log-zerolog
+	./contrib/log-zap
 	./contrib/messaging
 	./contrib/messaging-kafka
 	./contrib/registry
@@ -29,7 +31,7 @@ use (
 
 replace (
 	github.com/deeplooplabs/igniti v0.1.0 => .
-github.com/deeplooplabs/igniti v0.2.0 => .
+	github.com/deeplooplabs/igniti v0.2.0 => .
 	github.com/deeplooplabs/igniti/contrib/registry v0.3.0 => ./contrib/registry
 	github.com/deeplooplabs/igniti/contrib/builtin v0.1.0 => ./contrib/builtin
 	github.com/deeplooplabs/igniti/contrib/builtin v0.2.0 => ./contrib/builtin

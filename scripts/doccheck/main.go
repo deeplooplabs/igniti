@@ -9,8 +9,10 @@
 // 它挡的是"文档写了不存在的名字""把类型当函数调用"这类漂移；签名与行为是否一致仍需人工评审。
 //
 // 不扫描的对象：历史记录 MESSAGING-REDESIGN.md 与迁移对照 MIGRATION.md（有意引用旧名）。
-// 与标准库或官方库同名的三个自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
+// 与标准库或官方库同名的自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
 // （ignitihttp / ignitigrpc / ignitilog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
+// contrib/log-zap（包名 zap）与 contrib/log-zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
+// 说的多半是上游库，只核对 ignitizap / ignitizerolog 的写法。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
@@ -28,15 +30,17 @@ import (
 	"strings"
 )
 
-// alias → 自有包名：与标准库同名的包，文档统一用别名引用。
+// alias → 自有包名：与标准库或第三方库同名的包，文档统一用别名引用。
 var alias = map[string]string{
-	"ignitihttp": "http",
-	"ignitigrpc": "grpc",
-	"ignitilog":  "log",
+	"ignitihttp":    "http",
+	"ignitigrpc":    "grpc",
+	"ignitilog":     "log",
+	"ignitizap":     "zap",
+	"ignitizerolog": "zerolog",
 }
 
-// 与标准库或官方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
-var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true}
+// 与标准库或第三方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
+var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true}
 
 // 与自有包同名的标准库或第三方包里、文档会引用到的符号：不算漂移。
 // 遇到新的误报，先确认它确实属于对方的包，再补进这里。
@@ -50,6 +54,11 @@ var foreign = map[string]map[string]bool{
 	// github.com/google/wire
 	"wire": set("Build", "NewSet", "Bind", "Inject", "Provide", "StructFields", "FieldsOf", "Value",
 		"InterfaceValue", "Var", "Key"),
+	// go.uber.org/zap（package zap）
+	"zap": set("NewProductionEncoderConfig", "NewDevelopmentEncoderConfig"),
+	// github.com/rs/zerolog（package zerolog）
+	"zerolog": set("NewSlogHandler", "NewConsoleWriter", "SetGlobalLevel", "TimeFieldFormat",
+		"DurationFieldUnit", "DurationFieldInteger", "TimestampFieldName", "LevelFieldName", "MessageFieldName"),
 }
 
 // 文档有意提到的、明确不做的 API。

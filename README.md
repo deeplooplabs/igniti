@@ -128,6 +128,8 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 }
 ```
 
+日志后端可互换：把 build 从 `ignitilog.StdlibJSON` 换成 [`contrib/log-zap`](contrib/log-zap/) 的 `ignitizap.JSON` 或 [`contrib/log-zerolog`](contrib/log-zerolog/) 的 `ignitizerolog.JSON`，其余接线（`LevelVar`、`Flushable`、`Closer{F: flush}`）不变。
+
 ## 模块一览
 
 仓库按依赖边界拆成多个 module，**module path 严格等于目录路径**，合并或拆分不改变 import 路径。`go.work` 只用于本地联调（`use` + 带版本号的 `replace`），任何 `go.mod` 里都不写 `replace`。
@@ -140,7 +142,7 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 | `contrib/builtin` | 仅核心（零第三方） | 核心扩展 module，包含以下薄适配/小工具包 |
 | `contrib/builtin/http` | 标准库（不 import 核心） | `http.New(srv, ln) *Unit`：`*http.Server` → `Unit` 适配（包名 `http`，`Shutdown` 预算兜底 `Close`） |
 | `contrib/builtin/health` | 核心 | `LivenessHandler` / `ReadinessHandler`：JSON 探针，含逐项 `checks` map，检查预算默认 `2s`；`ReadinessHandler` 返回 `(http.Handler, error)` |
-| `contrib/builtin/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `igniti.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample |
+| `contrib/builtin/log` | 标准库（不 import 核心） | `Config` + `NewHandler`、`StdlibJSON`/`StdlibText`、`ParseLevel`、`Flushable`、`Closer{F}`（结构化满足 `igniti.Closer`）、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler`（请求级 attrs）。显式配置、零隐式环境读取、不调 `slog.SetDefault`、无 logger-in-ctx；不做 Multi/Redact/Buffered/Sample。`Flushable` 按 Writer 能力适配，`*os.File` 只对普通文件 fsync（管道 / 终端上无物可刷，视为成功） |
 | `contrib/builtin/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
 | `contrib/builtin/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
 | `contrib/builtin/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
@@ -158,8 +160,11 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 | `contrib/registry` | 本地 `builtin` | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
 | `contrib/cluster` | 本地 `builtin` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
 | `contrib/web` | 本地 `builtin` + 核心 | web 开发的主要扩展，独立成 module 以便后续按需引入依赖：标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
+| `contrib/registry-redis` | `redis/go-redis/v9` + 本地 `registry` | 包名 `registryredis`：`New(rdb, opts...) *Client` 同时实现 `registry.Backend` 与 `registry.Discovery`（Register 同 ID 覆盖更新、Heartbeat Lua 条件续命、Deregister 幂等；Watch 走 Pub/Sub + 兜底轮询）；`Close` 不关闭注入的 Redis 客户端 |
+| `contrib/log-zap` | `go.uber.org/zap`（含官方 slog handler `zap/exp`）+ 本地 `builtin` | 包名 `zap`：`JSON(cfg)` / `Console(cfg)` 是 `ignitilog.NewHandler` 的 build 参数，与 `StdlibJSON` / `StdlibText` 可互换——字段键跟 zap 预设，值的编码跟 slog（换后端不改变量的单位）；级别由 `Config.LevelVar` 驱动，关掉 zapslog 默认的 Error 堆栈；`Flushable` 仍由 `NewHandler` 按 Writer 派生 |
+| `contrib/log-zerolog` | `rs/zerolog` + 本地 `builtin` | 包名 `zerolog`：`JSON(cfg)` / `Console(cfg)` 同上，基于 zerolog 官方 slog handler；输出格式跟 zerolog 惯例（`level` / `time` / `message`、duration 毫秒整数、组展平成点号键）；级别门与组语义由本包补齐 |
 
-仅 `config`、`messaging-kafka`、`grpc`、`schedule` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
+仅 `config`、`messaging-kafka`、`grpc`、`schedule`、`registry-redis`、`log-zap`、`log-zerolog` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
 
 全库约定：未注入 logger 一律读 `slog.Default()`；时长与数值选项的非法值在构造期报错，所以 `web.NewServer`、`schedule.New`、`registry.NewRegistrar`、`cluster.NewSingleton`、`config.NewFileSource`、`memory.NewBroker` 都返回 `(T, error)`。规则、成文例外与术语表见 [docs/DESIGN.md](docs/DESIGN.md) §15。
 
