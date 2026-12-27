@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // ErrResolverClosed 在 Resolver.Close 之后的 Get/GetAll/Subscribe 上返回；

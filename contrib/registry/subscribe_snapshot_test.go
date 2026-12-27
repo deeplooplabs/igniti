@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // TestSubscribeSnapshotIsDeepCopy：订阅推送是深拷贝副本（与 Get 的

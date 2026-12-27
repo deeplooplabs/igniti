@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 	"github.com/deeplooplabs/igniti/contrib/builtin/health"
 	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
-	"github.com/deeplooplabs/igniti/contrib/clock"
 )
 
 // 本示例的重点是 app_test.go（测试范式）；main.go 只是让它也能直接 go run 起来观察。

@@ -19,7 +19,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // TaskFunc 是一次任务执行。它必须响应 ctx 的取消。

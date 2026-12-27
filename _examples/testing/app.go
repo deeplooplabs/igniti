@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // Config 是被测服务的纯配置值。

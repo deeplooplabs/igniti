@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // ErrLeaseLost 表示租约已不再被当前持有者持有（续期/释放失败）。

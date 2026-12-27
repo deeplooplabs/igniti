@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 )
 
 // TestResolverStaleBoundary 锁定 stale 判定的精确边界（假时钟，不再 sleep）：

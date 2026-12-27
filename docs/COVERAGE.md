@@ -25,7 +25,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `Command` / `CommandFunc` / `CommandOptions` | `main` 里普通函数返回 error | 应用 | 一次性命令不进框架 |
 | `NewLoop` / `WaitForShutdown` | 不需要（ctx 取消即停） | — | |
 | `EventHandlerService` / `EventHandler[T]` | 闭包 + `Subscription`；要托管就包成 `UnitFunc` | contrib/messaging | 见 §3.3 |
-| `Clock`（`Now` / `After`）+ `internal/clock.Fake` | **`contrib/clock`**（接口 + **公开** Fake） | contrib（独立 module） | 已定做；lynx 把 Fake 放 `internal` 是缺陷 |
+| `Clock`（`Now` / `After`）+ `internal/clock.Fake` | **`contrib/builtin/clock`**（接口 + **公开** Fake） | contrib（`contrib/builtin` 内） | 已定做；lynx 把 Fake 放 `internal` 是缺陷 |
 | `ShutdownErrors` | `errors.Join` | 核心 | |
 | `Config` / `ConfigSource` / `UnmarshalOptions` / 400 行反射 `unmarshalByStruct` | `config.Load[T](defaults, opts...)` 强类型一次性加载 | contrib/config | |
 | `BindFlagsFunc` / `BindConfigFunc` / 默认解析 `os.Args` | `main` 自己解析 flag 后显式覆盖 | 应用 | 内核不碰 `os.Args` |
@@ -86,7 +86,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `client/http`（retry、circuitbreaker）、`client/grpc` | 与生命周期无关的纯库：直接用 gobreaker/backoff，或 `contrib/client`（可选） | contrib / 不做 |
 | `contrib/registry`：`Registry` / `Discovery` / `Watcher` / `Advertiser` / `Registrar` / `Resolver` / `Picker` / `KeyedPicker` / DNS / `grpc_resolver` / `http_transport` / `PullPolicy` | `contrib/registry` 整体保留；**Registrar 的注销 = `WithDrain` 动作**；endpoint 因提前 Listen 立即可知（`waitForEndpoints` 50ms 轮询消失） | contrib |
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
-| `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/clock` | contrib |
+| `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/builtin/clock` | contrib |
 | `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
 | `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`Subscriptions` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存驱动），Kafka 驱动为 **`contrib/messaging-kafka`**（`package kafka`，显式 `Broker` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`（规划）：显式 middleware + 显式 provider，不设全局 | contrib（未实现，见 §8） |
@@ -96,7 +96,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `debug`（pprof + `/healthz` + `/loglevel` + `/version`） | `contrib/builtin/debug`：`debug.New(...)` 返回私有 mux handler，由应用挂到自己的 mux 上；`/loglevel` 用标准库 `slog.LevelVar`（比 lynx 靠 `AppContext.SetLogLevel` 更简单） | `contrib/builtin`（核心扩展 module） |
 | `lynxtest`（L2 `Run` + L1 `NewContext` + 测试 client） | **`ignititest`**：`Run(t, fn)` + `Logger(t)` + `Events()` 记录器；L1 fake 不需要（无全局、无 `AppContext`、配置是普通 struct） | 根目录 |
 | `internal/serverkit`（共享生命周期 / 健康 / 传播状态机） | 不需要（无后门，外围与内核走同一公开契约） | — |
-| `internal/clock`、`internal/propagation` | `contrib/clock`；传播（propagation）接缝未实现 | `contrib/clock`（独立 module） |
+| `internal/clock`、`internal/propagation` | `contrib/builtin/clock`；传播（propagation）接缝未实现 | `contrib/builtin`（核心扩展 module） |
 
 ## 5. 确认削减清单
 
@@ -118,7 +118,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 |---|---|---|
 | D1 | `config` / `eventbus` 归属 | 都进 `contrib/`（`contrib/config`、`contrib/messaging`） |
 | D2 | 是否提供 `contrib/builtin/ordered` | **做**：`ordered.New(name, units...) *ordered.Group` + 可选 `Ready() <-chan struct{}` |
-| D3 | `contrib/clock` | **做**：接口（`Now` / `After`）+ **公开** `Fake` |
+| D3 | `contrib/builtin/clock` | **做**：接口（`Now` / `After`）+ **公开** `Fake`（归核心扩展 module） |
 | D4 | 测试辅助 | **做**：`ignititest`（放根目录，核心的测试配套，非外部集成） |
 | D5 | 有意削减清单 | 配置动态更新**保留**（换机制：`Store[T]` 快照 + `OnChange`）；生命周期事件**保留**（换机制：同步 sink）；Wire **保留**（`contrib/builtin/wire`，不接管生命周期）；其余按 §5 确认削减 |
 
@@ -126,7 +126,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 
 核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/builtin/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `log` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `debug`；`telemetry` 尚未实现，见 §8）。
 
-其中纯标准库的轻量适配（`http` / `health` / `ordered` / `debug` / `log` / `wire`）合并进核心扩展 module `contrib/builtin`，其余各自独立 `go.mod`（包括零依赖的 `clock`，以及眼下同样零第三方、但预期引入更多依赖的 `web`；module 边界与命名规则见 `DESIGN.md` §7、§12）。
+其中纯标准库的轻量适配（`http` / `health` / `ordered` / `debug` / `log` / `wire` / `clock`）合并进核心扩展 module `contrib/builtin`，其余各自独立 `go.mod`（包括眼下同样零第三方、但预期引入更多依赖的 `web`；module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
 需要新增的部件全部在 contrib 或测试配套层，**核心保持"监督 + 状态 + 事件"三件事，零第三方依赖、不 import `net/http`**。
 
@@ -141,15 +141,15 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/builtin/debug` | 核心扩展 module `contrib/builtin` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
 | `contrib/builtin/log` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（`Config`/`NewHandler` + `StdlibJSON`/`StdlibText` + `ParseLevel` + `Flushable`/`Closer{F}` + `WithAttrs`/`AttrsFrom`/`NewAttrsHandler`；零隐式环境读取；不做 Multi/Redact/Buffered/Sample） |
 | `contrib/builtin/wire` | 核心扩展 module `contrib/builtin` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |
-| `contrib/clock` | 独立 module（require 空） | 无 | 已实现（拆为独立模块供 schedule/cluster 按需引用） |
+| `contrib/builtin/clock` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（时间接缝 `Clock` + 公开 `Fake`；供 schedule / cluster / registry 引用） |
 | `contrib/config` | 独立 module | `yaml.v3` | 已实现 |
 | `contrib/messaging` | 独立 module（含子包 `memory`） | 无（零根包 require，结构化满足 `Unit`/`Closer`） | **已按 `messaging-go` 分层蓝本重构并完成 igniti 风格收敛**：`Topic`（`NewTopic` 固定双参）、`Publisher`（`Publish`/`MarshalAndPublish`）/`Publishers`、`Subscriptions`（Unit，`Subscribe` 只返回 `error`）+ 纯背压顺序并发 runner、拉式泵 `Sender`/`Receiver` SPI、单方法 `Acknowledger`（仅 `Ack`）/`Retry`/`ErrorHandler`/DLQ、内建 panic 捕获、`SubscribeTyped`/`HandleTyped`；仅 6 个公开哨兵、零自动 header 开关、未注入 logger 读 `slog.Default()`；`memory` 子包与 Kafka 位点语义同构（见 `docs/MESSAGING.md`） |
 | `contrib/messaging-kafka` | 独立 module | `segmentio/kafka-go` v0.4.51 + 本地 `messaging` | **已实现**：显式 `Broker`（无全局连接池，`Close(ctx)`/`Ping(ctx)`）、单物理 topic `Sender`/`Receiver`、连续已确认前缀位点簿记 + 串行同步提交与排空后 `Flush`、topic 就绪有界探测（不隐式建 topic）、可恢复拉取退避重试与致命错误 `errCh` 分类、SASL/TLS/CA 构造期校验、`SendError` 映射；已通过 hermetic `-race` 单测与 Docker 真实 Kafka 3.8.1 集成测试（`scripts/kafka-it.sh`） |
 | `contrib/grpc` | 独立 module | `google.golang.org/grpc` | 已实现（v1.80.0，`go 1.25` 兼容；测试含优雅等待在途 RPC 与预算耗尽强断） |
-| `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `clock` | 已实现 |
-| `contrib/registry` | 独立 module | 本地 `clock`（零第三方） | 接口 + Registrar + 内存实现 + **endpoint 模型与客户端解析栈已实现**：`Endpoint{Protocol, Addr}` / `Instance.Endpoints`（`Addr` 保留为主端点，`Validate` 放宽为「`Addr` 与 `Endpoints` 至少其一非空」）/ `Status`（String + JSON Marshal/Unmarshal，lynx 同形）/ `Filter{Protocol, IncludeUnhealthy}` / `MatchFilter` / `EndpointOf`（Endpoints 无匹配**不回退** `Instance.Addr`，返回 `ErrNoInstance`）；哨兵 `ErrBadName` / `ErrNotRegistered` / `ErrNoInstance` / `ErrResolverClosed`；`Resolver`（每服务名一条缓存 + 后台 watch 会话：断线 1s–30s 退避重连、Watch 不可用按 `WithPollInterval` 轮询兜底、stale-while-revalidate 默认 60s 上限超龄丢弃、`Get`/`GetAll`/`Subscribe`/`Close`）与 `Picker`/`KeyedPicker`（`RandomPicker`/`RoundRobinPicker`/`RendezvousPicker` HRW FNV-1a 64，冻结测试向量钉死分布契约）；选项（`WithPicker`/`WithStaleMaxAge`/`WithPollInterval`/`WithResolverLogger`/`WithResolverClock`）非法值构造期报错；`WatcherBase[T]` 泛型推送骨架供外部后端复用（registry-redis 在用）；conformance 形态契约测试 + `-race`；Consul / DNS 后端未实现（Redis 后端见下行） |
+| `contrib/schedule` | 独立 module | `robfig/cron/v3`（零传递依赖）+ 本地 `builtin` | 已实现 |
+| `contrib/registry` | 独立 module | 本地 `builtin`（零第三方） | 接口 + Registrar + 内存实现 + **endpoint 模型与客户端解析栈已实现**：`Endpoint{Protocol, Addr}` / `Instance.Endpoints`（`Addr` 保留为主端点，`Validate` 放宽为「`Addr` 与 `Endpoints` 至少其一非空」）/ `Status`（String + JSON Marshal/Unmarshal，lynx 同形）/ `Filter{Protocol, IncludeUnhealthy}` / `MatchFilter` / `EndpointOf`（Endpoints 无匹配**不回退** `Instance.Addr`，返回 `ErrNoInstance`）；哨兵 `ErrBadName` / `ErrNotRegistered` / `ErrNoInstance` / `ErrResolverClosed`；`Resolver`（每服务名一条缓存 + 后台 watch 会话：断线 1s–30s 退避重连、Watch 不可用按 `WithPollInterval` 轮询兜底、stale-while-revalidate 默认 60s 上限超龄丢弃、`Get`/`GetAll`/`Subscribe`/`Close`）与 `Picker`/`KeyedPicker`（`RandomPicker`/`RoundRobinPicker`/`RendezvousPicker` HRW FNV-1a 64，冻结测试向量钉死分布契约）；选项（`WithPicker`/`WithStaleMaxAge`/`WithPollInterval`/`WithResolverLogger`/`WithResolverClock`）非法值构造期报错；`WatcherBase[T]` 泛型推送骨架供外部后端复用（registry-redis 在用）；conformance 形态契约测试 + `-race`；Consul / DNS 后端未实现（Redis 后端见下行） |
 | `contrib/registry-redis` | 独立 module | `redis/go-redis/v9` + 本地 `registry`（测试 `miniredis`） | **已实现**：`Client` 同时实现 `Backend`（Register 同 ID 覆盖更新 / Heartbeat Lua 条件续命，键过期返回 `registry.ErrNotRegistered` / Deregister 幂等）与 `Discovery`（List 全量快照 + Watch 复用 `registry.WatcherBase` 的 Pub/Sub 推送式 Watcher，兜底轮询覆盖键静默过期与断线丢消息）；存储模型 `{prefix}instance/{svc}/{id}`（Instance 整体 JSON，TTL 键，过期即下线）+ `{prefix}service/{svc}` 索引 SET（过期成员读路径惰性 SREM，损坏成员告警后移出）+ `{prefix}events/{svc}` 通知频道；默认前缀 `igniti/registry/`、TTL 30s、兜底 15s（`WithKeyPrefix`/`WithTTL`/`WithWatchFallbackInterval`/`WithLogger`）；「caller-built client 不负责关闭」：`Close` 只停 watch 会话与读写闸，不关闭注入的 `redis.UniversalClient`；hermetic miniredis `-race` 单测 + igniti 契约 conformance 套件 + 真实 Redis 集成探测（缺 Redis 静默 skip） |
-| `contrib/cluster` | 独立 module | 本地 `clock`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
+| `contrib/cluster` | 独立 module | 本地 `builtin`（零第三方） | `Elector`/`Lease` + `Singleton` + 进程内 `MemoryElector` 已实现；Redis/etcd 租约后端未实现 |
 | `contrib/web` | 独立 module | 无（import 核心与本地 `builtin`） | 已实现（中间件链 `RequestID`/`AccessLog`/`Recover`/`MaxBody`/`Timeout`、RFC 9457 `Problem` 错误模型与 `Handle` 映射、`JSON`/`Decode` 严格解码、`NewServer` 安全默认值（负超时构造期报错）、`MountHealth`；不含路由器/绑定校验/鉴权/限流） |
 
 **尚未实现**（留待后续按需扩展）：

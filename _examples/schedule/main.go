@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/clock"
+	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
 	"github.com/deeplooplabs/igniti/contrib/schedule"
 )
 

@@ -144,19 +144,19 @@ func newLogger() (*slog.Logger, ignitilog.Flushable, error) {
 | `contrib/builtin/ordered` | 标准库 | `ordered.New(name, units...)`：顺序启动（前一个 `Ready()` 后再启动下一个）、逆序 `Shutdown` |
 | `contrib/builtin/debug` | 标准库 | `debug.New(opts...)`：私有 mux 上的 pprof、`GET/PUT /loglevel`（直接操作 `slog.LevelVar`）、`GET /version` |
 | `contrib/builtin/wire` | 标准库 | `wire.NewCleanup(fn)`：幂等 cleanup → `Closer` 适配，不接管生命周期 |
+| `contrib/builtin/clock` | 标准库（不 import 核心） | 时间接缝 `Clock` 接口、`Real()` 与公开 `Fake`（`NewFake(t)` / `Advance` / `Set`）：生产注入 `Real()`，测试注入 Fake 确定性推进时间，不 sleep |
 
 ### 独立 module
 
 | 路径 | 第三方依赖 | 内容 |
 |---|---|---|
-| `contrib/clock` | 无 | 时间接缝 `Clock` 接口、`Real()` 与公开 `Fake`（`Advance` / `Set`） |
 | `contrib/config` | `yaml.v3` | 静态 `Load[T]`（默认值 < YAML 文件 < 环境变量）与动态 `Store[T]` 原子快照 + `OnChange`、`WatchUnit` / `NewFileSource` / `YAMLDecoder` |
 | `contrib/messaging`（含 `memory` 子包） | 无（不 require 核心） | `Topic`（逻辑/物理固定双参）、`Publishers`/`Publisher`、`Subscriptions`（本身即 `Unit`）、`Sender`/`Receiver` 泵 SPI、Ack 协议 + `Retry`/`ErrorHandler`/`DLQ`、`SubscribeTyped`/`HandleTyped`、取消后等在途的 `WithInflightTimeout`；`memory` 为与 Kafka 同构的内存驱动 |
 | `contrib/messaging-kafka` | `segmentio/kafka-go` + 本地 `messaging` | 包名 `kafka`：显式 `Broker`（共享 Transport，`Close(ctx)` / `Ping(ctx)`）、`Broker.NewSender` / `NewReceiver`、连续前缀位点同步提交与关停前 Flush；消费者不主动建 topic |
 | `contrib/grpc` | `google.golang.org/grpc` | 包名 `grpc`：`New(srv, ln) *Unit`，`Serve` / `GracefulStop`，预算耗尽强制 `Stop` |
-| `contrib/schedule` | `robfig/cron/v3` + 本地 `clock` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
-| `contrib/registry` | 无 | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
-| `contrib/cluster` | 本地 `clock` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
+| `contrib/schedule` | `robfig/cron/v3` + 本地 `builtin` | `Scheduler` 本身即 `Unit`：`Cron` / `Every`、`WithExclusive`、`WithTaskTimeout`、`WithLock`、取消后等在途的 `WithInflightTimeout`；任务 ctx 随 `Run` 取消 |
+| `contrib/registry` | 本地 `builtin` | `Registrar` 本身即 `Unit` + `Deregister(ctx)` 摘流动作，`Backend`/`Discovery`/`Watcher` 接口与 `NewMemory` 内存实现 |
+| `contrib/cluster` | 本地 `builtin` | `Singleton` 本身即 `Unit`：每任期全新调用 `term(termCtx)`，丢租约先取消并 join 任期再竞选；`Elector`/`Lease` 接口与 `NewMemoryElector` |
 | `contrib/web` | 本地 `builtin` + 核心 | web 开发的主要扩展，独立成 module 以便后续按需引入依赖：标准 `func(http.Handler) http.Handler` 中间件链（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`）、`JSON`/`Decode`/RFC 9457 `Problem`/`Handle`/`ErrorMapper`、安全默认值的 `NewServer`（负超时在构造期报错）、`MountHealth` |
 
 仅 `config`、`messaging-kafka`、`grpc`、`schedule` 引入第三方依赖，其余 module 零第三方。核心的依赖图是平的：子包不需要 import 核心（靠结构化类型满足 `Unit` / `Closer`），核心也不 import 任何子包。
