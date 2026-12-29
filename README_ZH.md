@@ -132,6 +132,7 @@ go get github.com/deeplooplabs/igniti/contrib/config@latest
 go get github.com/deeplooplabs/igniti/contrib/messaging@latest
 go get github.com/deeplooplabs/igniti/contrib/messaging-kafka@latest
 go get github.com/deeplooplabs/igniti/contrib/grpc@latest
+go get github.com/deeplooplabs/igniti/contrib/sql@latest
 ```
 
 **多模块版本规则——锁定版本前请务必阅读：**
@@ -288,7 +289,7 @@ curl http://127.0.0.1:8080/healthz/live
 <a id="modules"></a>
 ## 模块与包一览
 
-`igniti` 按依赖边界而非"打成一个包"来切分 module。只有 7 个独立模块引入非 `igniti` 的第三方依赖（`config`、`messaging-kafka`、`grpc`、`schedule`、`registry-redis`、`log-zap`、`log-zerolog`）；核心、`contrib/builtin`、`web`、`messaging`、`registry`、`cluster` 只使用标准库和其他 `igniti` 模块。
+`igniti` 按依赖边界而非"打成一个包"来切分 module。只有 7 个独立模块引入非 `igniti` 的第三方依赖（`config`、`messaging-kafka`、`grpc`、`schedule`、`registry-redis`、`log-zap`、`log-zerolog`）；核心、`contrib/builtin`、`web`、`messaging`、`registry`、`cluster`、`sql` 只使用标准库和其他 `igniti` 模块。
 
 下表中的**包路径与模块路径均相对于 `github.com/deeplooplabs/igniti`**（例如 `contrib/web` 完整导入路径为 `github.com/deeplooplabs/igniti/contrib/web`，`.` 表示 `github.com/deeplooplabs/igniti`）。
 
@@ -323,12 +324,13 @@ curl http://127.0.0.1:8080/healthz/live
 | `contrib/cluster` | `cluster` | 无（依赖 `contrib/builtin`） | `NewSingleton(name, elector, term)` 是用于选主单活场景的 `Unit`。每次抢到租约都以全新函数调用执行 `term(termCtx)`，局部状态随调用栈新建；丢租约时先取消 `termCtx` **并等待本次 `term` 退出**，之后才再次竞选，从结构上杜绝跨任期重叠双跑。内置 `Elector`/`Lease` 接口与带 TTL、fencing 的 `NewMemoryElector`。 |
 | `contrib/log-zap` | `zap`（`ignitizap`） | `go.uber.org/zap`（官方 slog handler `zap/exp`） | `ignitizap.JSON` 和 `ignitizap.Console` 的签名与 `ignitilog.NewHandler` 的 build 参数一致，可直接替换 `StdlibJSON` / `StdlibText`。字段键沿用 Zap 预设，值的编码保持 `slog` 语义（duration 为纳秒整数、时间 RFC3339Nano）；级别由 `LevelVar` 把关，关闭默认的 Error 堆栈输出，并对非并发安全的 Writer 加锁。 |
 | `contrib/log-zerolog` | `zerolog`（`ignitizerolog`） | `rs/zerolog` | `ignitizerolog.JSON` 和 `ignitizerolog.Console` 通过 Zerolog 官方 slog handler 接入 `ignitilog.NewHandler`。输出格式遵循 Zerolog 惯例（`level`/`time`/`message` 键、duration 毫秒整数、组展平为点号键），由适配层保证 `LevelVar` 门槛与正确的 `slog` 组语义；永不映射到会退出进程的 fatal/panic 级别。 |
+| `contrib/sql` | `sql`（`ignitisql`） | 无 | database/sql 的常见接线：`ignitisql.Config`（driver + DSN + 连接池；零值表示未设置、负数由 `Validate` 报错），`ignitisql.Open(cfg, opts...)` 返回标准 `*sql.DB` 且不建立连接，`ignitisql.OpenConnector(cfg, opts...)` 暴露底层 connector 供手动装配（如叠 otelsql 这类外层包装）；另加驱动层中间件，形态与 web / messaging 一致——`WithHook` 把每次数据面调用（查询 / 执行 / 预编译 / 事务）送进 `func(next) next` 链（`QueryMiddleware` / `ExecMiddleware` / `PrepareMiddleware` / `BeginTxMiddleware` / `CommitMiddleware` / `RollbackMiddleware`，先传入者最外层），改写参数、拒绝、重试、包装 `driver.Rows` 都是普通函数调用；池管理面（`Ping`、`IsValid`、`ResetSession`）原样透传（就绪探针不刷屏），驱动的可选接口（`NamedValueChecker`、`ColumnConverter` 等）照常生效；`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开，对 `*pgx.Conn` 这类驱动特有类型的断言不受影响。内置 `Logging` 中间件：成功记 Debug、慢调用经 `WithSlowThreshold` 记 Warn、失败记 Error，参数默认不记（可能含敏感数据）；只实现了 legacy 接口的老驱动按与标准库一致的回退语义完全支持，`WrapConnector` 供自带 connector 的调用方接入 |
 
 全库通用约定：
 
 - **默认 logger 只读不写。** 未注入 logger（或传 `nil`）时，各组件在构造期读取 `slog.Default()`。任何包都不会调用 `slog.SetDefault`；如需静默，注入一个写入 `io.Discard` 的 logger。
 - **构造期快速失败校验。** 接受带校验选项的构造函数返回 `(T, error)`，在装配期拒绝非法时长或数值（例如 `web.NewServer`、`schedule.New`、`config.NewFileSource`、`memory.NewBroker`、`registry.NewRegistrar`、`cluster.NewSingleton`）。核心四个时长选项（`0` 生效、负数忽略）、`web.Timeout`（`d <= 0` 透传）、`web.MaxBody`（`n < 0` 不限制）以及 `http.New` / `grpc.New` / `ordered.New`（在 `Run` 时校验）是成文例外。
-- **显式 import 别名。** 以技术栈命名的包（`http`、`grpc`、`log`、`zap`、`zerolog`）刻意保留技术栈原名，不加 `x` 或 `unit` 后缀；与标准库或上游库同名时按上表建议在调用方起别名。
+- **显式 import 别名。** 以技术栈命名的包（`http`、`grpc`、`log`、`zap`、`zerolog`、`sql`）刻意保留技术栈原名，不加 `x` 或 `unit` 后缀；与标准库或上游库同名时按上表建议在调用方起别名。
 
 <a id="examples"></a>
 ## 示例

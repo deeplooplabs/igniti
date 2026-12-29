@@ -124,9 +124,9 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 
 ## 7. 结论
 
-核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/builtin/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `log` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `debug` / `log-zap` / `log-zerolog`；`telemetry` 尚未实现，见 §8）。
+核心 API（`Unit` / `Closer` / `Health` / `Event` / `Run` + 10 个选项）**不需要为覆盖 lynx 而增加任何概念**。lynx 的每项能力要么被更简单的形态取代（钩子 → `defer`、三级探针 → 提前 Listen、`OrderedServices` → 构造期同步化 + `contrib/builtin/ordered`），要么在 `contrib/` 里以普通用户可用的公开接口实现（`config` / `messaging` / `health` / `web` / `http` / `grpc` / `ordered` / `clock` / `wire` / `log` / `registry` / `cluster` / `schedule` / `messaging-kafka` / `debug` / `log-zap` / `log-zerolog` / `sql`；`telemetry` 尚未实现，见 §8）。
 
-其中纯标准库的轻量适配（`http` / `health` / `ordered` / `debug` / `log` / `wire` / `clock`）合并进核心扩展 module `contrib/builtin`，其余各自独立 `go.mod`（包括眼下同样零第三方、但预期引入更多依赖的 `web`；module 边界与命名规则见 `DESIGN.md` §7、§12）。
+其中纯标准库的轻量适配（`http` / `health` / `ordered` / `debug` / `log` / `wire` / `clock`）合并进核心扩展 module `contrib/builtin`，其余各自独立 `go.mod`（包括眼下同样零第三方、但预期引入更多依赖的 `web` 与 `sql`；module 边界与命名规则见 `DESIGN.md` §7、§12）。
 
 需要新增的部件全部在 contrib 或测试配套层，**核心保持"监督 + 状态 + 事件"三件事，零第三方依赖、不 import `net/http`**。
 
@@ -153,6 +153,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/web` | 独立 module | 无（import 核心与本地 `builtin`） | 已实现（中间件链 `RequestID`/`AccessLog`/`Recover`/`MaxBody`/`Timeout`、RFC 9457 `Problem` 错误模型与 `Handle` 映射、`JSON`/`Decode` 严格解码、`NewServer` 安全默认值（负超时构造期报错）、`MountHealth`；不含路由器/绑定校验/鉴权/限流） |
 | `contrib/log-zap` | 独立 module | `go.uber.org/zap` v1.28.0 + `zap/exp` v0.3.0（官方 `zapslog`）+ 本地 `builtin` | **已实现**：`JSON` / `Console` 是 `ignitilog.NewHandler` 的 build 参数（直接调用也走同一套 Config 归一化）；字段键跟 zap 预设、值的编码跟 slog（与 `StdlibJSON` 逐字段一致的对照测试钉死）；级别门读 `Config.LevelVar`（运行时改即时生效）；关掉 zapslog 默认的 Error 堆栈；非并发安全的 Writer 也能用；`Flushable` 由 `NewHandler` 按 Writer 派生；不做采样 / hooks / 多路输出；`-race` 单测 |
 | `contrib/log-zerolog` | 独立 module | `rs/zerolog` v1.35.1（官方 `NewSlogHandler`，v1.35 起）+ 本地 `builtin` | **已实现**：`JSON` / `Console` 同上；输出格式跟 zerolog 惯例（`level` / `time` / `message`，duration 毫秒整数，组展平成点号键，`[]byte` 为字符串）；低于 Debug 的级别记为 `trace`、永不映射到 fatal / panic；级别门读 `Config.LevelVar`；组语义由本包持有（绕开上游 v1.35.1 把 `WithGroup` 之前的 `WithAttrs` 塞进组里的问题）；Console 无 ANSI 颜色；`-race` 单测 |
+| `contrib/sql` | 独立 module | 无（零依赖，不 import 核心） | **已实现**：`Config`（driver / DSN / 连接池，零值 = 未设置、负数 `Validate` 报错）+ `Open` 返回标准 `*sql.DB` + `OpenConnector` 暴露底层 connector 供手动装配（如叠 otelsql 外层包装）；驱动层中间件（与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：六种调用形状各一对 `XFunc` / `XMiddleware`，经 `Hook` 的六个字段挂进 `WithHook`，先传入者最外层；改写 / 拒绝 / 重试 / 包装 `driver.Rows` 与 `driver.Tx` 都是普通函数调用；只拦数据面，池管理面与 Connect / Close 透传）；包装层透明性（底层没有 `NamedValueChecker` 时回 `driver.ErrSkip`、`ColumnConverter` 只在底层有时露出、连接器 `Close` 透传、`DriverConn` 拆开 `Raw` 拿到的包装连接、legacy 回退与标准库逐条对照——有无中间件两组结果必须完全一致）；`Logging` slog 中间件（成功 Debug、慢查询经 `WithSlowThreshold` 记 Warn、失败 Error，args 默认不记）；`-race` 单测 |
 
 **尚未实现**（留待后续按需扩展）：
 - `telemetry`（OTel 显式 middleware 与 provider 生命周期，messaging 侧可通过 `WithPublishMiddleware` / `WithSubscribeMiddleware` 接入）

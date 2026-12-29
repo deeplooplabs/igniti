@@ -37,10 +37,11 @@ var alias = map[string]string{
 	"ignitilog":     "log",
 	"ignitizap":     "zap",
 	"ignitizerolog": "zerolog",
+	"ignitisql":     "sql",
 }
 
 // 与标准库或第三方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
-var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true}
+var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true, "sql": true}
 
 // 与自有包同名的标准库或第三方包里、文档会引用到的符号：不算漂移。
 // 遇到新的误报，先确认它确实属于对方的包，再补进这里。

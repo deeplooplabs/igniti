@@ -26,6 +26,7 @@ use (
 	./contrib/registry
 	./contrib/registry-redis
 	./contrib/schedule
+	./contrib/sql
 	./contrib/web
 )
 

@@ -133,6 +133,7 @@ go get github.com/deeplooplabs/igniti/contrib/config@latest
 go get github.com/deeplooplabs/igniti/contrib/messaging@latest
 go get github.com/deeplooplabs/igniti/contrib/messaging-kafka@latest
 go get github.com/deeplooplabs/igniti/contrib/grpc@latest
+go get github.com/deeplooplabs/igniti/contrib/sql@latest
 ```
 
 **Multi-module versioning rules — read this before pinning versions:**
@@ -289,7 +290,7 @@ Defaults apply only when an option is omitted. For all four core duration option
 <a id="modules"></a>
 ## Modules and Packages
 
-`igniti` separates modules by dependency boundary rather than by packaging everything into one binary. Only seven standalone modules introduce non-`igniti`, non-standard-library dependencies (`config`, `messaging-kafka`, `grpc`, `schedule`, `registry-redis`, `log-zap`, `log-zerolog`); the core, `contrib/builtin`, `web`, `messaging`, `registry`, and `cluster` use only the standard library plus other `igniti` modules.
+`igniti` separates modules by dependency boundary rather than by packaging everything into one binary. Only seven standalone modules introduce non-`igniti`, non-standard-library dependencies (`config`, `messaging-kafka`, `grpc`, `schedule`, `registry-redis`, `log-zap`, `log-zerolog`); the core, `contrib/builtin`, `web`, `messaging`, `registry`, `cluster`, and `sql` use only the standard library plus other `igniti` modules.
 
 In the tables below, **all package and module paths are relative to `github.com/deeplooplabs/igniti`** (for example, `contrib/web` is `github.com/deeplooplabs/igniti/contrib/web`, and `.` is `github.com/deeplooplabs/igniti`).
 
@@ -324,12 +325,13 @@ All seven `contrib/builtin/*` packages below are delivered by a single module (`
 | `contrib/cluster` | `cluster` | none (depends on `contrib/builtin`) | `NewSingleton(name, elector, term)` is a `Unit` for leader-elected single-active workloads. Each lease acquisition calls `term(termCtx)` as a fresh function invocation with fresh local state; losing the lease cancels `termCtx` **and joins `term` before campaigning again**, structurally preventing overlapping terms. `Elector`/`Lease` interfaces plus `NewMemoryElector` (with TTL and fencing) are included. |
 | `contrib/log-zap` | `zap` (`ignitizap`) | `go.uber.org/zap` (`zap/exp` official slog handler) | `ignitizap.JSON` and `ignitizap.Console` match `ignitilog.NewHandler`'s build function signature and are interchangeable with `StdlibJSON` / `StdlibText`. Field keys follow Zap presets while values keep `slog` encoding (durations in ns, `RFC3339Nano` time); `LevelVar` gates levels, default Error-stacktrace output is disabled, and writer writes are synchronized. |
 | `contrib/log-zerolog` | `zerolog` (`ignitizerolog`) | `rs/zerolog` | `ignitizerolog.JSON` and `ignitizerolog.Console` plug into `ignitilog.NewHandler` via Zerolog's official slog handler. Output follows Zerolog conventions (`level`/`time`/`message` keys, durations in ms, dot-joined groups), with `LevelVar` gating and proper `slog` group semantics enforced by the adapter; never maps to fatal/panic exit levels. |
+| `contrib/sql` | `sql` (`ignitisql`) | none (standard library `database/sql` only) | Common `database/sql` wiring: `ignitisql.Config` (driver + DSN + pool; zero values mean unset, negatives rejected by `Validate`), `ignitisql.Open(cfg, opts...)` returning a standard `*sql.DB` without establishing a connection, `ignitisql.OpenConnector(cfg, opts...)` exposing the underlying connector for manual assembly (e.g. stacking an outer instrumentation wrapper such as otelsql), plus driver-level middleware with the same shape as web / messaging — `WithHook` routes every data-plane call (query / exec / prepare / transaction) through `func(next) next` chains (`QueryMiddleware`, `ExecMiddleware`, `PrepareMiddleware`, `BeginTxMiddleware`, `CommitMiddleware`, `RollbackMiddleware`; the hook passed first runs outermost), so rewriting arguments, rejecting a call, retrying, and wrapping `driver.Rows` are plain function calls. Pool-management calls (`Ping`, `IsValid`, `ResetSession`) pass through untouched so readiness probes never flood middleware, and the driver's optional interfaces (`NamedValueChecker`, `ColumnConverter`, …) keep working (`DriverConn` unwraps the connection `(*sql.Conn).Raw` hands out, so assertions on driver-specific types such as `*pgx.Conn` still work). Ships `Logging`: a slog middleware (success at Debug, slow calls at Warn via `WithSlowThreshold`, failures at Error; args stay off by default because they may contain sensitive data). Legacy-only drivers are fully supported with the standard library's own fallback semantics (`WrapConnector` for callers holding their own connector) |
 
 Cross-cutting conventions:
 
 - **Read-only default logger.** When a logger is not injected (or passed as `nil`), components read `slog.Default()` at construction time. No package ever calls `slog.SetDefault`; inject a logger writing to `io.Discard` if you want silence.
 - **Fail-fast validation.** Constructors that accept validated options return `(T, error)` and reject invalid durations or counts at assembly time (for example `web.NewServer`, `schedule.New`, `config.NewFileSource`, `memory.NewBroker`, `registry.NewRegistrar`, `cluster.NewSingleton`). Core timeout options (`0` valid, negative ignored), `web.Timeout` (`d <= 0` passes through), `web.MaxBody` (`n < 0` unlimited), and `http.New` / `grpc.New` / `ordered.New` (validate on `Run`) are documented exceptions.
-- **Explicit package aliases.** Packages named after their technology (`http`, `grpc`, `log`, `zap`, `zerolog`) intentionally keep the technology's name rather than an `x` or `unit` suffix; alias them at the import site as shown above.
+- **Explicit package aliases.** Packages named after their technology (`http`, `grpc`, `log`, `zap`, `zerolog`, `sql`) intentionally keep the technology's name rather than an `x` or `unit` suffix; alias them at the import site as shown above.
 
 <a id="examples"></a>
 ## Examples
