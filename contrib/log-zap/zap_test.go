@@ -157,6 +157,7 @@ func TestValueEncodingMatchesStdlib(t *testing.T) {
 	attrs := []slog.Attr{
 		slog.Duration("d", 1500*time.Millisecond),
 		slog.Time("t", ts),
+		slog.Time("tz", time.Date(2026, 12, 27, 19, 0, 0, 120000000, time.UTC)), // 尾零时间：RFC3339Nano 裁成 .12Z，两边必须一致
 		slog.Any("pt", &ts),
 		slog.Uint64("big", 1<<63),
 		slog.Group("g", slog.Int("n", 1)),
@@ -187,17 +188,41 @@ func TestValueEncodingMatchesStdlib(t *testing.T) {
 }
 
 func TestConsoleLine(t *testing.T) {
+	// 时间用固定值：RFC3339Nano 保留纳秒精度但裁掉小数尾零，拿真实时钟断言固定位数并不可靠——
+	// Windows 时钟是 100ns 分辨率，纳秒末两位恒为 00，输出永远不足 9 位。
+	tests := []struct {
+		nanos int
+		want  string
+	}{
+		{123456789, "2026-12-27T19:00:00.123456789Z"},
+		{120000000, "2026-12-27T19:00:00.12Z"}, // 尾零裁掉，与 StdlibJSON 同一编码
+	}
+	for _, tt := range tests {
+		checkConsoleLine(t, tt.nanos, tt.want)
+	}
+}
+
+// checkConsoleLine 以固定的记录时间（2026-12-27T19:00:00 + nanos）写一条 console 记录并核对整行。
+func checkConsoleLine(t *testing.T, nanos int, want string) {
+	t.Helper()
 	var buf bytes.Buffer
-	logger := newLogger(t, ignitizap.Console, ignitilog.Config{}, &buf)
-	logger.Warn("watch out", "count", 3, "took", 1500*time.Millisecond)
+	h, _, err := ignitilog.NewHandler(ignitizap.Console, ignitilog.Config{Writer: &buf})
+	if err != nil {
+		t.Fatalf("NewHandler() error = %v", err)
+	}
+	r := slog.NewRecord(time.Date(2026, 12, 27, 19, 0, 0, nanos, time.UTC), slog.LevelWarn, "watch out", 0)
+	r.AddAttrs(slog.Int("count", 3), slog.Duration("took", 1500*time.Millisecond))
+	if err := h.Handle(context.Background(), r); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
 
 	parts := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\t")
 	// 字段键跟 zap 开发预设：T（时间）\t L（大写级别）\t M（消息）\t 字段以 JSON 对象附在行尾。
 	if len(parts) != 4 {
 		t.Fatalf("console line %q split into %d tab-separated parts, want 4", buf.String(), len(parts))
 	}
-	if _, err := time.Parse("2006-01-02T15:04:05.000000000Z07:00", parts[0]); err != nil {
-		t.Errorf("time %q is not RFC3339Nano with fixed nanoseconds: %v", parts[0], err)
+	if parts[0] != want {
+		t.Errorf("console time = %q, want %q (RFC3339Nano: nanosecond precision, trailing zeros trimmed)", parts[0], want)
 	}
 	if parts[1] != "WARN" || parts[2] != "watch out" {
 		t.Errorf("console line = %q, want time\\tWARN\\twatch out\\t…", buf.String())
