@@ -1,7 +1,7 @@
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/deeplooplabs/igniti/contrib/builtin v0.2.1 h1:dNnKug3yc5qyQMin28isjF535XN9p2hBfqDlsQfW7HY=
-github.com/deeplooplabs/igniti/contrib/builtin v0.2.1/go.mod h1:lcHlefTDwNJv+5jimcOk7qdQ7BF+c6H6ny50/OIo1OA=
+github.com/deeplooplabs/igniti/contrib/builtin v0.4.0 h1:6O0bsfOAgfSp5/5tYcQvMtKtvYmCPeTW/udGC7n+rWg=
+github.com/deeplooplabs/igniti/contrib/builtin v0.4.0/go.mod h1:jrnwP9IEtNKYxz1u6b/JzLuJOYJ3uUcVul6oWCeg3e0=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/stretchr/testify v1.8.1 h1:w7B6lhMri9wdJUVmEZPGGhZzrYTPvgJArz7wNPgYKsk=
