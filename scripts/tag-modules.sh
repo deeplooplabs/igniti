@@ -41,6 +41,7 @@ modules=(
   "contrib/grpc/otel"
   "contrib/messaging/kafka"
   "contrib/messaging/otel"
+  "contrib/messaging/topicbridge"
   "contrib/registry/redis"
   "contrib/sql/otel"
   "contrib/web/otel"

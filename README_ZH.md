@@ -90,7 +90,7 @@ func main() {
 |---|---|
 | 核心 | `igniti`、`ignititest` |
 | 标准库优先的扩展 | `contrib/builtin`、`contrib/web`、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
-| 可选集成 | `contrib/config`、`contrib/grpc`、`contrib/messaging/kafka`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
+| 可选集成 | `contrib/config`、`contrib/grpc`、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
 | OpenTelemetry | `contrib/telemetry`、`contrib/web/otel`、`contrib/grpc/otel`、`contrib/sql/otel`、`contrib/messaging/otel`；`contrib/telemetry/slog` 是 telemetry 模块中的包 |
 
 Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 OpenTelemetry 全局 provider，也不会从环境变量读取 exporter 设置。详见[可观测性示例](_examples/observability/README.md)和[telemetry 包说明](contrib/telemetry/README.md)。

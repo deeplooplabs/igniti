@@ -1,6 +1,6 @@
 # igniti 消息模型（messaging v0.3 精简收敛版）
 
-> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory` 与 Kafka 驱动 `contrib/messaging/kafka` 的**唯一权威契约说明**。
+> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory`、Kafka 驱动 `contrib/messaging/kafka` 与薄桥接模块 `contrib/messaging/topicbridge` 的**唯一权威契约说明**。
 > 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 igniti 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录、§9 记录 Kafka 驱动从 `contrib/kafka` 改名到旧路径 `contrib/messaging-kafka`、§10 记录当前适配器路径层级收敛；与早期行冲突处以本文与 §7/§8/§9/§10 为准）。
 > **igniti 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/igniti` 仓库内。
 
@@ -13,8 +13,9 @@
 | `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、TopicMapping、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内驱动，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
 | `contrib/messaging/kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging/kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
+| `contrib/messaging/topicbridge`（`package topicbridge`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging/topicbridge` | 本地核心 `igniti` + `messaging` | 薄桥接：`igniti.Topic` ↔ messaging（只做编解码与转发，不是可靠消息桥，见 §13） |
 
-三者都**不 import 根包 `igniti`**，靠 Go 结构化类型直接对接框架：
+前三者（核心 `messaging`、`memory`、`kafka`）都**不 import 根包 `igniti`**，靠 Go 结构化类型直接对接框架；`topicbridge` 是唯一同时 import 根包与 `messaging` 的独立 module，两者互不依赖它：
 
 - `*messaging.Subscriptions` 有 `Up(ctx) error` / `Down(ctx) error` → 直接放进 `[]igniti.Unit` 传给 `igniti.Run`。
 - `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `igniti.WithClosers(...)`（也可 `defer`）。
@@ -696,3 +697,55 @@ func run(ctx context.Context, logger *slog.Logger) error {
 - 不支持运行中 `Subscribe` / 动态退订句柄；失败的订阅不自动重启（重连用驱动泵内部恢复）。
 - 不做发布队列 `PublishQueue`；不提供 `Async` 假确认发送端。
 - 不用包级全局 `Transport` 连接池、不调用 `slog.SetDefault`（未注入 logger 时只读 `slog.Default()`）、不 import 私有 `messaging-go` 模块。
+
+---
+
+## 13. 与 `igniti.Topic` 的薄桥接（`contrib/messaging/topicbridge`）
+
+> 导入路径：`github.com/deeplooplabs/igniti/contrib/messaging/topicbridge`（`package topicbridge`，独立 module）。
+> 定位：只做类型转换、编解码与转发调用，**不是可靠消息桥**。需要跨进程可靠投递或“下游处理成功才 Ack”时，不要把 `igniti.Topic` 放进消息链路。
+
+依赖方向：`topicbridge` 同时 require 根包 `igniti` 与 `contrib/messaging`，根包保持零依赖、`messaging` 保持零根包 require；发版顺序排在两者之后。
+
+### 13.1 Topic → messaging：`topicbridge.Forward`
+
+```go
+em := igniti.NewEmitter()
+topic, err := igniti.NewTopic[OrderCreated](em, "order.created")
+if err != nil {
+	return err
+}
+
+// 装配期（igniti.Run 之前）订阅；pub 是已构造好的 *messaging.Publisher
+if err := topicbridge.Forward(topic, pub,
+	// 可选：为每个事件显式补 Key / Headers；默认零注入
+	topicbridge.WithMessageOptions(func(ctx context.Context, event any) []messaging.MessageOption {
+		ev := event.(OrderCreated)
+		return []messaging.MessageOption{messaging.WithKey(ev.ID)}
+	}),
+	// 可选：发送/编码失败回调；不传时用 WithLogger 或 slog.Default() 记 Error 日志
+	topicbridge.WithPublishError(func(ctx context.Context, event any, err error) { /* 上报 */ }),
+); err != nil {
+	return err
+}
+```
+
+- 每个事件经 `Publisher.MarshalAndPublish` 发送，因此 Publisher 的 topic 级编码器与发布中间件照常生效。
+- 同一 Topic 的事件按 Topic 的 FIFO 顺序转发；失败只能在 `WithPublishError` 或日志中观测，**不能回传给 `Topic.Publish` 调用方**（`Publish` 无返回值且不等待 handler）。
+- 只在装配期订阅；Emitter 封口后的 `Topic.Subscribe` 是 no-op。`igniti.Run` 的 Closer 阶段先关闭 `Publishers` 再发布 `app.stopped`，所以把 `app.stopped` 转发到同一个 Publisher 必然得到 `messaging.ErrClosed`；只桥自定义 Topic，不建议转发框架生命周期 Topic。
+
+### 13.2 messaging → Topic：`topicbridge.Handler`
+
+```go
+handler, err := topicbridge.Handler[OrderCreated](topic) // 默认 JSON；可用 topicbridge.WithMarshaler 覆盖
+if err != nil {
+	return err
+}
+if err := sm.Subscribe("orders", handler); err != nil {
+	return err
+}
+```
+
+- 解码失败（含 nil 消息）作为普通 handler error 返回，`Retry` / `ErrorHandler` / DLQ 流程照常生效。
+- 解码成功后调用 `topic.Publish(ctx, event)` 并立即返回 nil。**Ack 只代表消息已交给 Topic，不代表 Topic 回调成功**：Topic 回调的错误与 panic 只由 Topic 记日志；Topic 正忙或启用 `WithAsyncDelivery` 时 `Publish` 入队即返回；Emitter 封口后 `Publish` 静默丢弃。
+- 需要至少一次语义的业务处理应留在 messaging handler 内；Topic 仅用于进程内通知与观测。

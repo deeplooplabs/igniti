@@ -26,6 +26,7 @@ use (
 	./contrib/messaging
 	./contrib/messaging/otel
 	./contrib/messaging/kafka
+	./contrib/messaging/topicbridge
 	./contrib/registry
 	./contrib/registry/redis
 	./contrib/schedule
@@ -48,6 +49,7 @@ replace (
 	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0 => ./contrib/messaging
 	github.com/deeplooplabs/igniti/contrib/messaging/otel v0.4.0 => ./contrib/messaging/otel
 	github.com/deeplooplabs/igniti/contrib/messaging/kafka v0.4.0 => ./contrib/messaging/kafka
+	github.com/deeplooplabs/igniti/contrib/messaging/topicbridge v0.4.0 => ./contrib/messaging/topicbridge
 	github.com/deeplooplabs/igniti/contrib/telemetry v0.4.0 => ./contrib/telemetry
 	github.com/deeplooplabs/igniti/contrib/registry v0.4.0 => ./contrib/registry
 	github.com/deeplooplabs/igniti/contrib/registry/redis v0.4.0 => ./contrib/registry/redis

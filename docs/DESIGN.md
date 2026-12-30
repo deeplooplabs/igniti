@@ -483,6 +483,7 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
    │  └─ clock/        时间接缝 Clock + 公开 Fake（不 import 核心）   ┘
    ├─ config/          独立 module（go.mod）：require yaml.v3
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
+   │  └─ topicbridge/   独立 module（go.mod）：require 本地核心 + messaging，`igniti.Topic` 与 messaging 的双向薄桥接（只做编解码与转发，不是可靠消息桥）
    ├─ messaging-kafka/  独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
    ├─ log-zap/         独立 module（go.mod）：require 本地 builtin + go.uber.org/zap v1.28.0 + zap/exp v0.3.0
@@ -574,7 +575,7 @@ err = igniti.Run(ctx, units, igniti.WithEmitter(em))
 2. Emitter 空闲时 `Publish` 同步执行该事件回调及由回调链式发布的排队事件，再返回。已有回调运行时（包括在回调内部再次调用 `Publish`），发布只入队并立即返回；当前投递者按队列顺序继续。回调不应做慢 I/O，否则会拖住同一 Emitter 上所有事件与 Run 的收尾。
 3. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
 4. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller 取消后 drain/close 回调仍可执行 I/O。`Run` 发布并封口 `app.stopped` 后等待队列排空，随后才取消该 ctx 并返回。
-5. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`。
+5. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`，或显式使用 `contrib/messaging/topicbridge` 的 `topicbridge.Forward` / `topicbridge.Handler`（薄桥接契约见 `MESSAGING.md` §13）。
 6. `app.stopped` 入队时 emitter 封口，是最后一个生命周期事件。此前入队的事件仍会有序排空；超时放弃的 unit 之后即使返回，其迟到的事件会被丢弃，不会在 `Run` 返回后再触碰用户回调或 logger。
 
 **生命周期顺序保证（确定性部分）**：

@@ -1,0 +1,4 @@
+github.com/deeplooplabs/igniti v0.4.0 h1:s6E7EzzTaED8bHjNGQr1lB8gid2xIhcM9CFK+mAvAQE=
+github.com/deeplooplabs/igniti v0.4.0/go.mod h1:tft140wZ4NMDlMgsVVYPCKiy8//Y/C+mp5j7Az1Wx0k=
+github.com/deeplooplabs/igniti/contrib/messaging v0.4.0 h1:oqfxBJHygm7t9mKIjcjlkqmD/xfyCNH+1kMXylRTbwA=
+github.com/deeplooplabs/igniti/contrib/messaging v0.4.0/go.mod h1:oTlEEeShtyXAwkECLxer5dEfnK6LYjLRnfsRdlo4940=

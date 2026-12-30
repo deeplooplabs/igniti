@@ -90,7 +90,7 @@ Each directory with a `go.mod` is an independent module. The root module stays d
 |---|---|
 | Core | `igniti`, `ignititest` |
 | Standard-library-oriented extensions | `contrib/builtin`, `contrib/web`, `contrib/messaging`, `contrib/registry`, `contrib/cluster`, `contrib/sql` |
-| Optional integrations | `contrib/config`, `contrib/grpc`, `contrib/messaging/kafka`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
+| Optional integrations | `contrib/config`, `contrib/grpc`, `contrib/messaging/kafka`, `contrib/messaging/topicbridge`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
 | OpenTelemetry | `contrib/telemetry`, `contrib/web/otel`, `contrib/grpc/otel`, `contrib/sql/otel`, `contrib/messaging/otel`; `contrib/telemetry/slog` is a package in the telemetry module |
 
 The telemetry module configures trace, metric, and log providers explicitly; it does not install OpenTelemetry globals or read exporter settings from the environment. See the [observability example](_examples/observability/README.md) and [telemetry package guide](contrib/telemetry/README.md).
