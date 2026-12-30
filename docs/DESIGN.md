@@ -67,7 +67,8 @@ type Emitter struct{ /* unexported */ }
 type Topic[T any] struct{ /* bound to one Emitter */ }
 
 func NewEmitter() *Emitter
-func NewTopic[T any](em *Emitter, kind string) (*Topic[T], error)
+func WithAsyncDelivery() TopicOption
+func NewTopic[T any](em *Emitter, kind string, opts ...TopicOption) (*Topic[T], error)
 func (t *Topic[T]) Kind() string
 func (t *Topic[T]) Subscribe(h func(context.Context, T))
 func (t *Topic[T]) Publish(ctx context.Context, ev T)
@@ -101,6 +102,8 @@ func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式�
 ```
 
 事件 API 采用九种独立值类型与 `Emitter`/`Topic[T]`，不再暴露统一的 `Event`/`EventKind` 枚举。所有 timeout Option 统一约定：**默认值只在未传 Option 时生效；`d >= 0` 均生效（显式 `0` 就是零预算/零等待，不折叠成默认值）；负数忽略**。contrib 的构造函数对非法值直接报错，全库规则与成文例外见 §15。核心 import 只剩 `context` `errors` `fmt` `log/slog` `os` `os/signal` `runtime/debug` `sync` `sync/atomic` `syscall` `time` —— **不 import `net` / `net/http` / `encoding/json`**。
+
+Topic 调度契约：每个 Topic 持有独立 FIFO 队列，不同 Topic 的回调互不串行。单个事件的多个 handler 并发执行；同一 Topic 的事件仍按 FIFO 逐个处理，并等待当前事件全部 handler 完成后再处理下一个。默认同步投递：Topic 空闲时 `Publish` 等本事件完成；Topic 已在投递时只入队并立即返回。传入 `WithAsyncDelivery()` 后，`Publish` 始终交给该 Topic 的 worker 并立即返回。handler 的启动/完成顺序不保证，业务需自行保护共享状态；`Run` 收尾会封口并等待所有 Topic 排空，因此异步 handler 不会越过 `Run` 返回继续运行。
 
 ## 3. 核心契约
 

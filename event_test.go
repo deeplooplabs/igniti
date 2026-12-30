@@ -29,18 +29,39 @@ func recordKind[T any](t *Topic[T], kinds *[]string) {
 	t.Subscribe(func(_ context.Context, _ T) { *kinds = append(*kinds, t.Kind()) })
 }
 
-func TestTopicPublishIsSynchronousWhenIdle(t *testing.T) {
+func TestTopicHandlersRunInParallelAndPublishWaits(t *testing.T) {
 	em := NewEmitter()
 	topic, err := NewTopic[ping](em, "test.ping")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	topic.Subscribe(func(_ context.Context, _ ping) { got = append(got, "first") })
-	topic.Subscribe(func(_ context.Context, _ ping) { got = append(got, "second") })
-	topic.Publish(context.Background(), ping{N: 1})
-	if strings.Join(got, ",") != "first,second" {
-		t.Fatalf("idle Publish must finish handlers before returning, got %v", got)
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	for range 2 {
+		topic.Subscribe(func(context.Context, ping) {
+			entered <- struct{}{}
+			<-release
+		})
+	}
+	published := make(chan struct{})
+	go func() {
+		topic.Publish(context.Background(), ping{N: 1})
+		close(published)
+	}()
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			close(release)
+			<-published
+			t.Fatal("handlers for one event should start concurrently")
+		}
+	}
+	close(release)
+	select {
+	case <-published:
+	case <-time.After(time.Second):
+		t.Fatal("synchronous Publish should wait for all handlers")
 	}
 }
 
@@ -71,79 +92,170 @@ func TestPublishPassesCtxAndStillDeliversWhenCanceled(t *testing.T) {
 	}
 }
 
-func TestPublishInsideHandlerQueuesChainedEvents(t *testing.T) {
+func TestPublishInsideHandlerQueuesSameTopicEvent(t *testing.T) {
 	em := quietEmitter()
 	p, err := NewTopic[ping](em, "test.ping")
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := NewTopic[pong](em, "test.pong")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got []string
-	pongs := 0
 	p.Subscribe(func(ctx context.Context, e ping) {
-		before := pongs
-		q.Publish(ctx, pong{N: e.N})
-		if pongs != before {
-			t.Errorf("chained event should be queued while handler is running")
-		}
-	})
-	p.Subscribe(func(_ context.Context, _ ping) { got = append(got, "ping") })
-	q.Subscribe(func(ctx context.Context, e pong) {
-		pongs++
-		got = append(got, "pong")
-		if e.N < 2 {
+		got = append(got, strconv.Itoa(e.N))
+		if e.N < 3 {
 			p.Publish(ctx, ping{N: e.N + 1})
 		}
 	})
 	p.Publish(context.Background(), ping{N: 1})
-	if want := "ping,pong,ping,pong"; strings.Join(got, ",") != want {
+	if want := "1,2,3"; strings.Join(got, ",") != want {
 		t.Fatalf("got %v, want %s", got, want)
 	}
 }
 
-func TestPublishWhileHandlerRunsReturnsAndPreservesCtx(t *testing.T) {
+func TestPublishOnDifferentTopicIsNotBlockedByRunningHandler(t *testing.T) {
 	em := quietEmitter()
 	p, err := NewTopic[ping](em, "test.slow")
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := NewTopic[pong](em, "test.queued")
+	q, err := NewTopic[pong](em, "test.independent")
 	if err != nil {
 		t.Fatal(err)
 	}
 	release, entered := make(chan struct{}), make(chan struct{})
-	var got []string
-	p.Subscribe(func(_ context.Context, _ ping) { close(entered); <-release; got = append(got, "slow") })
-	qctx, cancelQ := context.WithCancel(context.WithValue(context.Background(), eventCtxKey{}, "queued"))
-	q.Subscribe(func(ctx context.Context, _ pong) {
-		if ctx != qctx {
-			t.Error("queued handler got a different ctx")
+	p.Subscribe(func(context.Context, ping) { close(entered); <-release })
+	qDelivered := make(chan struct{})
+	q.Subscribe(func(context.Context, pong) { close(qDelivered) })
+
+	slowDone := make(chan struct{})
+	go func() { p.Publish(context.Background(), ping{}); close(slowDone) }()
+	<-entered
+	qDone := make(chan struct{})
+	go func() { q.Publish(context.Background(), pong{}); close(qDone) }()
+	select {
+	case <-qDelivered:
+	case <-time.After(time.Second):
+		close(release)
+		<-slowDone
+		<-qDone
+		t.Fatal("a running handler on another Topic must not delay delivery")
+	}
+	select {
+	case <-qDone:
+	case <-time.After(time.Second):
+		close(release)
+		<-slowDone
+		t.Fatal("the independent Topic's synchronous Publish should finish")
+	}
+	close(release)
+	<-slowDone
+}
+
+func TestAsyncTopicPublishesToWorkerInFIFOOrder(t *testing.T) {
+	em := quietEmitter()
+	topic, err := NewTopic[int](em, "test.async", WithAsyncDelivery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
 		}
-		if !errors.Is(ctx.Err(), context.Canceled) {
-			t.Errorf("queued handler ctx err = %v, want canceled", ctx.Err())
+	}()
+	handled := make(chan int, 2)
+	topic.Subscribe(func(_ context.Context, n int) {
+		if n == 1 {
+			close(entered)
+			<-release
 		}
-		got = append(got, "queued")
+		handled <- n
 	})
 
-	done := make(chan struct{})
-	go func() { p.Publish(context.Background(), ping{}); close(done) }()
-	<-entered
-	qReturned := make(chan struct{})
-	go func() { q.Publish(qctx, pong{}); close(qReturned) }()
+	firstPublishDone := make(chan struct{})
+	go func() { topic.Publish(context.Background(), 1); close(firstPublishDone) }()
 	select {
-	case <-qReturned:
+	case <-firstPublishDone:
 	case <-time.After(time.Second):
-		t.Fatal("Publish while another handler runs must enqueue and return")
+		close(release)
+		<-firstPublishDone
+		t.Fatal("async Publish waited for its handler")
 	}
-	cancelQ() // The queued handler still runs, but receives the publisher's now-canceled ctx.
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("worker did not start the first event")
+	}
+	secondPublishDone := make(chan struct{})
+	go func() { topic.Publish(context.Background(), 2); close(secondPublishDone) }()
+	select {
+	case <-secondPublishDone:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("async Publish waited while the Topic worker was busy")
+	}
 	close(release)
-	<-done
-	em.settle()
-	if strings.Join(got, ",") != "slow,queued" {
-		t.Fatalf("got %v", got)
+	for want := 1; want <= 2; want++ {
+		select {
+		case got := <-handled:
+			if got != want {
+				t.Fatalf("handled event = %d, want %d", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for event %d", want)
+		}
+	}
+	topic.settle()
+}
+
+func TestAppStoppedWaitsForPriorAsyncEventsAndWorkers(t *testing.T) {
+	em := quietEmitter()
+	topic, err := NewTopic[int](em, "test.async_shutdown", WithAsyncDelivery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	var handled atomic.Int64
+	topic.Subscribe(func(context.Context, int) {
+		close(entered)
+		<-release
+		handled.Add(1)
+	})
+	topic.Publish(context.Background(), 1)
+	<-entered
+
+	appStoppedDelivered := make(chan struct{})
+	em.AppStopped().Subscribe(func(context.Context, AppStoppedEvent) { close(appStoppedDelivered) })
+	stopped := make(chan struct{})
+	go func() { em.appStopped(context.Background(), nil); close(stopped) }()
+	select {
+	case <-appStoppedDelivered:
+		t.Fatal("AppStopped event overtook an already-admitted async event")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-appStoppedDelivered:
+	case <-time.After(time.Second):
+		t.Fatal("AppStopped event was not delivered after the async handler returned")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("AppStopped did not finish after the async handler returned")
+	}
+	topic.Publish(context.Background(), 2)
+	if got := handled.Load(); got != 1 {
+		t.Fatalf("event published after Emitter seal was delivered: handled=%d", got)
 	}
 }
 
@@ -153,20 +265,17 @@ func TestSubscribeDuringHandlerAffectsOnlyLaterPublishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := NewTopic[pong](em, "test.pong")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	p.Subscribe(func(ctx context.Context, _ ping) {
-		q.Publish(ctx, pong{}) // no subscriber at publish time
-		q.Subscribe(func(context.Context, pong) { got = append(got, "pong") })
+	var calls atomic.Int64
+	p.Subscribe(func(context.Context, ping) {
+		p.Subscribe(func(context.Context, ping) { calls.Add(1) })
 	})
-	p.Subscribe(func(context.Context, ping) { got = append(got, "ping") })
 	p.Publish(context.Background(), ping{})
-	q.Publish(context.Background(), pong{})
-	if strings.Join(got, ",") != "ping,pong" {
-		t.Fatalf("got %v", got)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("new handler ran during the publish that registered it: %d", got)
+	}
+	p.Publish(context.Background(), ping{})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("new handler calls = %d, want 1", got)
 	}
 }
 
@@ -190,34 +299,47 @@ func TestHandlerPanicDoesNotStopDelivery(t *testing.T) {
 	}
 }
 
-func TestGoexitReleasesDelivererAndLeavesQueueUsable(t *testing.T) {
+func TestGoexitInHandlerDoesNotBlockOtherHandlersOrQueue(t *testing.T) {
 	em := quietEmitter()
 	g, err := NewTopic[int](em, "test.goexit")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	calls := 0
+	calls := atomic.Int64{}
 	first, goahead := make(chan struct{}), make(chan struct{})
+	observed := make(chan string, 8)
 	g.Subscribe(func(_ context.Context, n int) {
-		if calls++; calls == 1 {
+		if calls.Add(1) == 1 {
 			close(first)
 			<-goahead
 			runtime.Goexit()
 		}
-		got = append(got, strconv.Itoa(n)+":h1")
+		observed <- strconv.Itoa(n) + ":h1"
 	})
-	g.Subscribe(func(_ context.Context, n int) { got = append(got, strconv.Itoa(n)+":h2") })
+	g.Subscribe(func(_ context.Context, n int) { observed <- strconv.Itoa(n) + ":h2" })
 
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); g.Publish(context.Background(), 1) }()
 	<-first
 	g.Publish(context.Background(), 2)
 	close(goahead)
-	<-stopped // first delivery exits, leaving the queued event for the next publisher
+	<-stopped
+	seen := map[string]bool{}
+	for range 3 { // event 1's h1 exits; both event 2 handlers still run
+		seen[<-observed] = true
+	}
+	for _, want := range []string{"1:h2", "2:h1", "2:h2"} {
+		if !seen[want] {
+			t.Fatalf("missing %q in handlers: %v", want, seen)
+		}
+	}
 	g.Publish(context.Background(), 3)
-	if want := "2:h1,2:h2,3:h1,3:h2"; strings.Join(got, ",") != want {
-		t.Fatalf("got %v, want %s", got, want)
+	seen = map[string]bool{}
+	for range 2 {
+		seen[<-observed] = true
+	}
+	if !seen["3:h1"] || !seen["3:h2"] {
+		t.Fatalf("Topic unusable after handler Goexit: %v", seen)
 	}
 }
 
@@ -250,9 +372,9 @@ func TestConcurrentPublishDoesNotStrandQueueAtIdleTransition(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		em.mu.Lock()
-		delivering, queued := em.delivering, len(em.queue)
-		em.mu.Unlock()
+		topic.mu.Lock()
+		delivering, queued := topic.delivering, len(topic.queue)
+		topic.mu.Unlock()
 		if !delivering {
 			if queued != 0 {
 				t.Fatalf("%d published event(s) stranded with no active deliverer", queued)
@@ -399,7 +521,7 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 	}
 }
 
-func TestStressConcurrentPublishIsSerialAndOrdered(t *testing.T) {
+func TestConcurrentPublishKeepsPerTopicFIFOAndDoesNotLoseEvents(t *testing.T) {
 	em := quietEmitter()
 	topics := []*Topic[int]{}
 	for _, kind := range []string{"test.a", "test.b", "test.c"} {
@@ -409,46 +531,18 @@ func TestStressConcurrentPublishIsSerialAndOrdered(t *testing.T) {
 		}
 		topics = append(topics, topic)
 	}
-	var (
-		active, overlaps, violations atomic.Int32
-		delivered                    atomic.Int32
-		mu                           sync.Mutex
-		parentDone                   = map[int]bool{}
-		arrival                      = map[[2]int][]int{}
-	)
+	const goroutines, perG = 8, 500
+	var mu sync.Mutex
+	arrival := make(map[[2]int][]int)
 	for _, topic := range topics {
-		topic.Subscribe(func(ctx context.Context, n int) {
-			if active.Add(1) != 1 {
-				overlaps.Add(1)
-			}
-			if n >= 1_000_000 {
-				mu.Lock()
-				ok := parentDone[n-1_000_000]
-				mu.Unlock()
-				if !ok {
-					violations.Add(1)
-				}
-			} else if n%7 == 0 {
-				topics[(n+1)%3].Publish(ctx, n+1_000_000)
-			}
-			active.Add(-1)
-			delivered.Add(1)
-		})
 		topic.Subscribe(func(_ context.Context, n int) {
-			if active.Add(1) != 1 {
-				overlaps.Add(1)
-			}
-			if n < 1_000_000 {
-				g, i := n/100_000, n%100_000
-				mu.Lock()
-				parentDone[n] = true
-				arrival[[2]int{g, i % 3}] = append(arrival[[2]int{g, i % 3}], i)
-				mu.Unlock()
-			}
-			active.Add(-1)
+			g, i := n/100_000, n%100_000
+			mu.Lock()
+			arrival[[2]int{g, i % 3}] = append(arrival[[2]int{g, i % 3}], i)
+			mu.Unlock()
 		})
 	}
-	const goroutines, perG = 8, 500
+
 	var wg sync.WaitGroup
 	for g := range goroutines {
 		wg.Add(1)
@@ -462,24 +556,19 @@ func TestStressConcurrentPublishIsSerialAndOrdered(t *testing.T) {
 	wg.Wait()
 	em.settle()
 
-	want := int32(goroutines * perG)
 	for g := range goroutines {
-		for i := range perG {
-			if (g*100_000+i)%7 == 0 {
-				want++
+		for topicIndex := range len(topics) {
+			mu.Lock()
+			seq := append([]int(nil), arrival[[2]int{g, topicIndex}]...)
+			mu.Unlock()
+			if wantLen := (perG + 2 - topicIndex) / 3; len(seq) != wantLen {
+				t.Fatalf("publisher %d topic %d delivered %d events, want %d", g, topicIndex, len(seq), wantLen)
 			}
-		}
-	}
-	if overlaps.Load() != 0 || violations.Load() != 0 {
-		t.Fatalf("overlapping handlers=%d, chained-before-parent=%d", overlaps.Load(), violations.Load())
-	}
-	if delivered.Load() != want {
-		t.Fatalf("delivered %d events, want %d", delivered.Load(), want)
-	}
-	for key, seq := range arrival {
-		for index, value := range seq {
-			if value != index*3+key[1] {
-				t.Fatalf("publisher %d topic %d out of order at %d: got %d", key[0], key[1], index, value)
+			for index, got := range seq {
+				want := topicIndex + index*3
+				if got != want {
+					t.Fatalf("publisher %d topic %d out of order at %d: got %d, want %d", g, topicIndex, index, got, want)
+				}
 			}
 		}
 	}
