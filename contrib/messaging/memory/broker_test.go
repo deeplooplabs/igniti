@@ -274,8 +274,8 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	b := mustBroker(t)
 	defer b.Close(context.Background())
 
-	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-		messaging.NewTopic("orders", "orders"): b.NewSender("orders"),
+	pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+		messaging.NewTopicMapping("orders", "orders"): b.NewSender("orders"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -285,8 +285,8 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 
 	// 1) 第一轮：m0 成功确认，m1 始终失败导致默认 fail-fast 停订阅
 	r1 := b.NewReceiver("orders", memory.ConsumerConfig{Group: "billing"})
-	sm1, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("orders", "orders"): r1,
+	sm1, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+		messaging.NewTopicMapping("orders", "orders"): r1,
 	}, messaging.WithSubscriberLogger(discardLogger()))
 	if err != nil {
 		t.Fatal(err)
@@ -336,8 +336,8 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 
 	// 2) 第二轮：同组新订阅重启，m0 已确认绝不重投；从 m1 接着消费 m1,m2,m3 全部成功
 	r2 := b.NewReceiver("orders", memory.ConsumerConfig{Group: "billing"})
-	sm2, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("orders", "orders"): r2,
+	sm2, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+		messaging.NewTopicMapping("orders", "orders"): r2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -387,8 +387,8 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	mu.Unlock()
 
 	// 3) OrderByPartition 在内存装配期直接拒绝
-	sm3, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("t", "t"): b.NewReceiver("t", memory.ConsumerConfig{Group: "g3"}),
+	sm3, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+		messaging.NewTopicMapping("t", "t"): b.NewReceiver("t", memory.ConsumerConfig{Group: "g3"}),
 	})
 	if err := sm3.Subscribe("t", func(context.Context, *messaging.Message) error { return nil },
 		messaging.WithOrdering(messaging.OrderByPartition)); err == nil {

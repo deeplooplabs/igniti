@@ -20,8 +20,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 
 	t.Run("未知/重复 topic、nil handler、选项校验", func(t *testing.T) {
 		r1 := newFakeReceiver(false)
-		sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("orders", "orders"): r1,
+		sm, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("orders", "orders"): r1,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -52,8 +52,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		if err := sm.Subscribe("orders", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrDuplicateSubscription) {
 			t.Fatalf("want ErrDuplicateSubscription, got %v", err)
 		}
-		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("p", "p"): newFakeReceiver(true),
+		sm2, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("p", "p"): newFakeReceiver(true),
 		})
 		mustSubscribe(t, sm2, "p", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
@@ -63,8 +63,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 
 	t.Run("WithReceiverCloseTimeout：显式 0 为零预算不折叠成默认值，负数构造报错且清理 Receiver", func(t *testing.T) {
 		rNeg := newFakeReceiver(false)
-		_, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("neg", "neg"): rNeg,
+		_, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("neg", "neg"): rNeg,
 		}, messaging.WithReceiverCloseTimeout(-time.Millisecond))
 		if err == nil {
 			t.Fatal("negative WithReceiverCloseTimeout must fail construction")
@@ -76,8 +76,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		// 显式 0 预算：Close 内 select ctx.Done() 立即到期；若错误地折叠成默认 10s 这里就不会报超时。
 		rZero := newFakeReceiver(false)
 		rZero.closeFn = func(c context.Context) error { <-c.Done(); return c.Err() }
-		smZero, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("z", "z"): rZero,
+		smZero, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("z", "z"): rZero,
 		}, messaging.WithReceiverCloseTimeout(0))
 		if err != nil {
 			t.Fatal(err)
@@ -95,8 +95,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 
 	t.Run("Subscribe 状态门禁、空订阅 Run、重复 Run", func(t *testing.T) {
 		r := newFakeReceiver(false)
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("a", "a"): r})
-		emptySm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("b", "b"): newFakeReceiver(false)})
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("a", "a"): r})
+		emptySm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("b", "b"): newFakeReceiver(false)})
 		err := recvWithTimeout(t, startManager(ctx, emptySm), 3*time.Second, "empty manager Run")
 		if !errors.Is(err, messaging.ErrNoSubscriptions) {
 			t.Fatalf("want ErrNoSubscriptions, got %v", err)
@@ -131,9 +131,9 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 
 	t.Run("Receiver 所有权：构造失败清理、运行全程每个 Receiver 恰好关闭一次", func(t *testing.T) {
 		shared := newFakeReceiver(false)
-		_, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a", "a"): shared,
-			messaging.NewTopic("b", "b"): shared,
+		_, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("a", "a"): shared,
+			messaging.NewTopicMapping("b", "b"): shared,
 		})
 		if err == nil {
 			t.Fatal("duplicate receiver instance must fail")
@@ -143,10 +143,10 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		}
 
 		rA, rB, rUnsub := newFakeReceiver(false), newFakeReceiver(false), newFakeReceiver(false)
-		sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a", "a"): rA,
-			messaging.NewTopic("b", "b"): rB,
-			messaging.NewTopic("u", "u"): rUnsub,
+		sm, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("a", "a"): rA,
+			messaging.NewTopicMapping("b", "b"): rB,
+			messaging.NewTopicMapping("u", "u"): rUnsub,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -199,9 +199,9 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-			messaging.NewTopic("a", "a"): r1,
-			messaging.NewTopic("b", "b"): r2,
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+			messaging.NewTopicMapping("a", "a"): r1,
+			messaging.NewTopicMapping("b", "b"): r2,
 		}, messaging.WithSubscriberLogger(quietLogger()))
 		hErr := errors.New("handler boom")
 		mustSubscribe(t, sm, "a", func(context.Context, *messaging.Message) error { return hErr })
@@ -248,7 +248,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}
 
 		var ehErrs []error
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("m", "m"): r},
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("m", "m"): r},
 			messaging.WithErrorHandler(func(ctx context.Context, m *messaging.Message, err error) error {
 				mu.Lock()
 				ehErrs = append(ehErrs, err)
@@ -323,8 +323,8 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 
 	t.Run("DLQErrorHandler：成功发死信后原消息 Ack 且订阅继续；死信 topic 未注册则不 Ack 停订阅", func(t *testing.T) {
 		ps := &fakeSender{}
-		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("orders.DLT", "orders.DLT"): ps,
+		pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("orders.DLT", "orders.DLT"): ps,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -348,7 +348,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			<-pctx.Done()
 		}
 
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r},
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("orders", "orders"): r},
 			messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "")))
 		processed := make(chan string, 2)
 		mustSubscribe(t, sm, "orders", func(_ context.Context, m *messaging.Message) error {
@@ -388,7 +388,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm2, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r2},
+		sm2, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("orders", "orders"): r2},
 			messaging.WithSubscriberLogger(quietLogger()),
 			messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, "not-registered.DLT")))
 		mustSubscribe(t, sm2, "orders", func(context.Context, *messaging.Message) error { return errors.New("fail") })
@@ -416,7 +416,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			}
 			<-pctx.Done()
 		}
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r},
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("t", "t"): r},
 			messaging.WithErrorHandler(func(context.Context, *messaging.Message, error) error { ehCalls.Add(1); return nil }))
 		var attempts atomic.Int32
 		mustSubscribe(t, sm, "t", func(context.Context, *messaging.Message) error {
@@ -476,7 +476,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			<-pctx.Done()
 		}
 		var ehErr string
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("t", "t"): r},
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("t", "t"): r},
 			messaging.WithSubscriberLogger(logger),
 			messaging.WithErrorHandler(func(_ context.Context, _ *messaging.Message, err error) error {
 				ehErr = err.Error()
@@ -523,7 +523,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 			<-pctx.Done()
 		}
 		var ehCount atomic.Int32
-		sm, _ := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{messaging.NewTopic("orders", "orders"): r},
+		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("orders", "orders"): r},
 			messaging.WithErrorHandler(func(_ context.Context, _ *messaging.Message, err error) error {
 				ehCount.Add(1)
 				return nil

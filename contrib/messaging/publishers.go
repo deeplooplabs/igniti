@@ -20,7 +20,7 @@ import (
 // Publishers 没有后台 goroutine、没有 Up/Down，不是 igniti.Unit。
 type Publishers struct {
 	publishers map[string]*Publisher
-	topics     []Topic // 已按 logical/physical 排序，关闭与遍历顺序稳定
+	topics     []TopicMapping // 已按 logical/physical 排序，关闭与遍历顺序稳定
 	senders    []Sender
 
 	closeOnce sync.Once
@@ -29,12 +29,12 @@ type Publishers struct {
 }
 
 type publisherEntry struct {
-	topic  Topic
+	topic  TopicMapping
 	sender Sender
 }
 
-// NewPublishers 基于 map[Topic]Sender 创建多 topic 发布端集合 Publishers（允许空 map）。
-func NewPublishers(senders map[Topic]Sender, opts ...PublishersOption) (*Publishers, error) {
+// NewPublishers 基于 map[TopicMapping]Sender 创建多 topic 发布端集合 Publishers（允许空 map）。
+func NewPublishers(senders map[TopicMapping]Sender, opts ...PublishersOption) (*Publishers, error) {
 	options := newPublisherOptions(opts)
 
 	entries := make([]publisherEntry, 0, len(senders))
@@ -49,8 +49,8 @@ func NewPublishers(senders map[Topic]Sender, opts ...PublishersOption) (*Publish
 	})
 
 	var errs []error
-	seen := make(map[string]Topic, len(entries))
-	seenHandles := make(map[uintptr]Topic, len(entries))
+	seen := make(map[string]TopicMapping, len(entries))
+	seenHandles := make(map[uintptr]TopicMapping, len(entries))
 	for _, e := range entries {
 		if err := validateTopic(e.topic); err != nil {
 			errs = append(errs, err)
@@ -75,7 +75,7 @@ func NewPublishers(senders map[Topic]Sender, opts ...PublishersOption) (*Publish
 		}
 	}
 
-	// Topic 级配置只能挂在已注册的逻辑 topic 上；按键排序保证报错顺序稳定。
+	// topic 级配置只能挂在已注册的逻辑 topic 上；按键排序保证报错顺序稳定。
 	for _, keys := range [][]string{
 		slices.Sorted(maps.Keys(options.topicMarshalers)),
 		slices.Sorted(maps.Keys(options.topicPublishMws)),
@@ -95,7 +95,7 @@ func NewPublishers(senders map[Topic]Sender, opts ...PublishersOption) (*Publish
 
 	m := &Publishers{
 		publishers: make(map[string]*Publisher, len(entries)),
-		topics:     make([]Topic, 0, len(entries)),
+		topics:     make([]TopicMapping, 0, len(entries)),
 		senders:    make([]Sender, 0, len(entries)),
 		closeDone:  make(chan struct{}),
 	}

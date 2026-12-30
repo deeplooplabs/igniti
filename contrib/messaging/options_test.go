@@ -25,7 +25,7 @@ func TestWithInflightTimeout(t *testing.T) {
 	}
 
 	t.Run("未传时默认 DefaultInflightTimeout（30s）", func(t *testing.T) {
-		sm, err := NewSubscriptions(map[Topic]Receiver{NewTopic("t", "t"): stubReceiver{}})
+		sm, err := NewSubscriptions(map[TopicMapping]Receiver{NewTopicMapping("t", "t"): stubReceiver{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestWithInflightTimeout(t *testing.T) {
 	})
 
 	t.Run("显式 0 表示零预算，不折叠成默认值", func(t *testing.T) {
-		sm, err := NewSubscriptions(map[Topic]Receiver{NewTopic("z", "z"): stubReceiver{}})
+		sm, err := NewSubscriptions(map[TopicMapping]Receiver{NewTopicMapping("z", "z"): stubReceiver{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestWithInflightTimeout(t *testing.T) {
 	})
 
 	t.Run("负数在 Subscribe 报错", func(t *testing.T) {
-		sm, err := NewSubscriptions(map[Topic]Receiver{NewTopic("n", "n"): stubReceiver{}})
+		sm, err := NewSubscriptions(map[TopicMapping]Receiver{NewTopicMapping("n", "n"): stubReceiver{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestWithReceiverCloseTimeout(t *testing.T) {
 	})
 
 	t.Run("负数在 NewSubscriptions 报错", func(t *testing.T) {
-		_, err := NewSubscriptions(map[Topic]Receiver{NewTopic("n", "n"): stubReceiver{}},
+		_, err := NewSubscriptions(map[TopicMapping]Receiver{NewTopicMapping("n", "n"): stubReceiver{}},
 			WithReceiverCloseTimeout(-time.Millisecond))
 		if err == nil || !strings.Contains(err.Error(), "receiver close timeout must not be negative") {
 			t.Fatalf("negative WithReceiverCloseTimeout must fail construction, got %v", err)

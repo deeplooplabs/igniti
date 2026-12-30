@@ -13,7 +13,7 @@ import (
 // 没有公开构造器也没有 Close：生命周期由 Publishers 管理，框架不自动写入任何消息头。
 // 所有方法可并发调用（调用方不要在本条 Publish 尚未返回时并发改写同一个 *Message）。
 type Publisher struct {
-	topic      Topic
+	topic      TopicMapping
 	sender     Sender
 	publishMws []PublishMiddleware
 	marshaler  Marshaler
@@ -22,7 +22,7 @@ type Publisher struct {
 }
 
 // Topic 返回 Publisher 绑定的逻辑/物理 topic 配对。
-func (p *Publisher) Topic() Topic { return p.topic }
+func (p *Publisher) Topic() TopicMapping { return p.topic }
 
 // Publish 发送已构造好的消息（支持单条或 slice... 展开批量，并发安全）。
 // msgs 为空时直接返回 nil，不调中间件也不调 Sender。所属 Publishers 关闭后返回包装 ErrClosed 的错误。

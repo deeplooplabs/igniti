@@ -26,7 +26,7 @@ const (
 // 本包不需要 import 根包 igniti）。
 //
 // 职责与边界：
-//   - 持有 map[Topic]Receiver（构造即转移 Receiver 句柄所有权；Subscriptions 负责在关停时恰好关闭每个句柄一次）；
+//   - 持有 map[TopicMapping]Receiver（构造即转移 Receiver 句柄所有权；Subscriptions 负责在关停时恰好关闭每个句柄一次）；
 //   - 每个逻辑 topic 只允许一条 Subscribe（重复报 ErrDuplicateSubscription）；Group 在 Receiver 构造配置中固定，
 //     需要多份独立消费/广播时用不同 Group 的 Receiver 注册；
 //   - Subscribe 只能在 Up 之前调用（注册表运行期不可变）；
@@ -47,8 +47,8 @@ type Subscriptions struct {
 	closeTimeout time.Duration
 
 	handles        map[string]*receiverHandle // logical -> 句柄关闭包装
-	topics         map[string]Topic
-	receiverTopics []Topic // 按 logical/physical 排序，保证日志与关闭顺序稳定
+	topics         map[string]TopicMapping
+	receiverTopics []TopicMapping // 按 logical/physical 排序，保证日志与关闭顺序稳定
 	subs           []*subscriber
 
 	mu          sync.Mutex
@@ -61,7 +61,7 @@ type Subscriptions struct {
 }
 
 type subscriberEntry struct {
-	topic Topic
+	topic TopicMapping
 	recv  Receiver
 }
 
@@ -70,12 +70,12 @@ type subscriptionResult struct {
 	err error
 }
 
-// NewSubscriptions 基于 map[Topic]Receiver 创建多 topic 订阅集合与运行时 Subscriptions（允许空 map；但 Up 时无订阅会报 ErrNoSubscriptions）。
+// NewSubscriptions 基于 map[TopicMapping]Receiver 创建多 topic 订阅集合与运行时 Subscriptions（允许空 map；但 Up 时无订阅会报 ErrNoSubscriptions）。
 //
 // 所有权：调用即接管 map 中全部非 nil Receiver。成功时由 Subscriptions 在关停流程关闭；校验失败时 Subscriptions 立即在
 // 有界预算内关闭全部非 nil Receiver 并把关闭错误 join 到返回错误里，调用方失败后不得再关闭它们。
-// 同一 Receiver 实例不能被登记到多个 Topic（报错并做清理）。
-func NewSubscriptions(receivers map[Topic]Receiver, opts ...SubscriptionsOption) (*Subscriptions, error) {
+// 同一 Receiver 实例不能被登记到多个 TopicMapping（报错并做清理）。
+func NewSubscriptions(receivers map[TopicMapping]Receiver, opts ...SubscriptionsOption) (*Subscriptions, error) {
 	options := newSubscriberOptions(opts)
 
 	entries := make([]subscriberEntry, 0, len(receivers))
@@ -96,8 +96,8 @@ func NewSubscriptions(receivers map[Topic]Receiver, opts ...SubscriptionsOption)
 	if options.closeTimeout < 0 {
 		errs = append(errs, fmt.Errorf("messaging: receiver close timeout must not be negative, got %s", options.closeTimeout))
 	}
-	seen := make(map[string]Topic, len(entries))
-	seenHandles := make(map[uintptr]Topic, len(entries))
+	seen := make(map[string]TopicMapping, len(entries))
+	seenHandles := make(map[uintptr]TopicMapping, len(entries))
 	for _, e := range entries {
 		if err := validateTopic(e.topic); err != nil {
 			errs = append(errs, err)
@@ -136,8 +136,8 @@ func NewSubscriptions(receivers map[Topic]Receiver, opts ...SubscriptionsOption)
 		isolation:      options.isolation,
 		closeTimeout:   options.closeTimeout,
 		handles:        make(map[string]*receiverHandle, len(entries)),
-		topics:         make(map[string]Topic, len(entries)),
-		receiverTopics: make([]Topic, 0, len(entries)),
+		topics:         make(map[string]TopicMapping, len(entries)),
+		receiverTopics: make([]TopicMapping, 0, len(entries)),
 	}
 	for _, e := range entries {
 		m.handles[e.topic.logical] = newReceiverHandle(e.recv)
@@ -459,7 +459,7 @@ func (m *Subscriptions) defaultErrorHandler() ErrorHandler {
 	}
 }
 
-func (m *Subscriptions) reportFailure(topic Topic, err error) {
+func (m *Subscriptions) reportFailure(topic TopicMapping, err error) {
 	if m.logger != nil {
 		m.logger.Error("messaging: subscription failed",
 			slog.String("topic", topic.Logical()),
@@ -478,13 +478,13 @@ func (m *Subscriptions) closeAllReceivers() error {
 func (m *Subscriptions) closeAllReceiversBounded(ctx context.Context) error {
 	m.mu.Lock()
 	queue := make([]struct {
-		topic  Topic
+		topic  TopicMapping
 		handle *receiverHandle
 	}, 0, len(m.receiverTopics))
 	for _, t := range m.receiverTopics {
 		if h, ok := m.handles[t.logical]; ok {
 			queue = append(queue, struct {
-				topic  Topic
+				topic  TopicMapping
 				handle *receiverHandle
 			}{topic: t, handle: h})
 		}

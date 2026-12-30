@@ -176,10 +176,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		return err
 	}
 
-	ordersTopic := messaging.NewTopic(logicalOrders, cfg.OrdersPhysical)
-	dlqTopic := messaging.NewTopic(logicalDLQ, cfg.DLQPhysical)
+	ordersTopic := messaging.NewTopicMapping(logicalOrders, cfg.OrdersPhysical)
+	dlqTopic := messaging.NewTopicMapping(logicalDLQ, cfg.DLQPhysical)
 
-	pubs, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
+	pubs, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
 		ordersTopic: orderSender,
 		dlqTopic:    dlqSender,
 	}, messaging.WithPublisherLogger(logger))
@@ -208,7 +208,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	}
 
 	subs, err := messaging.NewSubscriptions(
-		map[messaging.Topic]messaging.Receiver{
+		map[messaging.TopicMapping]messaging.Receiver{
 			ordersTopic: orderRecv,
 			dlqTopic:    dlqRecv,
 		},

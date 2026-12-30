@@ -212,8 +212,8 @@ func TestConsumerDoesNotCreateMissingTopic(t *testing.T) {
 		t.Fatalf("NewReceiver assembly failed (expected lazy check at Receive): %v", err)
 	}
 
-	subs, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-		messaging.NewTopic("missing.logical", missingTopic): recv,
+	subs, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+		messaging.NewTopicMapping("missing.logical", missingTopic): recv,
 	})
 	if err != nil {
 		t.Fatal(err)

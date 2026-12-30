@@ -26,7 +26,7 @@ func joinErrors(errs []error) error {
 	}
 }
 
-// instanceID 返回句柄底层指针的标识，用于检测"同一实例被登记到多个 Topic"。
+// instanceID 返回句柄底层指针的标识，用于检测"同一实例被登记到多个 TopicMapping"。
 // 非指针形态的实现返回 0（不参与去重检查）。
 func instanceID(v any) uintptr {
 	if v == nil {

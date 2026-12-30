@@ -100,18 +100,18 @@ func TestDefaultErrorHandlerStopsSubscriptionAndApp(t *testing.T) {
 	}
 	defer func() { _ = broker.Close(context.Background()) }()
 
-	topic := messaging.NewTopic("jobs", "jobs-phys")
+	topic := messaging.NewTopicMapping("jobs", "jobs-phys")
 	sender := broker.NewSender(topic.Physical())
 	recv := broker.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "g1"})
 
-	pubs, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{topic: sender})
+	pubs, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{topic: sender})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = pubs.Close(context.Background()) }()
 
 	subs, err := messaging.NewSubscriptions(
-		map[messaging.Topic]messaging.Receiver{topic: recv},
+		map[messaging.TopicMapping]messaging.Receiver{topic: recv},
 		messaging.WithSubscribeMiddleware(messaging.Retry(2, time.Millisecond)),
 		// 不传 WithErrorHandler：默认原样返回错误 → 不 Ack，订阅结束
 	)

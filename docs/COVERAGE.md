@@ -48,7 +48,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | 扇出 / 消费组 / `MaxInFlight` | `Group` 归驱动 `ConsumerConfig`（不同组全量、同组跨实例竞争）；核心 `WithConcurrency` + `WithOrdering`（`OrderAuto`/`OrderByKey`/`OrderByPartition`） | 无跨调用合并 fanout、无 `Members` 模拟并发、无全局流参数冲突 |
 | `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Up` 前完成，只返回 `error`）；`Subscriptions` 直接作为 Unit 交给 `igniti.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
 | `Topic.Publish(ctx, v)` 三级找 Bus（`WithBus` → ctx → `Default()`） | 业务显式注入 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`） | 无全局槽、无 ctx 藏资源 |
-| `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.Topic]Sender` / `map[messaging.Topic]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
+| `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.TopicMapping]Sender` / `map[messaging.TopicMapping]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
 | `redelivery.go` / `RedeliveryLimiter`（全局 msgID 连坐计数重投） | `Retry` 中间件（单次调用有限重试）+ `ErrorHandler`（返回 nil 确认推进，返回 err 停订阅靠位点重投） | 删除全局 msgID 连坐表，不卡分区连续前缀 |
 | `tracing.go` / `propagation.go` | 显式中间件（`PublishMiddleware` / `SubscribeMiddleware`；`Headers` 可直接当 OTel `TextMapCarrier`） | messaging 不 import OTel |
 | `events.go`（`AppEvent` / `ServiceEvent` / `ServerEvent` / `DrainEvent` / `ConfigUpdatedEvent`）+ 15 个 `lynx.*` topic | 框架事件 → 每个 Emitter 所属的强类型生命周期 Topic；配置变更 → `Store.OnChange` | 不再往业务消息通道灌框架事件 |

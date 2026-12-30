@@ -106,7 +106,7 @@ func WithPublishMiddleware(mws ...PublishMiddleware) PublishersOption {
 }
 
 // WithTopicPublishMiddleware 为单个已注册的逻辑 topic 追加发布中间件。
-// 链顺序：Publishers 级中间件 → Topic 级中间件 → Sender.Send。
+// 链顺序：Publishers 级中间件 → topic 级中间件 → Sender.Send。
 // logical 未在 Publishers 注册时，NewPublishers 返回包装 ErrUnknownTopic 的错误。
 func WithTopicPublishMiddleware(logical string, mws ...PublishMiddleware) PublishersOption {
 	return func(s *publisherOptions) {
@@ -252,7 +252,7 @@ func WithBuffer(n int) SubscribeOption {
 	return func(s *subscribeOptions) { s.buffer = n }
 }
 
-func (s *subscribeOptions) validate(topic Topic, recv Receiver) error {
+func (s *subscribeOptions) validate(topic TopicMapping, recv Receiver) error {
 	switch s.ackMode {
 	case AckAuto, AckManual:
 	default:

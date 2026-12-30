@@ -11,32 +11,32 @@ import (
 )
 
 func TestTopicAndPublishersValidation(t *testing.T) {
-	t.Run("Topic 值对象固定双参", func(t *testing.T) {
-		t1 := messaging.NewTopic("orders", "orders")
-		if t1.Logical() != "orders" || t1.Physical() != "orders" || t1.String() != "orders" || (t1 == messaging.Topic{}) {
+	t.Run("TopicMapping 值对象固定双参", func(t *testing.T) {
+		t1 := messaging.NewTopicMapping("orders", "orders")
+		if t1.Logical() != "orders" || t1.Physical() != "orders" || t1.String() != "orders" || (t1 == messaging.TopicMapping{}) {
 			t.Fatalf("unexpected topic: %+v", t1)
 		}
-		t2 := messaging.NewTopic("orders", "orders-v1")
+		t2 := messaging.NewTopicMapping("orders", "orders-v1")
 		if t2.Physical() != "orders-v1" || t2.String() != "orders(orders-v1)" {
 			t.Fatalf("unexpected mapped topic: %s", t2.String())
 		}
 	})
 
-	t.Run("非法 Topic、重复逻辑名、空句柄报错且构造失败清理句柄", func(t *testing.T) {
-		if _, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("", "p"): &fakeSender{},
+	t.Run("非法 TopicMapping、重复逻辑名、空句柄报错且构造失败清理句柄", func(t *testing.T) {
+		if _, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("", "p"): &fakeSender{},
 		}); err == nil {
 			t.Fatal("empty logical topic must fail")
 		}
-		if _, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a", ""): &fakeSender{},
+		if _, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("a", ""): &fakeSender{},
 		}); err == nil {
 			t.Fatal("explicit empty physical must fail")
 		}
 		s1, s2 := &fakeSender{}, &fakeSender{}
-		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("same", "p1"): s1,
-			messaging.NewTopic("same", "p2"): s2,
+		_, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("same", "p1"): s1,
+			messaging.NewTopicMapping("same", "p2"): s2,
 		})
 		if err == nil || !strings.Contains(err.Error(), "duplicate logical topic") {
 			t.Fatalf("want duplicate logical topic error, got %v", err)
@@ -45,8 +45,8 @@ func TestTopicAndPublishersValidation(t *testing.T) {
 			t.Fatalf("construction failure must close all non-nil senders exactly once: s1=%d s2=%d", s1.closeCount(), s2.closeCount())
 		}
 
-		if _, err = messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a", "a"): nil,
+		if _, err = messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("a", "a"): nil,
 		}); err == nil {
 			t.Fatal("nil sender must fail")
 		}
@@ -54,9 +54,9 @@ func TestTopicAndPublishersValidation(t *testing.T) {
 
 	t.Run("同一 Sender 实例重复注册报错且只关闭一次", func(t *testing.T) {
 		shared := &fakeSender{}
-		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a", "a"): shared,
-			messaging.NewTopic("b", "b"): shared,
+		_, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("a", "a"): shared,
+			messaging.NewTopicMapping("b", "b"): shared,
 		})
 		if err == nil {
 			t.Fatal("duplicate sender instance must fail")
@@ -66,9 +66,9 @@ func TestTopicAndPublishersValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("Topic 级选项引用未注册 topic 报 ErrUnknownTopic", func(t *testing.T) {
-		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a", "a"): &fakeSender{},
+	t.Run("topic 级选项引用未注册 topic 报 ErrUnknownTopic", func(t *testing.T) {
+		_, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("a", "a"): &fakeSender{},
 		}, messaging.WithTopicMarshaler("missing", messaging.JSONMarshaler{}))
 		if !errors.Is(err, messaging.ErrUnknownTopic) {
 			t.Fatalf("want ErrUnknownTopic, got %v", err)
@@ -77,8 +77,8 @@ func TestTopicAndPublishersValidation(t *testing.T) {
 
 	t.Run("构造失败把关闭错误 join 进返回错误", func(t *testing.T) {
 		closeErr := errors.New("close failed")
-		_, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("", ""): &fakeSender{closeErr: closeErr},
+		_, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("", ""): &fakeSender{closeErr: closeErr},
 		})
 		if err == nil || !strings.Contains(err.Error(), "must not be empty") || !errors.Is(err, closeErr) {
 			t.Fatalf("want both validation and close error, got %v", err)
@@ -91,8 +91,8 @@ func TestPublisherBehavior(t *testing.T) {
 
 	t.Run("永不自动写任何 header（无 id/timestamp/content-type 注入），补逻辑 Destination", func(t *testing.T) {
 		s := &fakeSender{}
-		topic := messaging.NewTopic("order.created", "order-created-v1")
-		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{topic: s})
+		topic := messaging.NewTopicMapping("order.created", "order-created-v1")
+		pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{topic: s})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestPublisherBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("Topic 级编码器与中间件顺序及作用域隔离", func(t *testing.T) {
+	t.Run("topic 级编码器与中间件顺序及作用域隔离", func(t *testing.T) {
 		s1, s2 := &fakeSender{}, &fakeSender{}
 		var order []string
 		mw := func(name string) messaging.PublishMiddleware {
@@ -135,9 +135,9 @@ func TestPublisherBehavior(t *testing.T) {
 				}
 			}
 		}
-		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-			messaging.NewTopic("a", "a"): s1,
-			messaging.NewTopic("b", "b"): s2,
+		pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+			messaging.NewTopicMapping("a", "a"): s1,
+			messaging.NewTopicMapping("b", "b"): s2,
 		},
 			messaging.WithPublishMiddleware(mw("mgr")),
 			messaging.WithTopicPublishMiddleware("a", mw("topic-a-1"), mw("topic-a-2")),
@@ -170,8 +170,8 @@ func TestPublisherBehavior(t *testing.T) {
 
 	t.Run("空批次、nil 消息整批拒绝且不做部分修改、关闭后报 ErrClosed", func(t *testing.T) {
 		s := &fakeSender{}
-		topic := messaging.NewTopic("orders", "orders")
-		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{topic: s})
+		topic := messaging.NewTopicMapping("orders", "orders")
+		pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{topic: s})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func TestPublisherBehavior(t *testing.T) {
 
 	t.Run("Publish 可变参数批量发送：一次发多条按序到达 Sender", func(t *testing.T) {
 		s := &fakeSender{}
-		pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{messaging.NewTopic("t", "t"): s})
+		pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{messaging.NewTopicMapping("t", "t"): s})
 		if err != nil {
 			t.Fatal(err)
 		}

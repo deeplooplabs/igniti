@@ -7,7 +7,7 @@ import "errors"
 var (
 	// ErrClosed 表示 Publisher、Subscriptions 或底层 Sender/Receiver 已关闭。
 	ErrClosed = errors.New("messaging: closed")
-	// ErrUnknownTopic 表示逻辑 topic 未在 Publishers / Subscriptions 中注册（含 Topic 级选项或 DLQ 引用未注册 topic）。
+	// ErrUnknownTopic 表示逻辑 topic 未在 Publishers / Subscriptions 中注册（含 topic 级选项或 DLQ 引用未注册 topic）。
 	ErrUnknownTopic = errors.New("messaging: unknown logical topic")
 	// ErrDuplicateSubscription 表示同一逻辑 topic 被重复 Subscribe（一个逻辑 topic 只允许一条订阅）。
 	ErrDuplicateSubscription = errors.New("messaging: duplicate subscription for logical topic")

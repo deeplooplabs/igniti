@@ -10,7 +10,7 @@
 
 | 包 | Module | 依赖 | 角色 |
 |---|---|---|---|
-| `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、Topic、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
+| `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、TopicMapping、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内驱动，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
 | `contrib/messaging/kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/igniti/contrib/messaging/kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
 
@@ -29,7 +29,7 @@
 核心门面层   Publishers（按逻辑名持有 *Publisher 的不可变集合，Close 统一关 Sender）
             Publisher（单逻辑 topic 发送门面，无后台 goroutine）
             Subscriptions（订阅注册表 + 核心 runner + Ack/ErrorHandler + 中间件；是 igniti.Unit）
-   │        构造时注入 map[messaging.Topic]Sender / map[messaging.Topic]Receiver，接管句柄关闭
+   │        构造时注入 map[messaging.TopicMapping]Sender / map[messaging.TopicMapping]Receiver，接管句柄关闭
    ▼
 驱动 SPI     Sender（绑定 1 个物理 topic：Send + Close(ctx)）
             Receiver（绑定 1 个物理 topic + Group 等驱动配置：Receive 返回消息流与错误流 + Close(ctx)）
@@ -42,18 +42,18 @@
 
 ---
 
-## 2. Topic（逻辑名 vs 物理名）与 Group 铁律
+## 2. TopicMapping（逻辑名 vs 物理名）与 Group 铁律
 
-### 2.1 `Topic`：逻辑名与物理名的配对
+### 2.1 `TopicMapping`：逻辑名与物理名的配对
 
 ```go
-t1 := messaging.NewTopic("order.created", "order.created")     // 逻辑名 = 物理名（固定双参，显式写两遍）
-t2 := messaging.NewTopic("order.created", "order-created-v1")  // 逻辑名 → 物理名
+t1 := messaging.NewTopicMapping("order.created", "order.created")     // 逻辑名 = 物理名（固定双参，显式写两遍）
+t2 := messaging.NewTopicMapping("order.created", "order-created-v1")  // 逻辑名 → 物理名
 ```
 
-- `Topic` 字段私有、可比较、可作 map key：`Logical()`、`Physical()`、`String()`（同名只显示逻辑名，否则 `logical(physical)`）。`NewTopic` 是**固定双参数**（不用可变参数做隐式省略，传多个物理名静默丢弃的歧义不存在）。
-- `logical` 与 `physical` 都必须非空（例如 `NewTopic("a", "")` 在 `Publishers` / `Subscriptions` 构造时报带上下文的参数错误，不静默回退）。
-- **驱动只认物理名**（`Sender` / `Receiver` 构造时绑定一个物理 topic）；**逻辑名只活在 `Topic`、`Publishers` / `Subscriptions`、日志与 `Message.Destination`（进程内字段，不上线）里**。
+- `TopicMapping` 字段私有、可比较、可作 map key：`Logical()`、`Physical()`、`String()`（同名只显示逻辑名，否则 `logical(physical)`）。`NewTopicMapping` 是**固定双参数**（不用可变参数做隐式省略，传多个物理名静默丢弃的歧义不存在）。
+- `logical` 与 `physical` 都必须非空（例如 `NewTopicMapping("a", "")` 在 `Publishers` / `Subscriptions` 构造时报带上下文的参数错误，不静默回退）。
+- **驱动只认物理名**（`Sender` / `Receiver` 构造时绑定一个物理 topic）；**逻辑名只活在 `TopicMapping`、`Publishers` / `Subscriptions`、日志与 `Message.Destination`（进程内字段，不上线）里**。
 - 真实物理 topic、分区、offset 等驱动信息从 `Metadata` 读取（Kafka 辅助函数：`kafka.Topic(m)`、`kafka.Partition(m)`、`kafka.Offset(m)`、`kafka.Timestamp(m)`；memory：`memory.Offset(m)`）。
 
 ### 2.2 Group 是驱动消费配置，不做"同 Group 跨调用合并 fanout"
@@ -61,7 +61,7 @@ t2 := messaging.NewTopic("order.created", "order-created-v1")  // 逻辑名 → 
 - **没有 `WithGroup`**：`Group` 在 `ConsumerConfig` 里构造 `Receiver` 时固定。
 - **每个逻辑 topic 在一个 `Subscriptions` 里只允许一条订阅**：重复 `Subscribe` 同一逻辑名报 `ErrDuplicateSubscription`；想换 handler 组合逻辑（例如一个入口分发多种处理）写在 handler 或中间件里，或由框架层外的普通函数组合。
 - **不同 Group 各自全量；同 Group 跨进程/跨实例竞争分担分区**（消费组原生语义，不在进程内发明一套"伪广播"）。
-- 广播/多份独立进度：用**不同 `Group`** 构造不同 `Receiver`，注册为不同逻辑 `Topic`（如 `NewTopic("order.billing", "order-created")` 与 `NewTopic("order.audit", "order-created")`）。
+- 广播/多份独立进度：用**不同 `Group`** 构造不同 `Receiver`，注册为不同逻辑 `TopicMapping`（如 `NewTopicMapping("order.billing", "order-created")` 与 `NewTopicMapping("order.audit", "order-created")`）。
 - **Kafka 的 `Group` 必须非空**：`client.NewReceiver` 在构造时直接报 `ErrGroupRequired`（`kafka-go` 空 `GroupID` 会走非消费组模式只读分区 0 静默漏其余分区，绝不拖到运行期才暴露）。memory 允许 `""` 作为普通组名，但跨驱动代码应始终显式使用非空 Group。
 - **不支持运行中动态 `Subscribe` / 退订**：`Up` 后调用 `Subscribe` 返回 running 状态错误，`Down` 后返回包装 `ErrClosed` 的错误。配置在启动装配期一次固定（局部可推理）。
 
@@ -82,8 +82,8 @@ sender, err := broker.NewSender(kafka.ProducerConfig{Topic: "order-created-v1"})
 if err != nil { return err }
 
 // 3) Publishers 按逻辑 topic 注册并接管 Sender 句柄关闭
-pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
-    messaging.NewTopic("order.created", "order-created-v1"): sender,
+pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
+    messaging.NewTopicMapping("order.created", "order-created-v1"): sender,
 }, messaging.WithPublisherLogger(logger)) // 未注入 logger 时读 slog.Default()（本包从不修改它）
 if err != nil { return err }
 
@@ -103,7 +103,7 @@ err = p.Publish(ctx, messaging.NewMessage([]byte("raw")), messaging.NewMessage([
 
 | 方法 | 说明 |
 |---|---|
-| `Topic() Topic` | 返回配对的逻辑/物理 topic |
+| `Topic() TopicMapping` | 返回配对的逻辑/物理 topic |
 | `Publish(ctx, msgs ...*Message) error` | 发原始消息（单条或批量）。`msgs` 为空直接返回 `nil`（不调中间件也不调 Sender）；含 nil 消息整批拒绝返回错误且不修改任何消息；所属 `Publishers` 关闭后返回包装 `ErrClosed` 的错误 |
 | `MarshalAndPublish(ctx, payload any, opts ...MessageOption) error` | 用 Publisher 的编码器编码后发送（默认 `JSONMarshaler`） |
 
@@ -116,11 +116,11 @@ err = p.Publish(ctx, messaging.NewMessage([]byte("raw")), messaging.NewMessage([
 
 - **框架从不自动写任何 header**：不写 UUID `id`、不写 `timestamp`、不写 `content-type`，也**不提供 `WithStandardHeaders` / `WithIDGenerator` 开关**。线上格式完全由调用方显式给的 `WithHeader` / `WithHeaders` 决定——这遵守 igniti「不偷偷改用户数据、不提供替用户自动做的暗管」原则。
 - 编码器由 `Marshaler` 接口定义，**只有两个方法**：`Marshal(v any) ([]byte, error)` 与 `Unmarshal(data []byte, dst any) error`（**没有 `ContentType()`**，自定义编码器不必多实现一个无人调用的方法）。内置 `JSONMarshaler`（`Publishers` / `Subscriptions` 默认）与 `RawMarshaler`（`[]byte`/`string`）。需要写 `content-type` 时调用方显式传 `WithHeader("content-type", ...)` 即可。
-- 单 topic 换编码器：`WithTopicMarshaler("order.created", rawMarshaler)`。Topic 级配置（`WithTopicMarshaler` / `WithTopicPublishMiddleware`）引用未注册的逻辑 topic 时，`NewPublishers` 直接报包装 `ErrUnknownTopic` 的错误。
+- 单 topic 换编码器：`WithTopicMarshaler("order.created", rawMarshaler)`。topic 级配置（`WithTopicMarshaler` / `WithTopicPublishMiddleware`）引用未注册的逻辑 topic 时，`NewPublishers` 直接报包装 `ErrUnknownTopic` 的错误。
 
 ### 3.4 发布中间件与部分失败 `SendError`
 
-发布链顺序（自外向内）：`Publishers` 级 `WithPublishMiddleware` → `Topic 级 WithTopicPublishMiddleware` → `Sender.Send`。中间件可从 `msgs[0].Destination` 读到逻辑名。`Publisher` 每次 Publish 每次组链，中间件内不做隐式重试。
+发布链顺序（自外向内）：`Publishers` 级 `WithPublishMiddleware` → `topic 级 WithTopicPublishMiddleware` → `Sender.Send`。中间件可从 `msgs[0].Destination` 读到逻辑名。`Publisher` 每次 Publish 每次组链，中间件内不做隐式重试。
 
 部分批量失败由 `*messaging.SendError` 表达（`Errs []error` 与发送顺序一一对应，成功位为 `nil`）：
 
@@ -148,8 +148,8 @@ recv, err := broker.NewReceiver(kafka.ConsumerConfig{
 })
 if err != nil { return err }
 
-sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
-    messaging.NewTopic("order.created", "order-created-v1"): recv,
+sm, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
+    messaging.NewTopicMapping("order.created", "order-created-v1"): recv,
 },
     messaging.WithSubscriberLogger(logger),
     messaging.WithSubscribeMiddleware(messaging.Retry(3, 100*time.Millisecond)), // 可选：瞬时错误有限重试
@@ -596,12 +596,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// recv, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
 	// 并改用 igniti.WithClosers(broker, pm) 替代 defer broker.Close
 
-	topic := messaging.NewTopic("orders", "orders")
+	topic := messaging.NewTopicMapping("orders", "orders")
 	sender := broker.NewSender(topic.Physical())
 	recv := broker.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "billing"})
 	defer sender.Close(context.Background()) // 内存 Sender Close 为 no-op；Kafka 下由 pm 管理
 
-	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
+	pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
 		topic: sender,
 	}, messaging.WithPublisherLogger(logger))
 	if err != nil {
@@ -609,7 +609,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	p, _ := pm.Get("orders")
-	sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
+	sm, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
 		topic: recv,
 	},
 		messaging.WithSubscriberLogger(logger),
@@ -672,13 +672,13 @@ func run(ctx context.Context, logger *slog.Logger) error {
 | 哨兵 | 触发场景 |
 |---|---|
 | `ErrClosed` | `Publishers` 关闭后 `Publish`；`Subscriptions` 关闭后 `Subscribe` / `Up`；底层驱动/Broker/Sender/Receiver 关闭后的操作 |
-| `ErrUnknownTopic` | `Subscribe` 未注册的逻辑 topic；Topic 级发布选项或 DLQ 引用了未注册逻辑 topic（注：`pm.Get(name)` 找不到时返回 `(nil, false)`，不返回 error） |
+| `ErrUnknownTopic` | `Subscribe` 未注册的逻辑 topic；topic 级发布选项或 DLQ 引用了未注册逻辑 topic（注：`pm.Get(name)` 找不到时返回 `(nil, false)`，不返回 error） |
 | `ErrDuplicateSubscription` | 同一逻辑 topic 重复 `Subscribe`（装配期幂等检查可用） |
 | `ErrNoSubscriptions` | 没有任何订阅时调用 `Up` |
 | `ErrNotAcknowledged` | `AckManual` 下 handler 返回时未调用 `Ack`（作为 error 传给 `ErrorHandler`） |
 | `ErrInflightTimeout` | 在途 handler 超过 `InflightTimeout` 未完成被取消 ctx（经 `Up` 返回，`errors.Is` 可穿透 `errors.Join`） |
 
-**其余装配期 / 一次性错误一律返回带具体上下文的普通 error（`fmt.Errorf`），不导出哨兵**：例如 `Topic` 空名或重复逻辑名、nil 句柄/typed-nil 句柄、同一实例重复绑定多个 topic、选项非法（`WithConcurrency(0)`、负 `WithInflightTimeout`、负 `WithBuffer`、不支持分区排序的驱动配 `OrderByPartition` 等）、负 `WithReceiverCloseTimeout`、`WithErrorIsolation(nil)`、运行中调用 `Subscribe`、重复调用 `Up`、消息流意外关闭或返回 nil 通道、`Message` 含 nil 等。它们都在启动装配期直接阻断，没有人会对"Buffer 传了负数"写 `errors.Is` 分支恢复，错误消息里已带 `topic` 名与实收参数值。
+**其余装配期 / 一次性错误一律返回带具体上下文的普通 error（`fmt.Errorf`），不导出哨兵**：例如 `TopicMapping` 空名或重复逻辑名、nil 句柄/typed-nil 句柄、同一实例重复绑定多个 topic、选项非法（`WithConcurrency(0)`、负 `WithInflightTimeout`、负 `WithBuffer`、不支持分区排序的驱动配 `OrderByPartition` 等）、负 `WithReceiverCloseTimeout`、`WithErrorIsolation(nil)`、运行中调用 `Subscribe`、重复调用 `Up`、消息流意外关闭或返回 nil 通道、`Message` 含 nil 等。它们都在启动装配期直接阻断，没有人会对"Buffer 传了负数"写 `errors.Is` 分支恢复，错误消息里已带 `topic` 名与实收参数值。
 
 `contrib/messaging/kafka` 配置/装配哨兵（3 个，保留）：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
 
@@ -686,7 +686,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 ## 12. 明确不做的事（设计红线）
 
-- 不做 `Bus` / `Router` 胖对象、不做 `topic -> Broker` 字符串路由表（逻辑/物理配对由 `Topic` 与 Publishers / Subscriptions 显式表达）；也不把 `Publishers` 和 `Subscriptions` 合并成单一生命周期的 `Broker`（`Unit` 主动负载与 `Closer` 被动资源在 `igniti.Run` 中属于不同阶段，合并会提前关掉其他 Unit 收尾要用的 Publisher）。
+- 不做 `Bus` / `Router` 胖对象、不做 `topic -> Broker` 字符串路由表（逻辑/物理配对由 `TopicMapping` 与 Publishers / Subscriptions 显式表达）；也不把 `Publishers` 和 `Subscriptions` 合并成单一生命周期的 `Broker`（`Unit` 主动负载与 `Closer` 被动资源在 `igniti.Run` 中属于不同阶段，合并会提前关掉其他 Unit 收尾要用的 Publisher）。
 - 不做"同 `(topic, Group)` 跨多次 `Subscribe` 在进程内合并 fanout"（消灭进程内广播与跨进程竞争分裂的假象）。
 - 不做 `Members` 多 Reader 模拟 worker 池（并发由核心 `WithConcurrency` 控制）。
 - 不做核心内建无限/有限 `MaxRedeliveries` 重投循环与 `OnExhausted` 回调（瞬时重试用 `Retry` 中间件，最终兜底用 `ErrorHandler` + DLQ）。

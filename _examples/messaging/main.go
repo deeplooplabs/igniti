@@ -133,10 +133,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	}
 
 	// 逻辑名与物理名显式配对（NewTopic 固定双参）。逻辑名只在进程内用，物理名传给驱动。
-	ordersTopic := messaging.NewTopic(logicalOrders, "orders-v1")
-	dlqTopic := messaging.NewTopic(logicalDLQ, "orders-dlt-v1")
+	ordersTopic := messaging.NewTopicMapping(logicalOrders, "orders-v1")
+	dlqTopic := messaging.NewTopicMapping(logicalDLQ, "orders-dlt-v1")
 
-	pubs, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
+	pubs, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
 		ordersTopic: broker.NewSender(ordersTopic.Physical()),
 		dlqTopic:    broker.NewSender(dlqTopic.Physical()), // DLQ 投递也走已注册的 Publisher
 	}, messaging.WithPublisherLogger(logger))
@@ -155,7 +155,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	dlqRecv := broker.NewReceiver(dlqTopic.Physical(), memory.ConsumerConfig{Group: "dlq-inspector"})
 
 	subs, err := messaging.NewSubscriptions(
-		map[messaging.Topic]messaging.Receiver{
+		map[messaging.TopicMapping]messaging.Receiver{
 			ordersTopic: ordersRecv,
 			dlqTopic:    dlqRecv,
 		},

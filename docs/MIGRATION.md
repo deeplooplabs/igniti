@@ -108,8 +108,8 @@ func run(ctx context.Context) error {
 	}
 	defer memBroker.Close(context.WithoutCancel(ctx))
 
-	topic := messaging.NewTopic("order.created", "order.created") // 固定双参：逻辑名、物理名（相同就写两遍）
-	pm, err := messaging.NewPublishers(map[messaging.Topic]messaging.Sender{
+	topic := messaging.NewTopicMapping("order.created", "order.created") // 固定双参：逻辑名、物理名（相同就写两遍）
+	pm, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
 		topic: memBroker.NewSender(topic.Physical()),
 	})
 	if err != nil {
@@ -166,9 +166,9 @@ func run(ctx context.Context) error {
 }
 
 // 消息消费者：Group 在 Receiver 配置固定；Subscriptions 本身就是 igniti.Unit
-func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messaging.Topic, logger *slog.Logger) ([]igniti.Unit, []igniti.Closer, error) {
+func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messaging.TopicMapping, logger *slog.Logger) ([]igniti.Unit, []igniti.Closer, error) {
 	recv := b.NewReceiver(topic.Physical(), memory.ConsumerConfig{Group: "order-service"})
-	sm, err := messaging.NewSubscriptions(map[messaging.Topic]messaging.Receiver{
+	sm, err := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
 		topic: recv,
 	}, messaging.WithSubscriberLogger(logger))
 	if err != nil {
@@ -346,7 +346,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Down
 | `import "github.com/deeplooplabs/igniti/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"` | 目录与 module path 改为 `contrib/messaging/kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
 | `messaging.New(driver)` → `*messaging.Bus`；`ignitikafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `broker, _ := kafka.NewBroker(kafka.Config{Brokers, ...})`；`s, _ := broker.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Broker` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
 | `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))`（返回 `(*Broker, error)`） → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
-| `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
+| `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopicMapping(logical, physical)` |
 | `WithGroup("g")`（订阅选项） | `kafka.ConsumerConfig{Group: "g"}` 或 `memory.ConsumerConfig{Group: "g"}` | Group 在构造 `Receiver` 时固定；同一逻辑 topic 只能 `Subscribe` 一次（不再跨调用合并 fanout）；广播用不同 Group 的不同 `Receiver` |
 | `WithMembers(n)` / 空 Group 合并 fanout | `messaging.WithConcurrency(n)`（订阅选项） | 并发是纯核心 worker 数，不再创建 n 个后端消费成员 |
 | `WithMaxRedeliveries(n)` / `WithRedeliveryBackoff` / `WithOnExhausted` | `messaging.WithMiddleware(messaging.Retry(attempts, delay))` + `messaging.WithErrorHandler(...)` | 核心不再做内建循环重投：瞬时重试用 `Retry` 中间件（Ack 协议内层）；最终失败默认不 Ack 停订阅靠位点重投，或 `ErrorHandler`/`DLQErrorHandler` 处理返回 nil 后 Ack |
@@ -361,7 +361,7 @@ v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、Error
 
 | 已移除的初版 API / 行为 | 精简收敛后的替代写法 | 说明 |
 |---|---|---|
-| `messaging.NewTopic("orders")`（单参省略物理名） | `messaging.NewTopic("orders", "orders")` | 固定双参 `(logical, physical string)`，禁止可变参数静默丢参；`Topic.IsZero()` 删除（用 `t == messaging.Topic{}`） |
+| `messaging.NewTopic("orders")`（旧构造器：单参省略物理名） | `messaging.NewTopicMapping("orders", "orders")` | 当前构造器固定双参 `(logical, physical string)`，禁止可变参数静默丢参；旧 `Topic.IsZero()` 已删除，当前用 `t == messaging.TopicMapping{}` 判断零值 |
 | `p.PublishBatch(ctx, slice)` | `p.Publish(ctx, slice...)` | `Publish` 本身是可变参数；`Publish` 只留 `Publish` / `MarshalAndPublish` / `Topic` 三个方法 |
 | `p.Message(payload, opts...)`（只编码不发） | 自己 `json.Marshal` 后 `messaging.NewMessage(data, opts...)`（或先 `MarshalAndPublish` 不需要预编码） | 去掉提前跑一遍 `prepare` 的冗余组装路径 |
 | `sm.Subscribe(...)` / `messaging.SubscribeTyped(...)` 返回 `(*Subscriber, error)` | `err := sm.Subscribe(...)` / `err := messaging.SubscribeTyped(...)`（只返回 `error`） | 删除 `Subscriber`、`SubscriberStats`、`Subscribers()`、`Stats()`、`AckMode()`（订阅侧句柄） |
@@ -380,11 +380,22 @@ v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、Error
 | 旧名（`4c41c25` 及以前） | 现行名 | 说明 |
 |---|---|---|
 | `messaging.PublisherManager` | `messaging.Publishers` | 一组按逻辑名注册的 `*Publisher` 集合 + 统一 `Close`（`Closer`） |
-| `messaging.NewPublisherManager` | `messaging.NewPublishers` | 签名不变（仍接收 `map[Topic]Sender` 与 `PublishersOption`） |
+| `messaging.NewPublisherManager` | `messaging.NewPublishers` | 签名不变（仍接收 `map[TopicMapping]Sender` 与 `PublishersOption`） |
 | `messaging.PublisherManagerOption` | `messaging.PublishersOption` | 各 `WithPublisher...` / `WithTopic...` / `WithPublishMiddleware` 函数名不变 |
 | `PublisherManager.Publisher(logical)` | `Publishers.Get(logical)` | 仍返回 `(*Publisher, bool)`，未注册返回 `(nil, false)` |
 | `messaging.SubscriberManager` | `messaging.Subscriptions` | 一组订阅关系的注册表 + 核心 runner（`Unit`：`Up`/`Down`） |
-| `messaging.NewSubscriberManager` | `messaging.NewSubscriptions` | 签名不变（仍接收 `map[Topic]Receiver` 与 `SubscriptionsOption`） |
+| `messaging.NewSubscriberManager` | `messaging.NewSubscriptions` | 签名不变（仍接收 `map[TopicMapping]Receiver` 与 `SubscriptionsOption`） |
 | `messaging.SubscriberManagerOption` | `messaging.SubscriptionsOption` | 各 `WithSubscriber...` / `WithSubscribeMiddleware` / `WithError...` 函数名不变；刻意不叫 `SubscriberOption`，避免与单条订阅的 `SubscribeOption` 视觉混淆 |
 
 源文件同步更名：`publisher_manager.go` → `publishers.go`，`subscriber_manager.go` → `subscriptions.go`（均不改变包路径）。
+
+### 7.5 `messaging.Topic` 重命名为 `TopicMapping`
+
+这是源码层面的破坏性符号改名，语义与运行行为不变：
+
+| 旧名 | 新名 |
+|---|---|
+| `messaging.Topic` | `messaging.TopicMapping` |
+| `messaging.NewTopic` | `messaging.NewTopicMapping` |
+
+同步更新 `map` 键类型、函数参数/返回类型及构造调用。根包的事件 API `igniti.Topic[T]` 与 `igniti.NewTopic[T]` 不变；它们仍表示进程内的强类型事件通道。
