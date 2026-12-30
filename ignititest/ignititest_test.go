@@ -33,9 +33,21 @@ func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
 	}
 }
 
+type recEvent struct{ N int }
+
 func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
+	em := igniti.NewEmitter()
+	t1, err := igniti.NewTopic[recEvent](em, "test.record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := igniti.NewTopic[recEvent](em, "test.record") // 同名但身份不同
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := ignititest.Events()
-	sink := rec.Sink()
+	ignititest.Record(rec, t1)
+	ignititest.Record(rec, t2)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
@@ -43,23 +55,30 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				sink(igniti.Event{Kind: igniti.EventUnitStart, Unit: "u"})
+				t1.Publish(context.Background(), recEvent{N: j})
+				t2.Publish(context.Background(), recEvent{N: j})
 			}
 		}()
 	}
 	wg.Wait()
 
-	if got := len(rec.All()); got != 200 {
-		t.Fatalf("收集事件数 = %d, want 200", got)
+	if got := len(rec.All()); got != 400 {
+		t.Fatalf("收集事件数 = %d, want 400", got)
 	}
-	if got := len(rec.Kinds()); got != 200 {
-		t.Fatalf("Kinds 长度 = %d, want 200", got)
+	if got := len(rec.Kinds()); got != 400 {
+		t.Fatalf("Kinds 长度 = %d, want 400", got)
+	}
+	if got := len(ignititest.Of(rec, t1)); got != 200 {
+		t.Fatalf("Of(t1) = %d, want 200", got)
+	}
+	if got := len(ignititest.Of(rec, t2)); got != 200 {
+		t.Fatalf("Of(t2) = %d, want 200", got)
 	}
 
-	// All 返回副本，外部修改不影响内部
+	// All 返回切片副本，外部修改副本不影响记录器。
 	all := rec.All()
-	all[0].Unit = "mutated"
-	if rec.All()[0].Unit != "u" {
+	all[0] = "mutated"
+	if rec.All()[0] == "mutated" {
 		t.Error("All() 应返回副本，不应泄露内部切片")
 	}
 
@@ -69,8 +88,8 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 	}
 
 	rec.Reset()
-	if len(rec.All()) != 0 {
-		t.Error("Reset 后应为空")
+	if len(rec.All()) != 0 || len(rec.Kinds()) != 0 {
+		t.Error("Reset 后事件和 Kinds 都应为空")
 	}
 }
 

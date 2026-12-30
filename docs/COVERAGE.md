@@ -32,7 +32,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `WithConfigWatch` + `ConfigUpdatedEvent` | **`config.Store[T]` 快照 + `OnChange` 显式订阅** | contrib/config | 能力保留，机制换掉，见 [CONFIG.md](./CONFIG.md) |
 | `Options`：DrainTimeout / ShutdownTimeout / StopTimeout / CleanupTimeout / BusReadyTimeout … | 三段预算 `DrainTimeout` / `ShutdownTimeout` / `CloseTimeout` | 核心 | 预算不随 unit 数增长 |
 | `WithLoggerProvider` / `WithBusProvider` / `WithIsolated` | 不需要（无抢跑装配、无全局副作用） | — | |
-| 15 个 `lynx.*` 生命周期 topic | **`WithEvents` 同步 sink + 结构化 `slog`** | 核心 | 能力保留，机制换掉，见 DESIGN.md §13 |
+| 15 个 `lynx.*` 生命周期 topic | **Emitter 自带强类型生命周期 Topic + 结构化 `slog`** | 核心 | 能力保留，机制换掉，见 DESIGN.md §13 |
 | `Metadata`（name / id / version） | 应用自己的常量 / 结构体 | 应用 | |
 | `buildinfo`（ldflags 版本注入） | `contrib/builtin/debug` 或 `runtime/debug.ReadBuildInfo()` | contrib | |
 
@@ -51,7 +51,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.Topic]Sender` / `map[messaging.Topic]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
 | `redelivery.go` / `RedeliveryLimiter`（全局 msgID 连坐计数重投） | `Retry` 中间件（单次调用有限重试）+ `ErrorHandler`（返回 nil 确认推进，返回 err 停订阅靠位点重投） | 删除全局 msgID 连坐表，不卡分区连续前缀 |
 | `tracing.go` / `propagation.go` | 显式中间件（`PublishMiddleware` / `SubscribeMiddleware`；`Headers` 可直接当 OTel `TextMapCarrier`） | messaging 不 import OTel |
-| `events.go`（`AppEvent` / `ServiceEvent` / `ServerEvent` / `DrainEvent` / `ConfigUpdatedEvent`）+ 15 个 `lynx.*` topic | 框架事件 → `WithEvents` 同步 sink；配置变更 → `Store.OnChange` | 不再往业务消息通道灌框架事件 |
+| `events.go`（`AppEvent` / `ServiceEvent` / `ServerEvent` / `DrainEvent` / `ConfigUpdatedEvent`）+ 15 个 `lynx.*` topic | 框架事件 → 每个 Emitter 所属的强类型生命周期 Topic；配置变更 → `Store.OnChange` | 不再往业务消息通道灌框架事件 |
 | `memory.go` | `contrib/messaging/memory` 子包：与 Kafka 消费组/连续前缀确认同构的内存驱动 | 支持 Ack、重投、组位点持久与容量背压，驱动间语义一致 |
 
 ## 3. 需要"组合"而非新概念的三处
@@ -110,7 +110,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `client/http` 的 retry / circuitbreaker | 直接用 gobreaker / backoff 或 `contrib/client` |
 | Wire 的 5 钩子切片命名类型与 `CleanupFunc` 桥接 | `defer cleanup()`；`contrib/builtin/wire` 只做适配，不做聚合 |
 
-**保留但换机制**（不是削减）：配置动态更新 → `config.Store[T]` + `OnChange`；框架生命周期事件 → `WithEvents` 同步 sink + `slog`；Wire 支持 → `contrib/builtin/wire`。
+**保留但换机制**（不是削减）：配置动态更新 → `config.Store[T]` + `OnChange`；框架生命周期事件 → Emitter 所属强类型 Topic + `slog`；Wire 支持 → `contrib/builtin/wire`。
 
 ## 6. 决议记录
 

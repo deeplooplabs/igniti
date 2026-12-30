@@ -81,7 +81,7 @@ main / run()：构造依赖 -> 提前 net.Listen -> 初始化 logger / config ->
                     共享关闭预算 = CloseTimeout（默认 5s）
                                       |
                                       v
-   退出（Exit）：发出最后一个事件 EventAppExited（封口 emitter） -> 返回 errors.Join(...) 或 nil
+   退出（Exit）：最后发布 app.exited，封口 emitter 并排空回调 -> 返回 errors.Join(...) 或 nil
 ```
 
 ### 关停触发源
@@ -266,7 +266,7 @@ curl http://127.0.0.1:8080/healthz/live
 | `Unit` | `Run(ctx) error`、`Shutdown(ctx) error`；便捷构造 `UnitFunc`、`NewUnit`、`Named` | `Run` 阻塞运行，其 `ctx` 在停止阶段由框架取消。`Run` 返回 `nil` 表示自然完成（不影响其他 unit）；返回非 nil 错误或 panic 触发全应用关停。传给 `Run` 的每个元素的 `Shutdown` 都会被恰好调用一次，拿到与父取消隔离、只受阶段预算约束的 context。对直接传给 `igniti.Run` 的最外层 unit 使用 `Named` 包装，可设置日志与事件中的归属名。 |
 | `Closer` | `Close(ctx) error`；适配函数 `CloseFunc` | 被动资源，在停止阶段结束后按注册逆序（LIFO）串行关闭，共享 `CloseTimeout` 预算。普通资源直接用 `defer`；只有当资源必须在 unit 运行与排空期间保持可用时（例如 `Publishers`、共享 Transport、DB 连接池），才注册为 `Closer`。若关闭预算耗尽，剩余 closer 会被跳过并作为错误写入返回值。 |
 | `Health` | `NewHealth`、`Add(name, check)`、`State`、`Check(ctx)`、`Report(ctx)` | 单调状态机：`StateStarting → StateRunning → StateDraining`（通过 `WithHealth` 注入后，由 `igniti.Run` 在开始与摘流时推进）。`Add` 拒绝空名字、`nil` 检查函数和重名项。`Check` 与 `Report` 并发执行全部检查、recover panic，并严格响应调用方 context 的取消或超时。HTTP 呈现层位于 `contrib/builtin/health` 或 `web.MountHealth`。 |
-| `Event` | 9 种 `EventKind`、`Event{Kind, Unit, Err, Time}`、`WithEvents(sinks...)` | 5 个应用级事件（`EventAppRunning`、`EventAppDraining`、`EventAppStopping`、`EventAppClosing`、`EventAppExited`）与 4 个单元级事件（`EventUnitStart`、`EventUnitExit`、`EventUnitShutdown`、`EventUnitShutdownDone`）。框架保证串行调用 sink（不会并发调用 sink），并 recover sink 的 panic；sink 自身必须非阻塞。`EventAppExited` 最后发出，发出后封口。即使不注册 sink，框架也会输出带 `igniti.event`、`unit`、`err` 属性的结构化 `slog` 日志。 |
+| `Emitter` / `Topic[T]` | `NewEmitter`、`NewTopic[T](em, kind)`、`Topic.Subscribe(func(context.Context, T))`、`Topic.Publish(ctx, ev)`、`WithEmitter(em)` | 每个 emitter 自带 9 条强类型生命周期 Topic，也可承载任意自定义 Topic。Topic 创建时绑定 emitter；回调收到发布时传入的原始 ctx。所有事件共用 FIFO 串行投递器：空闲时 Publish 执行完回调再返回，回调执行中再次 Publish 则入队并立即返回。`AppExitedEvent` 封口，`Run` 返回前等待队列排空。即使无人订阅生命周期 Topic，仍输出带 `igniti.event`、`unit`、`err` 属性的结构化 `slog` 日志。 |
 | `igniti.Run` | `Run(ctx, units, opts...) error` | 唯一入口。并发运行所有 unit 并监督，直到摘流、停止、关资源与结果聚合全部完成。用 `errors.Join` 聚合失败、关停错误、关闭错误与超时；信号或普通取消导致的干净退出返回 `nil`。`units` 为空返回 `ErrNoUnits`，`ctx` 或任一 unit 为 `nil` 返回错误；若 `ctx` 在启动前已取消，立即返回 `ctx.Err()`，不启动任何 unit。 |
 
 ### `igniti.Run` 选项
@@ -283,7 +283,7 @@ curl http://127.0.0.1:8080/healthz/live
 | `WithShutdownTimeout(d)` | 取消 `workCtx`、并发调用 `Shutdown` 与等待 `Run` 退出三件事共享的预算（默认 `10s`）。 |
 | `WithCloseTimeout(d)` | 串行 LIFO 调用 `Close` 共享的预算（默认 `5s`）。 |
 | `WithClosers(cs...)` | 注册在停止阶段后关闭的被动资源（默认无；`nil` 元素会被跳过）。 |
-| `WithEvents(sinks...)` | 注册生命周期事件回调（默认无）。回调必须快速且不阻塞。 |
+| `WithEmitter(em)` | 把预先创建的 emitter 与其绑定 Topic 接入本次 `Run`（默认 nil 时新建；同一 emitter 只能被 `Run` 接手一次）。 |
 | `WithSignals(sigs...)` | 监听的 OS 信号（默认 `os.Interrupt`、`syscall.SIGTERM`）。显式传空参 `WithSignals()` 可关闭内建信号处理（适合测试、嵌入式场景或同进程运行多个 `Run`）。 |
 
 <a id="modules"></a>
@@ -299,8 +299,8 @@ curl http://127.0.0.1:8080/healthz/live
 
 | 包路径 | 所属模块 | 包名（建议别名） | 提供的功能 |
 |---|---|---|---|
-| `.` | `.` | `igniti` | 核心契约（`Unit`、`Closer`、`Health`、`Event`、`State`、`EventKind`）、`igniti.Run`、选项、`UnitFunc`、`NewUnit`、`Named`、`CloseFunc`、`ErrNoUnits`。 |
-| `ignititest` | `.` | `ignititest` | 核心测试配套（定位类似生命周期领域的 `httptest`）：`ignititest.Run`（测试结束取消 ctx 并等待 `fn` 退出）、`ignititest.Logger`（输出到 `testing.TB`）与 `ignititest.Events`（用于断言事件序列的 `Recorder`）。 |
+| `.` | `.` | `igniti` | 核心契约（`Unit`、`Closer`、`Health`、强类型生命周期事件、`Emitter`、`Topic[T]`、`State`）、`igniti.Run`、选项、`UnitFunc`、`NewUnit`、`Named`、`CloseFunc`、`ErrNoUnits`。 |
+| `ignititest` | `.` | `ignititest` | 核心测试配套（定位类似生命周期领域的 `httptest`）：`ignititest.Run`（测试结束取消 ctx 并等待 `fn` 退出）、`ignititest.Logger`（输出到 `testing.TB`）、`RecordLifecycle(em)` 与泛型 `Record`/`Of` Topic 辅助函数。 |
 | `contrib/builtin/http` | `contrib/builtin` | `http`（`ignitihttp`） | `ignitihttp.New(srv, ln)` 把标准库 `*http.Server` 与已提前绑定的 `net.Listener` 适配为 `Unit`。`Shutdown` 调用标准库优雅关停，预算耗尽时强制 `Close`。不 import 核心包。 |
 | `contrib/builtin/health` | `contrib/builtin` | `health` | `*Health` 的 HTTP JSON 探针：`LivenessHandler`（恒 `200`，绝不调用业务检查）与 `ReadinessHandler`（仅 `StateRunning` 且检查全通过时返回 `200`，其余返回 `503`，带逐项 `checks` 明细，检查预算默认 `2s`）。 |
 | `contrib/builtin/log` | `contrib/builtin` | `log`（`ignitilog`） | 显式 `slog` 接线：`Config`、`ignitilog.NewHandler`、`ignitilog.StdlibJSON` / `ignitilog.StdlibText`、`ignitilog.ParseLevel`、`Flushable`、`ignitilog.Closer{F}`，以及请求级属性工具（`WithAttrs`、`AttrsFrom`、`NewAttrsHandler`）。对 `*os.File` 只在普通文件上执行 `fsync`，因此管道和终端（如容器里的 stderr）不会把干净关停误判为失败。 |

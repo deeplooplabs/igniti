@@ -63,6 +63,19 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 
 	o := newOptions(opts...)
 
+	// —— 事件作用域：外部传入或新建，Run 只接手一次 ——
+	em := o.emitter
+	if em == nil {
+		em = NewEmitter()
+	}
+	if err := em.adopt(o.logger); err != nil {
+		return err
+	}
+	// 所有框架事件使用一个独立的 run-scoped ctx：继承调用方的值，不继承取消与 deadline。
+	// caller cancel 只是关停触发器；摘流和收尾回调仍需要活 ctx。Run 返回时取消派生 goroutine。
+	eventCtx, cancelEvents := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelEvents()
+
 	// —— 外部触发源：OS 信号 + 调用方 ctx ——
 	sigCtx := ctx
 	if len(o.signals) > 0 {
@@ -76,8 +89,6 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	workCtx, cancelWork := context.WithCancelCause(context.WithoutCancel(sigCtx))
 	defer cancelWork(nil)
 
-	em := newEmitter(o.eventSinks, o.logger)
-
 	labels := make([]string, len(units))
 	for i, u := range units {
 		labels[i] = unitLabel(u, i)
@@ -86,19 +97,19 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	if o.health != nil {
 		o.health.setRunning()
 	}
-	em.emit(EventAppRunning, "", nil)
+	em.appRunning(eventCtx)
 
 	// —— 阶段 0：并发启动全部 unit（UnitStart 在主 goroutine 按序同步发出）——
 	results := make(chan outcome, len(units))
 	for i := range units {
-		em.emit(EventUnitStart, labels[i], nil)
+		em.unitStartEvent(eventCtx, labels[i])
 	}
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeRun(u, workCtx, labels[i])
 			// 在 Run 刚返回时采样 workCtx 是否已被框架取消，用于后续精确归一化。
 			canceled := workCtx.Err() != nil
-			em.emit(EventUnitExit, labels[i], err)
+			em.unitExitEvent(eventCtx, labels[i], err)
 			results <- outcome{idx: i, err: err, ctxCanceled: canceled}
 		}(i, u)
 	}
@@ -137,7 +148,7 @@ wait:
 	if o.health != nil {
 		o.health.setDraining()
 	}
-	em.emit(EventAppDraining, "", nil)
+	em.appDraining(eventCtx)
 
 	// —— 阶段 2：drain（drain 函数在优雅/自然完成时跑；传播窗口只在优雅路径等）——
 	runDrain(o, sigCtx, trigger)
@@ -146,7 +157,7 @@ wait:
 	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(sigCtx), o.shutdownTimeout)
 	defer cancelStop()
 
-	em.emit(EventAppStopping, "", nil)
+	em.appStopping(eventCtx)
 
 	// 停止原因经 context.Cause(workCtx) 传给 unit：失败传触发错误，优雅传调用方取消原因。
 	var cause error
@@ -165,7 +176,7 @@ wait:
 
 	// UnitShutdown 在主 goroutine 按序同步发出，保证先于任何实际 Shutdown 调用。
 	for i := range units {
-		em.emit(EventUnitShutdown, labels[i], nil)
+		em.unitShutdown(eventCtx, labels[i])
 	}
 	// Shutdown 结果统一经带缓冲 channel 交主 goroutine 写 shutdownErrs（与 runErrs 机制一致）：
 	// 预算到期被放弃等待的迟到 Shutdown goroutine 只向有缓冲 channel 发送（容量 len(units) 保证绝不阻塞），
@@ -179,7 +190,7 @@ wait:
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeShutdown(u, stopCtx, labels[i])
-			em.emit(EventUnitShutdownDone, labels[i], err)
+			em.unitShutdownDone(eventCtx, labels[i], err)
 			shutdownDone <- shutdownOutcome{idx: i, err: err}
 		}(i, u)
 	}
@@ -214,7 +225,7 @@ collect:
 	}
 
 	// —— 阶段 4：关资源（LIFO，独立预算）——
-	em.emit(EventAppClosing, "", nil)
+	em.appClosing(eventCtx)
 	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(sigCtx), o.closeTimeout)
 	defer cancelClose()
 
@@ -237,7 +248,7 @@ collect:
 	// —— 阶段 5：归一化 + 聚合 ——
 	err := buildResult(trigger, triggerIdx, triggerErr, runErrs, runCanceled, shutdownErrs, closeErrs,
 		pending, len(units)-shutdownFinished, sigCtx)
-	em.emit(EventAppExited, "", err)
+	em.appExited(eventCtx, err)
 	return err
 }
 

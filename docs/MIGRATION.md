@@ -220,7 +220,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `Subscriptions`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
 | `app.Run()` + `app.Close()` | `igniti.Run(ctx, units, opts...)` + `cancel()` |
-| 15 个 `lynx.*` 生命周期 topic | `igniti.WithEvents(sink)` + 结构化 `slog` |
+| 15 个 `lynx.*` 生命周期 topic | 创建 `igniti.Emitter`，用 `WithEmitter` 接入 `Run` 并订阅其强类型生命周期 Topic；自定义业务事件用 `NewTopic[T]` |
 | `boot.Bootstrap`（5 个钩子切片命名类型） | Wire 在应用侧 + `defer cleanup()`（见 §4） |
 | `lynxtest.Run(t, setup, ...)` | `ignititest.Run(t, fn)` |
 
@@ -333,7 +333,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
 7. `EventHandler[T]` → `messaging.SubscribeTyped`（或 `sm.Subscribe`），`Subscriptions` 本身作为 `Unit` 交给 `igniti.Run`；Group 移到驱动 `ConsumerConfig.Group`。
-8. `lynx.*` 事件订阅 → `igniti.WithEvents(...)` / 结构化 `slog`。
+8. `lynx.*` 事件订阅 → 预建 `igniti.Emitter`，用 `WithEmitter` 接入 `Run`，订阅强类型生命周期 Topic；自定义事件使用 `igniti.NewTopic[T](em, kind)`。
 9. `WithIsolated` / `lynxtest` → 删除，换 `ignititest`。
 10. `OrderedServices` → 优先用构造期同步化；确需运行期顺序再换 `contrib/builtin/ordered`。
 

@@ -26,7 +26,7 @@ type options struct {
 	shutdownTimeout  time.Duration
 	closeTimeout     time.Duration
 	closers          []Closer
-	eventSinks       []func(Event)
+	emitter          *Emitter
 	signals          []os.Signal
 }
 
@@ -115,11 +115,15 @@ func WithClosers(cs ...Closer) Option {
 	return func(o *options) { o.closers = append(o.closers, cs...) }
 }
 
-// WithEvents 注册生命周期事件 sink。
-// 框架保证对 sink 串行调用（不会并发调用同一个 sink），并 recover sink 的 panic；
-// sink 仍不得阻塞（否则会拖慢框架关停推进）。见 docs/DESIGN.md §13。
-func WithEvents(sinks ...func(Event)) Option {
-	return func(o *options) { o.eventSinks = append(o.eventSinks, sinks...) }
+// WithEmitter 指定本次 Run 使用的事件作用域（Emitter）。
+// 应先 NewEmitter，交给需要发布自定义事件的 module，并在其 Topic 上完成订阅，然后传给 Run。
+// Run 只接手一次 Emitter；第二次传入同一个实例会返回错误。nil 忽略。
+func WithEmitter(em *Emitter) Option {
+	return func(o *options) {
+		if em != nil {
+			o.emitter = em
+		}
+	}
 }
 
 // WithSignals 设置监听的 OS 信号，默认 SIGINT / SIGTERM。

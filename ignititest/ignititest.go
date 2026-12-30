@@ -69,45 +69,95 @@ func (w *tbWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Recorder 收集生命周期事件，用于断言时序（并发安全）。
+// Recorder 收集框架事件和任意自定义 Topic 事件，用于断言时序与载荷（并发安全）。
 type Recorder struct {
-	mu     sync.Mutex
-	events []igniti.Event
+	mu    sync.Mutex
+	items []recorded
+}
+
+type recorded struct {
+	topic any
+	kind  string
+	ev    any
 }
 
 // Events 返回一个空记录器。
 func Events() *Recorder { return &Recorder{} }
 
-// Sink 返回可传给 igniti.WithEvents 的回调。
-func (r *Recorder) Sink() func(igniti.Event) {
-	return func(ev igniti.Event) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.events = append(r.events, ev)
-	}
+func (r *Recorder) add(topic any, kind string, ev any) {
+	r.mu.Lock()
+	r.items = append(r.items, recorded{topic: topic, kind: kind, ev: ev})
+	r.mu.Unlock()
 }
 
-// All 返回已收集事件的副本。
-func (r *Recorder) All() []igniti.Event {
+// Record 订阅 t 并把收到的事件记入 r。t 已绑定 Emitter，不需要额外传 Emitter。
+func Record[T any](r *Recorder, t *igniti.Topic[T]) {
+	if r == nil || t == nil {
+		return
+	}
+	t.Subscribe(func(_ context.Context, ev T) { r.add(t, t.Kind(), ev) })
+}
+
+// RecordLifecycle 订阅并记录 em 的全部 9 种框架事件。em 必须与传给 Run 的 Emitter 是同一个实例。
+func RecordLifecycle(em *igniti.Emitter) *Recorder {
+	r := Events()
+	if em == nil {
+		return r
+	}
+	Record(r, em.AppRunning())
+	Record(r, em.UnitStart())
+	Record(r, em.UnitExit())
+	Record(r, em.AppDraining())
+	Record(r, em.AppStopping())
+	Record(r, em.UnitShutdown())
+	Record(r, em.UnitShutdownDone())
+	Record(r, em.AppClosing())
+	Record(r, em.AppExited())
+	return r
+}
+
+// All 返回已收集事件值的浅拷贝，按投递顺序。
+func (r *Recorder) All() []any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]igniti.Event, len(r.events))
-	copy(out, r.events)
+	out := make([]any, len(r.items))
+	for i, item := range r.items {
+		out[i] = item.ev
+	}
 	return out
 }
 
-// Kinds 返回已收集事件的类型序列。
-func (r *Recorder) Kinds() []igniti.EventKind {
-	all := r.All()
-	kinds := make([]igniti.EventKind, len(all))
-	for i, ev := range all {
-		kinds[i] = ev.Kind
+// Kinds 返回已收集事件的通道名序列。
+func (r *Recorder) Kinds() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.items))
+	for i, item := range r.items {
+		out[i] = item.kind
 	}
-	return kinds
+	return out
 }
 
-// Wait 轮询直到收集到至少 n 个事件或超时，返回当前已收集事件的副本。
-func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []igniti.Event {
+// Of 返回通道 t 的已记录事件，按 Topic 身份筛选，带类型并保持投递顺序。
+func Of[T any](r *Recorder, t *igniti.Topic[T]) []T {
+	if r == nil || t == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]T, 0)
+	for _, item := range r.items {
+		if item.topic == t {
+			if typed, ok := item.ev.(T); ok {
+				out = append(out, typed)
+			}
+		}
+	}
+	return out
+}
+
+// Wait 轮询直到收集到至少 n 个事件或超时，返回当前已收集事件值的副本。
+func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []any {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -125,5 +175,5 @@ func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []igniti.Eve
 func (r *Recorder) Reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.events = nil
+	r.items = nil
 }

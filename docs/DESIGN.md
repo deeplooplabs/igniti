@@ -1,16 +1,16 @@
 # igniti 核心模型设计（v0.4）
 
-> 状态：核心精修版（契约与实现对齐，见 §10 与 §13）。术语冻结：`Unit` / `Closer` / `Health` / `Event`；全库通用的选项、构造函数与词汇约定见 §15。
+> 状态：核心精修版（契约与实现对齐，见 §10 与 §13）。术语冻结：`Unit` / `Closer` / `Health` / `Emitter` / `Topic[T]`；全库通用的选项、构造函数与词汇约定见 §15。
 > 配套文档：[`CONFIG.md`](./CONFIG.md)（静态 + 动态配置契约）、[`COVERAGE.md`](./COVERAGE.md)（lynx 功能集覆盖复核）。
 
 ## 0. 一句话
 
-**先构造、后运行；会跑的东西是 `Unit`，被关的东西是 `Closer`，探针状态是 `Health`，发生的事是 `Event`；框架只做监督，不碰业务。**
+**先构造、后运行；会跑的东西是 `Unit`，被关的东西是 `Closer`，探针状态是 `Health`，发生的事经绑定到 `Emitter` 的强类型 `Topic[T]` 投递；框架只做监督，不碰业务。**
 
 ## 1. 五条硬规矩
 
 1. **局部可推理优先于少写代码。** 没有任何"怕你忘所以替你做"的自动报名：注册健康检查、注册摘流动作、注册资源关闭、注册事件监听，全部是显式函数调用。
-2. **命名即承诺。** 类型名不许诺没实现的能力（所以是 `Unit`，不是 `Actor` / `Service` / `Task`；事件叫 `UnitStart` 而不是 `started`，因为框架不知道 unit 是否就绪）。
+2. **命名即承诺。** 类型名不许诺没实现的能力（所以是 `Unit`，不是 `Actor` / `Service` / `Task`；生命周期通道叫 `unit.start`、载荷类型叫 `UnitStartEvent`，而不是 `started`，因为框架不知道 unit 是否就绪）。
 3. **构造期依赖走参数/闭包，调用期数据走 `context.Context`。** `ctx` 里只放 request-scoped 数据（trace、request_id、deadline、身份），绝不放 Publishers / DB / Config 这类应用级单例。
 4. **框架是库，不是容器。** 入口是普通函数调用，控制权始终在 `main` / `run()` 手里；没有 `App` 对象，没有全局实例。
 5. **零隐式环境读取。** 内核不读 `os.Args`、不搜当前目录配置文件、不调 `slog.SetDefault`、不设全局 OTel provider。
@@ -51,27 +51,36 @@ func (h *Health) State() State
 func (h *Health) Check(ctx context.Context) error // 并发执行全部 check，返回带名字前缀的 errors.Join；响应调用方 ctx 超时/取消
 func (h *Health) Report(ctx context.Context) map[string]error // 逐项结果（key 为检查名，通过项值为 nil）；与 Check 相同的 ctx 契约
 
-// —— 生命周期事件（见 §13）——
-type EventKind int
+// —— 生命周期事件：每种都是独立值类型（见 §13）——
+type AppRunningEvent struct{ Time time.Time }
+type AppDrainingEvent struct{ Time time.Time }
+type AppStoppingEvent struct{ Time time.Time }
+type AppClosingEvent struct{ Time time.Time }
+type AppExitedEvent struct { Time time.Time; Err error }
+type UnitStartEvent struct { Time time.Time; Unit string }
+type UnitExitEvent struct { Time time.Time; Unit string; Err error }
+type UnitShutdownEvent struct { Time time.Time; Unit string }
+type UnitShutdownDoneEvent struct { Time time.Time; Unit string; Err error }
 
-const (
-	EventAppRunning  EventKind = iota // Run 已开始，unit 即将并发启动
-	EventAppDraining                  // 摘流开始（readiness 已失败，workCtx 未取消）
-	EventAppStopping                  // drain 结束，workCtx 即将取消，随后调用各 unit 的 Shutdown
-	EventAppClosing                   // 停止阶段已结束（超时未退出 unit 的迟到事件将被丢弃），开始 LIFO 关资源
-	EventAppExited                    // Run 即将返回（Err 为聚合结果；最后发出，此后封口）
-	EventUnitStart                    // 框架即将调用该 unit 的 Run（主 goroutine 按 units 顺序同步发出）
-	EventUnitExit                     // 该 unit 的 Run 已返回（Err：nil / 失败 / panic）
-	EventUnitShutdown                 // 框架即将调用该 unit 的 Shutdown（主 goroutine 按 units 顺序同步发出）
-	EventUnitShutdownDone             // 该 unit 的 Shutdown 已返回（Err 为 Shutdown 结果）
-)
+// —— Emitter 与强类型 Topic[T] ——
+type Emitter struct{ /* unexported */ }
+type Topic[T any] struct{ /* bound to one Emitter */ }
 
-type Event struct {
-	Kind EventKind
-	Unit string    // Named 包装的名字；未包装则为 "#序号"（如 "#0"）；应用级事件为空
-	Err  error     // 退出/失败原因，可能为 nil
-	Time time.Time
-}
+func NewEmitter() *Emitter
+func NewTopic[T any](em *Emitter, kind string) (*Topic[T], error)
+func (t *Topic[T]) Kind() string
+func (t *Topic[T]) Subscribe(h func(context.Context, T))
+func (t *Topic[T]) Publish(ctx context.Context, ev T)
+
+func (em *Emitter) AppRunning() *Topic[AppRunningEvent]
+func (em *Emitter) UnitStart() *Topic[UnitStartEvent]
+func (em *Emitter) UnitExit() *Topic[UnitExitEvent]
+func (em *Emitter) AppDraining() *Topic[AppDrainingEvent]
+func (em *Emitter) AppStopping() *Topic[AppStoppingEvent]
+func (em *Emitter) UnitShutdown() *Topic[UnitShutdownEvent]
+func (em *Emitter) UnitShutdownDone() *Topic[UnitShutdownDoneEvent]
+func (em *Emitter) AppClosing() *Topic[AppClosingEvent]
+func (em *Emitter) AppExited() *Topic[AppExitedEvent]
 
 // —— 唯一入口 ——
 func Run(ctx context.Context, units []Unit, opts ...Option) error
@@ -87,11 +96,11 @@ func WithDrainFuncTimeout(d time.Duration) Option              // drain 函数�
 func WithShutdownTimeout(d time.Duration) Option               // 停止阶段预算，默认 10s（显式 0 生效，负数忽略）
 func WithCloseTimeout(d time.Duration) Option                  // 关资源阶段预算，默认 5s（显式 0 生效，负数忽略）
 func WithClosers(cs ...Closer) Option
-func WithEvents(sinks ...func(Event)) Option // 同步串行回调，非阻塞约定，见 §13.2
+func WithEmitter(em *Emitter) Option          // 接入预先创建、已绑定 Topic 的 emitter
 func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式传空参 WithSignals() 关闭内建信号处理
 ```
 
-符号统计：类型 7、构造函数 5、`Health` 方法 4（`Add` / `State` / `Check` / `Report`）、选项 10、错误 1，外加 12 个常量（3 个 `State` + 9 个 `EventKind`）。所有 timeout Option 统一约定：**默认值只在未传 Option 时生效；`d >= 0` 均生效（显式 `0` 就是零预算/零等待，不折叠成默认值）；负数忽略**。contrib 的构造函数对非法值直接报错，全库规则与成文例外见 §15。核心 import 只剩 `context` `errors` `fmt` `log/slog` `os` `os/signal` `runtime/debug` `sync` `sync/atomic` `syscall` `time` —— **不 import `net` / `net/http` / `encoding/json`**。
+事件 API 采用九种独立值类型与 `Emitter`/`Topic[T]`，不再暴露统一的 `Event`/`EventKind` 枚举。所有 timeout Option 统一约定：**默认值只在未传 Option 时生效；`d >= 0` 均生效（显式 `0` 就是零预算/零等待，不折叠成默认值）；负数忽略**。contrib 的构造函数对非法值直接报错，全库规则与成文例外见 §15。核心 import 只剩 `context` `errors` `fmt` `log/slog` `os` `os/signal` `runtime/debug` `sync` `sync/atomic` `syscall` `time` —— **不 import `net` / `net/http` / `encoding/json`**。
 
 ## 3. 核心契约
 
@@ -162,12 +171,12 @@ func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式�
 
 | 阶段 | 优雅（信号 / 父 ctx 取消） | 异常失败（unit 非 nil / panic） | 自然完成（全 unit 返回 nil） | 预算与上界 / 事件 |
 |---|---|---|---|---|
-| 0 启动 | 并发启动全部 unit | 同左 | 同左 | 无超时；`AppRunning` → 按序发全部 `UnitStart` |
-| 1 摘流 | `health.setDraining()`（readiness 503）；`workCtx` **不动** | 同左 | 同左 | —；`AppDraining` |
+| 0 启动 | 并发启动全部 unit | 同左 | 同左 | 无超时；`app.running` → 按序发全部 `unit.start` |
+| 1 摘流 | `health.setDraining()`（readiness 503）；`workCtx` **不动** | 同左 | 同左 | —；`app.draining` |
 | 2 drain | 并发跑 `WithDrain` 函数 **且** 等 `DrainTimeout` 传播窗口（并行，不串行相加） | **整个跳过**（不跑 drain 函数、不等窗口） | 跑 `WithDrain` 函数，但**不等传播窗口** | drain 函数预算 `DrainFuncTimeout`（默认 3s）。阶段上界：优雅 `max(DrainTimeout, DrainFuncTimeout)`（无 drain 函数时为 `DrainTimeout`）；自然完成 `DrainFuncTimeout`（无 drain 函数为 0）；异常 `0` |
-| 3 停止 | `cancelWork(cause)` + 并发 `Shutdown(sctx)` + 有界等所有 `Run` 返回 | 同左 | 同左 | `ShutdownTimeout`（默认 10s）；`AppStopping` → 按序发全部 `UnitShutdown` → 并发 `UnitExit` / `UnitShutdownDone` |
-| 4 关资源 | 串行 LIFO `Close(closeCtx)` | 同左 | 同左 | 共享 `CloseTimeout`（默认 5s），过期后剩余 closer 记跳过错误；`AppClosing` |
-| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | —；`AppExited`（最后发出，随后封口） |
+| 3 停止 | `cancelWork(cause)` + 并发 `Shutdown(sctx)` + 有界等所有 `Run` 返回 | 同左 | 同左 | `ShutdownTimeout`（默认 10s）；`app.stopping` → 按序发全部 `unit.shutdown` → 并发 `unit.exit` / `unit.shutdown_done` |
+| 4 关资源 | 串行 LIFO `Close(closeCtx)` | 同左 | 同左 | 共享 `CloseTimeout`（默认 5s），过期后剩余 closer 记跳过错误；`app.closing` |
+| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | —；`app.exited`（最后发布，随后封口并排空） |
 
 **drain 的三个角色分开，各管一件事、零隐式联动报错**：
 - `WithDrain(fns...)` 函数 = "把注销动作做完"（失败、超时或 panic **只写 `slog` 日志、绝不计入 `Run` 返回值**）。
@@ -185,6 +194,12 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	if err := ctx.Err(); err != nil { return err } // 启动前已取消：快速失败，零副作用
 
 	o := newOptions(opts...)
+	em := o.emitter
+	if em == nil { em = NewEmitter() }
+	if err := em.adopt(o.logger); err != nil { return err }
+	// 生命周期回调继承父 ctx 的 Value，但不继承 caller cancel/deadline；Run 结束后再取消。
+	eventCtx, cancelEvents := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelEvents()
 	sigCtx := ctx
 	if len(o.signals) > 0 {
 		var stop context.CancelFunc
@@ -193,20 +208,19 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	}
 	workCtx, cancelWork := context.WithCancelCause(context.WithoutCancel(sigCtx))
 	defer cancelWork(nil)
-	em := newEmitter(o.eventSinks, o.logger) // 内部持锁串行调 sink；AppExited 后封口
-	labels := precomputeLabels(units)        // Named 名字或 "#i"
+	labels := precomputeLabels(units) // Named 名字或 "#i"
 
 	if o.health != nil { o.health.setRunning() } // CAS 单调推进，不会回退
-	em.emit(EventAppRunning, "", nil)
+	em.appRunning(eventCtx) // app.running
 
-	// 阶段 0：先发完全部 UnitStart，再起 goroutine
+	// 阶段 0：先发完全部 unit.start，再起 goroutine
 	results := make(chan outcome, len(units)) // 带缓冲：卡死 unit 迟到退出也不会卡发送
-	for i := range units { em.emit(EventUnitStart, labels[i], nil) }
+	for i := range units { em.unitStartEvent(eventCtx, labels[i]) }
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeRun(u, workCtx, labels[i]) // recover panic（含堆栈），包装 "unit <label>: %w"
 			canceled := workCtx.Err() != nil      // 采样：Run 返回时 workCtx 是否已被框架取消
-			em.emit(EventUnitExit, labels[i], err)
+			em.unitExitEvent(eventCtx, labels[i], err)
 			results <- outcome{i, err, canceled}
 		}(i, u)
 	}
@@ -216,7 +230,7 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 
 	// 阶段 1：摘流
 	if o.health != nil { o.health.setDraining() }
-	em.emit(EventAppDraining, "", nil)
+	em.appDraining(eventCtx) // app.draining
 
 	// 阶段 2：drain（异常失败直接 return）
 	// - 收集非 nil drain 函数；仅在优雅路径创建 DrainTimeout 窗口 timer
@@ -228,11 +242,11 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	// 阶段 3：停止
 	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(sigCtx), o.shutdownTimeout)
 	defer cancelStop()
-	em.emit(EventAppStopping, "", nil)
+	em.appStopping(eventCtx) // app.stopping
 	cancelWork(selectCause(trigger, triggerErr, sigCtx)) // 失败传 triggerErr；优雅传 context.Cause(sigCtx)
-	for i := range units { em.emit(EventUnitShutdown, labels[i], nil) } // 先按序发完，再起 Shutdown goroutine
+	for i := range units { em.unitShutdown(eventCtx, labels[i]) } // 先按序发完，再起 Shutdown goroutine
 	shutdownDone := make(chan shutdownOutcome, len(units))               // 有缓冲投递 {idx, err}，迟到发送也绝不阻塞
-	// 并发启动各 Shutdown：safeShutdown(u, stopCtx, label) → emit UnitShutdownDone → shutdownDone <- {idx, err}
+	// 并发启动各 Shutdown：safeShutdown(u, stopCtx, label) → publish unit.shutdown_done → shutdownDone <- {idx, err}
 	// shutdownErrs 只由主 goroutine 在下方收集循环（含到期非阻塞排空）里写入，与 runErrs 机制一致 ——
 	// 超时后被放弃等待的迟到 Shutdown 绝不写共享切片（否则与 buildResult 读取 shutdownErrs 产生数据竞争）。
 
@@ -242,20 +256,22 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	// pending 与 shutdownRunning 均来自真实收到的通知计数，不依赖 atomic 计数器。
 
 	// 阶段 4：关资源（LIFO，串行共享 closeCtx）
-	em.emit(EventAppClosing, "", nil)
+	em.appClosing(eventCtx) // app.closing
 	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(sigCtx), o.closeTimeout)
 	defer cancelClose()
 	// 逆序遍历非 nil closers：若 closeCtx.Err() != nil → 记 skipped 错误不再调用；
 	// 否则 closeBounded（goroutine 内 recover 带堆栈调 Close，select errCh 或 closeCtx.Done()）
 
-	// 阶段 5：聚合返回（emit AppExited 在锁内最后执行并封口 emitter）
-	return buildResult(...) // errors.Join(...)
+	// 阶段 5：聚合返回；app.exited 最后发布、封口 emitter，并等待队列排空。
+	err := buildResult(...) // errors.Join(...)
+	em.appExited(eventCtx, err)
+	return err
 }
 ```
 
 辅助语义：
 
-- **为什么先在主 goroutine 发完 `UnitStart` / `UnitShutdown` 再起 goroutine**：保证 `UnitStart` 严格按 `units` 顺序且全部位于 `AppDraining` 之前；`UnitShutdown` 严格按 `units` 顺序、位于 `AppStopping` 之后且先于任何实际的 `Shutdown` 调用。
+- **为什么先在主 goroutine 发完 `unit.start` / `unit.shutdown` 再起 goroutine**：保证 `unit.start` 严格按 `units` 顺序且全部位于 `app.draining` 之前；`unit.shutdown` 严格按 `units` 顺序、位于 `app.stopping` 之后且先于任何实际的 `Shutdown` 调用。
 - **超时放弃的 goroutine 可能仍在后台运行**：任何 Go 框架都无法强杀一个无视 ctx 的 goroutine。igniti 的取舍是：保证 `Run` 在预算内返回（上界见下），用带缓冲 channel 保证迟到的结果写入不阻塞，用 emitter 封口保证迟到事件不再调用用户 sink 或写日志。因此组件作者**仍必须让 `Run` 和 `Shutdown` 尊重预算**。
 - **返回时间上界**（自阶段 1 摘流起算，设 `W = DrainTimeout`，`F = 有非 nil drain 函数时的 DrainFuncTimeout 否则 0`）：优雅路径 `max(W, F) + ShutdownTimeout + CloseTimeout`；自然完成 `F + ShutdownTimeout + CloseTimeout`；异常失败 `ShutdownTimeout + CloseTimeout`。默认参数下（有注销函数、优雅退出）典型上界为 `max(0, 3s) + 10s + 5s = 18s`，且**与 unit 数量无关** —— 这正是与 lynx `Σ StopTimeout` 随服务数线性膨胀的关键区别。
 
@@ -267,7 +283,7 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 | `Run` 返回非 nil（等待阶段） | 真失败 → 异常路径 |
 | `Run` 返回非 nil，且返回时 `workCtx` **已被框架取消**，且 `errors.Is(err, context.Canceled)` | 归一化为正常退出（不计入错误；支持 `fmt.Errorf("worker: %w", ctx.Err())` 包装形式） |
 | `Run` 返回非 nil，且返回时 `workCtx` **尚未被框架取消**（例如 drain 窗口内自己因内部原因返回包装过的 `context.Canceled`） | **计入聚合**（属于业务自身的真实失败，不因为错误链含 `Canceled` 而被误吞） |
-| `Run` panic | recover → 带堆栈的 error → 异常路径（`UnitExit` 事件带该 error） |
+| `Run` panic | recover → 带堆栈的 error → 异常路径（`unit.exit` 的 `UnitExitEvent` 带该 error） |
 | 停止预算内完成的 `Shutdown` 返回 error（含 `DeadlineExceeded`）或 panic（带堆栈） | 计入聚合（预算耗尽是必须被看见的关停失败）；超时放弃等待后才返回的迟到结果忽略（由下文的超时数量错误体现） |
 | `WithDrain` 函数失败、超时或 panic（带堆栈） | **只写 `slog` 日志，不计入 `Run` 返回值、不阻塞关停** |
 | `Closer.Close` 返回 error、超时或 panic（带堆栈） | 计入聚合 |
@@ -379,11 +395,11 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 - 不做全局默认实例（无 `igniti.Get()`、无 `Default()`）；`ctx` 不携带应用级资源。
 - 不读 `os.Args`、不搜当前目录配置文件。
 - **核心不感知配置**：静态加载与动态更新都在 `contrib/config`（见 [CONFIG.md](./CONFIG.md)）。
-- 不向业务总线发框架生命周期事件（事件走同步 sink，见 §13）。
+- 不向业务消息总线发框架生命周期事件（事件由 Emitter 上的强类型 Topic 投递，见 §13）。
 - 不做 actor / mailbox / supervision 自动重启。
 - 不改 `slog.Default()`、不设全局 OTel provider。
 - 核心不 import `net` / `net/http` / `encoding/json`，根包零第三方依赖。
-- 不在 `Run` 返回后发出任何事件或调用事件 sink（`AppExited` 后 emitter 封口）。
+- 不在 `Run` 返回后发布事件或调用事件回调（`app.exited` 后 emitter 封口并排空）。
 
 ## 10. 决议记录（全部已定）
 
@@ -437,13 +453,13 @@ func (u *Unit) Shutdown(ctx context.Context) error {
 
 **准入标准**：任何概念要进内核，必须能回答 —— **它防止了哪个具体的生产故障？没有它，用户要写多少行、容易错在哪？**
 
-按此标准反查现有内核，每一项都对得上具体故障：ctx 取消语义（防"两套停止信号"）、`Shutdown` 的独立预算 ctx（防关停卡死 / 在途被腰斩）、drain 窗口（防 SIGTERM 后 502）、`Closer` LIFO（防 `sql: database is closed`）、有界等待（防一个坏组件拖死关停）、`Health` 三态（防 readiness 抖动 / liveness 被业务依赖拖挂）、panic recover（防一个 panic 跳过其他 goroutine 的 `defer`）、错误聚合（防只看到第一个错误）、事件 sink（防"框架状态变化无法被观测/断言"，且时序正确、不丢）。
+按此标准反查现有内核，每一项都对得上具体故障：ctx 取消语义（防"两套停止信号"）、`Shutdown` 的独立预算 ctx（防关停卡死 / 在途被腰斩）、drain 窗口（防 SIGTERM 后 502）、`Closer` LIFO（防 `sql: database is closed`）、有界等待（防一个坏组件拖死关停）、`Health` 三态（防 readiness 抖动 / liveness 被业务依赖拖挂）、panic recover（防一个 panic 跳过其他 goroutine 的 `defer`）、错误聚合（防只看到第一个错误）、Emitter 上的生命周期 Topic（防"框架状态变化无法被观测/断言"，且时序正确、不丢）。
 
 **目录与依赖边界**（每个 `go.mod` 行标注了模块归属；module path 一律等于目录路径）：
 
 ```
 igniti/                module github.com/deeplooplabs/igniti（核心 + ignititest；require 为空）
-├─ *.go                核心：Unit / Closer / Health / Event / Run / options
+├─ *.go                核心：Unit / Closer / Health / Emitter / Topic / Run / options
 ├─ ignititest/         核心的测试配套（同属核心 module）
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
 ├─ scripts/            test.sh：逐 module 跑测试（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）；
@@ -526,36 +542,53 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 
 用途：监控、审计、测试断言、运维看板、跨组件联动。lynx 用 15 个 `lynx.*` topic 实现，有两个硬伤：`service.started` 发在 `Start` **之前**（出现 `Starting → Started → Failed` 的错序），`service.stopped` 发在 Bus **停掉之后**（必然丢失）；而且内核与业务总线被硬绑在一起，路由层还得特判"`lynx.*` 强制走内存"。
 
-### 13.2 设计：同步 sink，不是总线
+### 13.2 设计：Emitter 上的开放强类型 Topic
+
+框架不再暴露带 `EventKind` 的总括 `Event` 或 sink 注册 Option。一个 `Emitter` 是一个作用域：它拥有九条只允许框架发布的生命周期 Topic，并能承载任意自定义 `Topic[T]`。Topic 创建时绑定 Emitter；`NewTopic[T]` 必须是包级函数，因为 Go 不支持带类型参数的方法。
 
 ```go
-func WithEvents(sinks ...func(Event)) Option
+type TaskExecutedEvent struct{ TaskID string }
+
+em := igniti.NewEmitter()
+taskExecuted, err := igniti.NewTopic[TaskExecutedEvent](em, "schedule.task.executed")
+if err != nil {
+    return err
+}
+taskExecuted.Subscribe(func(ctx context.Context, ev TaskExecutedEvent) {
+    logger.InfoContext(ctx, "task executed", "task_id", ev.TaskID)
+})
+taskExecuted.Publish(ctx, TaskExecutedEvent{TaskID: "task-42"})
+
+err = igniti.Run(ctx, units, igniti.WithEmitter(em))
 ```
 
-契约五条：
+`em.AppRunning()`、`em.UnitExit()` 等访问器返回对应的 `*Topic[AppRunningEvent]`、`*Topic[UnitExitEvent]`；载荷是独立值类型，各自直接暴露自己的字段，不需要类型断言或 `Kind` 分支。自定义 Topic 应由 module/app 实例创建并复用，不要把已绑定 Emitter 的 Topic 放进包级全局。Topic 名是日志标签，不要求唯一也不做格式校验；同名 Topic 的身份仍由指针区分。`NewTopic(nil, kind)` 返回错误。外部可订阅框架 Topic，但调用其 `Publish` 会 panic。
 
-1. **同步且串行调用**：框架 emitter 内部持同一把互斥锁依次执行日志输出与各个 sink，**绝不会并发调用用户 sink**（用户 sink 里直接 append 自己的 slice 不加锁也没有 data race）。事件发出顺序即进入 emitter 锁的顺序，确定性部分见下方列表。
-2. **sink 不得阻塞**；需要慢操作（发网络请求）自己起 goroutine。因为框架在锁内同步调用 sink，一个慢 sink 会直接拖慢后续事件发出与关停推进；框架不重试、不设超时。
-3. 框架 `recover` sink 的 panic 并记日志（直接写 logger，不重入锁），不影响关停和其他 sink。
-4. **不保证投递到任何消息后端**。需要跨进程或业务联动就在 sink 里显式调用装配期注入的 `*messaging.Publisher`（几行代码），Publisher 存活与否由你负责 —— 不存在"框架替你发到已停连接上"这种隐式耦合。
-5. **`AppExited` 后封口**：`EventAppExited` 是 sink 能收到的最后一个事件；发出后 emitter 关闭，超时放弃的 unit 之后即使返回，其迟到的 `UnitExit` / `UnitShutdownDone` 也一律丢弃，不会在 `Run` 返回后触碰用户的 sink 或 logger。
+**投递契约**：
 
-**事件顺序保证（确定性部分）**：
-- 启动与摘流：`EventAppRunning` → 按 `units` 顺序的全部 `EventUnitStart`（主 goroutine 同步发完才启动 goroutine）→ 各 unit 的 `EventUnitExit`（自然完成路径下全部位于 `AppDraining` 前；异常路径下触发者位于 `AppDraining` 前，其余并发进行）→ `EventAppDraining`。
-- 停止：`EventAppStopping` → 按 `units` 顺序的全部 `EventUnitShutdown`（主 goroutine 同步发完才启动 Shutdown goroutine）→ 并发推进的 `EventUnitExit`（此前未退出的 unit）与 `EventUnitShutdownDone`（顺序取决于完成先后）→ `EventAppClosing` → `EventAppExited`。
-- **刻意不承诺 `UnitExit` 与 `UnitShutdownDone` 的先后**：停止阶段 `Run` 和 `Shutdown` 并发执行，例如 `http.Server` 的 `Serve`（`Run`）在监听关闭后立即返回，而 `Shutdown` 还在等在途请求（`UnitExit` 早于 `UnitShutdownDone`）；若组件在 `Run` 的取消分支里收尾较慢，则相反。这正是把原名易混淆的 `UnitStopped` 改名为 `UnitShutdownDone` 的原因 —— 四条 unit 事件两两对应两条轨道：`UnitStart`→`UnitExit`（运行轨道）、`UnitShutdown`→`UnitShutdownDone`（关停轨道）。
+1. 同一 Emitter 的所有 Topic 共用一个 FIFO 队列和一个活跃投递者；每次发布时取得订阅者快照，回调按订阅顺序串行执行。执行回调时不持 Emitter 锁，因此回调可以再次订阅或发布。
+2. Emitter 空闲时 `Publish` 同步执行该事件回调及由回调链式发布的排队事件，再返回。已有回调运行时（包括在回调内部再次调用 `Publish`），发布只入队并立即返回；当前投递者按队列顺序继续。回调不应做慢 I/O，否则会拖住同一 Emitter 上所有事件与 Run 的收尾。
+3. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
+4. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller 取消后 drain/close 回调仍可执行 I/O。`Run` 发布并封口 `app.exited` 后等待队列排空，随后才取消该 ctx 并返回。
+5. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`。
+6. `app.exited` 入队时 emitter 封口，是最后一个生命周期事件。此前入队的事件仍会有序排空；超时放弃的 unit 之后即使返回，其迟到的事件会被丢弃，不会在 `Run` 返回后再触碰用户回调或 logger。
+
+**生命周期顺序保证（确定性部分）**：
+- 启动与摘流：`app.running` → 按 `units` 顺序的全部 `unit.start`（主 goroutine 同步发完才启动 goroutine）→ 各 unit 的 `unit.exit`（自然完成路径下全部位于 `app.draining` 前；异常路径下触发者位于 `app.draining` 前，其余并发进行）→ `app.draining`。
+- 停止：`app.stopping` → 按 `units` 顺序的全部 `unit.shutdown`（主 goroutine 同步发完才起 Shutdown goroutine）→ 并发推进的 `unit.exit`（此前未退出的 unit）与 `unit.shutdown_done`（顺序取决于完成先后）→ `app.closing` → `app.exited`。
+- **刻意不承诺 `unit.exit` 与 `unit.shutdown_done` 的先后**：停止阶段 `Run` 和 `Shutdown` 并发执行，例如 `http.Server` 的 `Serve`（`Run`）在监听关闭后立即返回，而 `Shutdown` 还在等在途请求；若组件在 `Run` 的取消分支里收尾较慢，则相反。这两条轨道分别由 `UnitStartEvent`→`UnitExitEvent`（运行轨道）和 `UnitShutdownEvent`→`UnitShutdownDoneEvent`（关停轨道）表达。
 
 ### 13.3 刻意不叫 `started`
 
-lynx 的 `service.started` 承诺了"已就绪"，但它发在 `Start` 之前。igniti 也不知道 unit 是否就绪：端口在 `Run` 之前就 `Listen` 了，应用层就绪由 `Health` check 表达。所以事件只陈述**框架动作**：`UnitStart` = "我开始调用 `Run` 了"，`UnitExit` = "`Run` 返回了"。**框架不许诺就绪。**
+lynx 的 `service.started` 承诺了"已就绪"，但它发在 `Start` 之前。igniti 也不知道 unit 是否就绪：端口在 `Run` 之前就 `Listen` 了，应用层就绪由 `Health` check 表达。所以 `unit.start` / `unit.exit` 只陈述**框架动作**：`UnitStartEvent` 表示"我开始调用 `Run` 了"，`UnitExitEvent` 表示"`Run` 返回了"。**框架不许诺就绪。**
 
 ### 13.4 默认免费的那一层：结构化日志
 
-即使不注册任何 sink，框架也会在每个生命周期节点打 `slog` 记录（固定 attr：`igniti.event` / `unit` / `err`）。80% 的监控与审计需求用这一层就够了，零 API 成本、零丢失风险。`WithEvents` 只服务"要在代码里响应或断言"的场景。
+即使不订阅任何生命周期 Topic，框架也会在每个生命周期节点打 `slog` 记录（固定 attr：`igniti.event` / 可选 `unit` / 可选 `err`）。80% 的监控与审计需求用这一层就够了，零订阅代码、零丢失风险。需要在代码里响应或断言时，订阅该 Emitter 上对应的强类型 Topic。
 
 ### 13.5 为什么在核心而不是 contrib
 
-unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`）只有内核知道时序。放 contrib 只能靠包装 `Run` 去猜时序，那正是黑魔法。
+unit 级事件（`UnitStartEvent` / `UnitExitEvent` / `UnitShutdownEvent` / `UnitShutdownDoneEvent`）只有内核知道时序。放 contrib 只能靠包装 `Run` 去猜时序，那正是黑魔法。
 
 ## 14. contrib 关键包形态速览
 
@@ -580,7 +613,7 @@ unit 级事件（`UnitStart` / `UnitExit` / `UnitShutdown` / `UnitShutdownDone`�
 | `contrib/log-zap`（独立 module） | `ignitizap.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizap.Console(cfg)`（包名 `zap`，建议别名 `ignitizap`） | 签名即 `ignitilog.NewHandler` 的 build 参数，与 `StdlibJSON` / `StdlibText` 可互换。基于 zap 官方 `zapslog`：字段键跟 zap 预设（JSON：`level` / `ts` / `msg` / `caller`；Console：`L` / `T` / `M` / `C`），值的编码跟 slog（时间 RFC3339Nano、duration 纳秒整数——与 `StdlibJSON` 逐字段一致，换后端不改变量的单位）；级别门直接读 `Config.LevelVar`（运行时改即时生效，低于门槛不记；zap 没有 trace，门槛放到 Debug 以下时更低的自定义级别以 debug 写出）；`AddSource` 输出 `caller`（`包目录/文件:行`）；关掉 zapslog 默认的 Error 堆栈；Writer 不要求并发安全（handler 内加锁）；不做采样 / hooks / 多路输出——需要时自建 `zapcore.Core` 直接用 `zapslog.NewHandler` |
 | `contrib/log-zerolog`（独立 module） | `ignitizerolog.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizerolog.Console(cfg)`（包名 `zerolog`，建议别名 `ignitizerolog`） | 签名同上，基于 zerolog 官方 `zerolog.NewSlogHandler`（v1.35 起）。输出格式跟 zerolog 的包级变量（字段 `level` / `time` / `message`，时间按 `zerolog.TimeFieldFormat` 默认 RFC3339 秒级），与 `StdlibJSON` 的差异都是 zerolog 自己的约定：duration 毫秒整数、`[]byte` 为 JSON 字符串、组展平成点号键（`http.method`）；低于 Debug 的级别记为 `trace`，Error 及以上一律 `error`（永不映射到会 `os.Exit` 的 fatal / panic）；级别门直接读 `Config.LevelVar`；`AddSource` 用 zerolog 的 `CallerMarshalFunc` 输出 `caller`；组语义由本包持有——上游 v1.35.1 会把 `WithGroup` 之前的 `WithAttrs` 也塞进组里，违反 slog 契约；Console 无 ANSI 颜色、时间 RFC3339；zerolog 的全局级别（`zerolog.SetGlobalLevel`）照常生效 |
 | `contrib/sql`（独立 module） | `Config`（`Driver` / `DSN` / 连接池四字段，零值 = 未设置、负数 `Validate` 报错）、`Open(cfg, opts...)`、`OpenConnector(cfg, opts...)`、`WithHook(hooks ...Hook)`（可重复、先传入者最外层）、`WrapConnector(base, hooks...)`、`DriverConn(c)`（拆开 `Raw` 拿到的包装连接）、`Hook`（六个中间件字段 `Prepare` / `Query` / `Exec` / `BeginTx` / `Commit` / `Rollback`，零值 = 不拦）、六对 `XFunc` / `XMiddleware`（`QueryFunc` / `QueryMiddleware` … `RollbackFunc` / `RollbackMiddleware`）、`Logging(opts...) (Hook, error)`（`WithLogger` / `WithSlowThreshold` / `WithArgs`） | 包名 `sql`，建议别名 `ignitisql`，零第三方、不 import 核心。`Open` 无中间件时等价于标准库 `sql.Open` + 连接池设置（只对 >0 的字段调 setter）；有中间件时走 `OpenConnector`（探测性打开取驱动、自建 connector 再 `OpenDB` 接包装层，DSN 会被驱动解析两次），DSN 非法在构造期报错；`OpenConnector` 也是手动装配入口（自己 OpenDB，或叠一层外层包装如 otelsql.OpenDB）。驱动层中间件与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：`XMiddleware` 即 `func(next XFunc) XFunc`，`XFunc` 的签名就是标准库调驱动用的接口方法（提交 / 回滚不带 ctx——`driver.Tx` 就没有）；只拦数据面六种形状（query / exec / prepare / begin / commit / rollback），改写入参、拒绝（不调 `next`）、重试、包装 `driver.Rows` / `driver.Tx` 都是普通函数调用，没有相位与否决约定；经预编译语句执行时 query 是应用原文、只读（要改写在 Prepare 里做）；池管理面（`Ping` / `IsValid` / `ResetSession`）与 `Connect` / `Close` 透传不打扰中间件（就绪探针不刷屏）。包装层必须透明——驱动的可选接口（`NamedValueChecker`、`ColumnConverter`、`Pinger` 等、连接器 `Close`）加了中间件照样生效，`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开（对 `*pgx.Conn` 这类驱动特有类型的断言不断）；只有 legacy 接口的老驱动由包装层回退，回退规则与标准库逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝），由「有无中间件两组结果逐项对照」的测试钉住。`Logging`：成功记 Debug、超 `WithSlowThreshold`（默认关闭；0 = 关闭判定、负数构造期报错）记 Warn 附 threshold、失败记 Error 附 err；args 默认不记（敏感数据）；耗时量的是 `next`，与其他中间件一起用时先传入（最外层） |
-| `ignititest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events() *Recorder` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 `Event`（`Sink`/`All`/`Kinds`/`Wait`/`Reset`）供顺序断言；包内已含自测 |
+| `ignititest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events()`、`RecordLifecycle(em)`、`Record(rec, topic)`、`Of(rec, topic)` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 typed Topic 值（`All`/`Kinds`/`Wait`/`Reset`），`Of[T]` 按 Topic 身份返回强类型事件；包内已含自测 |
 
 `ignititest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
 

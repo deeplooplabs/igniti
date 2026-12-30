@@ -192,27 +192,33 @@ func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
 }
 
 func TestEventsWithIgnititest(t *testing.T) {
-	rec := ignititest.Events()
+	em := igniti.NewEmitter()
+	rec := ignititest.RecordLifecycle(em)
 	cfg := Config{TickEvery: 50 * time.Millisecond, DrainWait: 0}
 
 	// ignititest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
 	ignititest.Run(t, func(ctx context.Context) error {
 		return run(ctx, cfg, ignititest.Logger(t), Hooks{},
 			igniti.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
-			igniti.WithEvents(rec.Sink()),
+			igniti.WithEmitter(em),
 		)
 	})
 
-	// 契约保证：EventAppRunning 第一个发出，随后主 goroutine 按 units 切片顺序同步发 EventUnitStart。
-	// 事件 sink 是同步串行调用的，所以这里无需 sleep 等异步队列，Wait 到 3 条即可确定性断言。
-	events := rec.Wait(t, 2*time.Second, 3)
-	if events[0].Kind != igniti.EventAppRunning {
-		t.Fatalf("events[0].Kind = %v, want EventAppRunning", events[0].Kind)
+	// 契约保证：app.running 第一个发出，随后主 goroutine 按 units 切片顺序同步发 unit.start。
+	// 订阅回调串行执行；Wait 到 3 条即可确定性断言。
+	rec.Wait(t, 2*time.Second, 3)
+	kinds := rec.Kinds()
+	if kinds[0] != em.AppRunning().Kind() {
+		t.Fatalf("first event kind = %v, want %s", kinds[0], em.AppRunning().Kind())
 	}
-	if events[1].Kind != igniti.EventUnitStart || events[1].Unit != "migrate" {
-		t.Fatalf("events[1] = %+v, want EventUnitStart for migrate", events[1])
+	starts := ignititest.Of(rec, em.UnitStart())
+	if len(starts) < 2 {
+		t.Fatalf("unit.start events = %d, want at least 2", len(starts))
 	}
-	if events[2].Kind != igniti.EventUnitStart || events[2].Unit != "worker" {
-		t.Fatalf("events[2] = %+v, want EventUnitStart for worker", events[2])
+	if starts[0].Unit != "migrate" {
+		t.Fatalf("first unit.start = %+v, want migrate", starts[0])
+	}
+	if starts[1].Unit != "worker" {
+		t.Fatalf("second unit.start = %+v, want worker", starts[1])
 	}
 }

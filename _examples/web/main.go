@@ -58,6 +58,36 @@ func (s *store) Close(ctx context.Context) error {
 	return nil
 }
 
+func subscribeLifecycleLogs(em *igniti.Emitter, logger *slog.Logger) {
+	log := func(ctx context.Context, kind, unit string, err error) {
+		logger.DebugContext(ctx, "lifecycle", "kind", kind, "unit", unit, "err", err)
+	}
+	em.AppRunning().Subscribe(func(ctx context.Context, _ igniti.AppRunningEvent) {
+		log(ctx, em.AppRunning().Kind(), "", nil)
+	})
+	em.UnitStart().Subscribe(func(ctx context.Context, ev igniti.UnitStartEvent) {
+		log(ctx, em.UnitStart().Kind(), ev.Unit, nil)
+	})
+	em.AppDraining().Subscribe(func(ctx context.Context, _ igniti.AppDrainingEvent) {
+		log(ctx, em.AppDraining().Kind(), "", nil)
+	})
+	em.AppStopping().Subscribe(func(ctx context.Context, _ igniti.AppStoppingEvent) {
+		log(ctx, em.AppStopping().Kind(), "", nil)
+	})
+	em.UnitShutdown().Subscribe(func(ctx context.Context, ev igniti.UnitShutdownEvent) {
+		log(ctx, em.UnitShutdown().Kind(), ev.Unit, nil)
+	})
+	em.UnitShutdownDone().Subscribe(func(ctx context.Context, ev igniti.UnitShutdownDoneEvent) {
+		log(ctx, em.UnitShutdownDone().Kind(), ev.Unit, ev.Err)
+	})
+	em.AppClosing().Subscribe(func(ctx context.Context, _ igniti.AppClosingEvent) {
+		log(ctx, em.AppClosing().Kind(), "", nil)
+	})
+	em.AppExited().Subscribe(func(ctx context.Context, ev igniti.AppExitedEvent) {
+		log(ctx, em.AppExited().Kind(), "", ev.Err)
+	})
+}
+
 func main() {
 	defaults := Config{
 		HTTPAddr:     "127.0.0.1:18080",
@@ -180,6 +210,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	closers = append(closers, st)
 
 	logger.Info("starting", "http", httpLn.Addr().String(), "ops", opsLn.Addr().String())
+	em := igniti.NewEmitter()
+	subscribeLifecycleLogs(em, logger)
 	opts := []igniti.Option{
 		igniti.WithLogger(logger),
 		igniti.WithHealth(h), // 框架自动流转：启动→Running（ready 200），停机→Draining（ready 立即 503）
@@ -188,11 +220,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 		// closers 在关资源阶段（所有 Unit 停止后）才按逆序关闭，
 		// 保证 HTTP 停机预算内处理在途请求时 store 仍然可用、日志最后刷出！
 		igniti.WithClosers(closers...),
-		igniti.WithEvents(func(ev igniti.Event) {
-			if ev.Kind != igniti.EventUnitExit {
-				logger.Debug("lifecycle", "kind", ev.Kind, "unit", ev.Unit, "err", ev.Err)
-			}
-		}),
+		igniti.WithEmitter(em),
 		igniti.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听信号；WithSignals() 空参则关闭信号处理
 	}
 	opts = append(opts, extraOpts...)

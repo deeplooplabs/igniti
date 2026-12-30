@@ -82,7 +82,7 @@ main / run(): construct dependencies -> net.Listen -> build logger/config -> reg
           shared close budget = CloseTimeout (default 5s)
                                       |
                                       v
-   Exit: emit EventAppExited (last event; seals emitter) -> return errors.Join(...) or nil
+   Exit: publish `app.exited` last, seal the emitter and drain callbacks -> return errors.Join(...) or nil
 ```
 
 ### Shutdown triggers
@@ -267,7 +267,7 @@ For a fuller service, see [`_examples/web`](_examples/web/), which adds `config.
 | `Unit` | `Run(ctx) error`, `Shutdown(ctx) error`; helpers `UnitFunc`, `NewUnit`, `Named` | `Run` blocks and its `ctx` is canceled by the framework at the stop stage. `Run` returning `nil` means natural completion (does not affect other units); non-nil error or panic triggers application shutdown. Every element's `Shutdown` is called once with a budgeted context that is isolated from parent cancellation. Wrap the outermost unit passed to `igniti.Run` with `Named` to label logs and events. |
 | `Closer` | `Close(ctx) error`; helper `CloseFunc` | Passive resource closed after the stop stage, sequentially in reverse registration order (LIFO), sharing `CloseTimeout`. Use `defer` for ordinary resources; register a `Closer` when a resource must stay open while units run and drain (for example `Publishers`, shared transports, or DB pools). If the close budget runs out, remaining closers are skipped and reported in the returned error. |
 | `Health` | `NewHealth`, `Add(name, check)`, `State`, `Check(ctx)`, `Report(ctx)` | Monotonic state machine: `StateStarting → StateRunning → StateDraining` (moves to `Running` when `igniti.Run` starts and `Draining` on shutdown if passed via `WithHealth`). `Add` rejects empty names, `nil` checks, and duplicates. `Check` and `Report` run checks concurrently, recover panics, and return on caller context cancellation or deadline. HTTP rendering is in `contrib/builtin/health` or `web.MountHealth`. |
-| `Event` | 9 `EventKind` values, `Event{Kind, Unit, Err, Time}`, `WithEvents(sinks...)` | Five app events (`EventAppRunning`, `EventAppDraining`, `EventAppStopping`, `EventAppClosing`, `EventAppExited`) and four unit events (`EventUnitStart`, `EventUnitExit`, `EventUnitShutdown`, `EventUnitShutdownDone`). Sinks are called synchronously and serially (never concurrently with each other) and panics are recovered; keep sinks non-blocking. `EventAppExited` is last and seals the emitter. Structured `slog` records with `igniti.event`, `unit`, and `err` attributes are emitted even without sinks. |
+| `Emitter` / `Topic[T]` | `NewEmitter`, `NewTopic[T](em, kind)`, `Topic.Subscribe(func(context.Context, T))`, `Topic.Publish(ctx, ev)`, `WithEmitter(em)` | Each emitter owns nine typed lifecycle topics and may host any number of custom topics. A topic binds to its emitter once; callbacks receive the exact publish context. Events share one FIFO, serial dispatcher; idle publishes finish callbacks before returning, while publishes during a callback enqueue and return. `AppExitedEvent` seals the emitter and `Run` waits for queued callbacks to drain. Lifecycle records with `igniti.event`, `unit`, and `err` are logged even when no topic is subscribed. |
 | `igniti.Run` | `Run(ctx, units, opts...) error` | The only entry point. Runs units concurrently and supervises until drain, stop, close, and result aggregation finish. Aggregates failures, shutdown errors, close errors, and timeouts with `errors.Join`; returns `nil` on clean signal or plain cancellation. Fails fast with `ErrNoUnits` for empty `units`, returns an error for a `nil` `ctx` or `nil` unit, and returns `ctx.Err()` immediately without starting units if `ctx` is already canceled. |
 
 ### `igniti.Run` options
@@ -284,7 +284,7 @@ Defaults apply only when an option is omitted. For all four core duration option
 | `WithShutdownTimeout(d)` | Shared budget for canceling `workCtx`, concurrent `Shutdown` calls, and waiting for `Run` exits (`10s`). |
 | `WithCloseTimeout(d)` | Shared budget for sequential LIFO `Close` calls (`5s`). |
 | `WithClosers(cs...)` | Registers passive resources to close after the stop stage (`none`; `nil` entries are skipped). |
-| `WithEvents(sinks...)` | Registers lifecycle event callbacks (`none`). Must be fast and non-blocking. |
+| `WithEmitter(em)` | Connects a pre-created emitter and its bound Topics to this `Run` (`nil` by default creates a fresh emitter; each emitter can be adopted by `Run` once). |
 | `WithSignals(sigs...)` | OS signals to listen for (`os.Interrupt`, `syscall.SIGTERM`). Explicitly passing no arguments, `WithSignals()`, disables built-in signal handling (useful in tests, embedded services, or multiple `Run` instances in one process). |
 
 <a id="modules"></a>
@@ -300,8 +300,8 @@ All seven `contrib/builtin/*` packages below are delivered by a single module (`
 
 | Package path | Owning module | Package name (suggested alias) | What it provides |
 |---|---|---|---|
-| `.` | `.` | `igniti` | Core contracts (`Unit`, `Closer`, `Health`, `Event`, `State`, `EventKind`), `igniti.Run`, options, `UnitFunc`, `NewUnit`, `Named`, `CloseFunc`, `ErrNoUnits`. |
-| `ignititest` | `.` | `ignititest` | Core testing helpers (like `httptest` for lifecycle): `ignititest.Run` (cleanup cancels and joins `fn`), `ignititest.Logger` (logs via `testing.TB`), and `ignititest.Events` (`Recorder` for asserting event sequences). |
+| `.` | `.` | `igniti` | Core contracts (`Unit`, `Closer`, `Health`, typed lifecycle events, `Emitter`, `Topic[T]`, `State`), `igniti.Run`, options, `UnitFunc`, `NewUnit`, `Named`, `CloseFunc`, `ErrNoUnits`. |
+| `ignititest` | `.` | `ignititest` | Core testing helpers (like `httptest` for lifecycle): `ignititest.Run` (cleanup cancels and joins `fn`), `ignititest.Logger` (logs via `testing.TB`), `RecordLifecycle(em)` and generic `Record`/`Of` helpers for typed Topics. |
 | `contrib/builtin/http` | `contrib/builtin` | `http` (`ignitihttp`) | `ignitihttp.New(srv, ln)` adapts a standard `*http.Server` and an already-bound `net.Listener` into a `Unit`. `Shutdown` calls `http.Server.Shutdown` and forces `Close` if the budget is exhausted. Does not import the root package. |
 | `contrib/builtin/health` | `contrib/builtin` | `health` | HTTP JSON probes for `*Health`: `LivenessHandler` (always `200`, never calls business checks) and `ReadinessHandler` (`200` only in `StateRunning` with passing checks; `503` otherwise, with per-check `checks` details and a default `2s` check budget). |
 | `contrib/builtin/log` | `contrib/builtin` | `log` (`ignitilog`) | Explicit `slog` wiring: `Config`, `ignitilog.NewHandler`, `ignitilog.StdlibJSON` / `ignitilog.StdlibText`, `ignitilog.ParseLevel`, `Flushable`, `ignitilog.Closer{F}`, and request-scoped attribute helpers (`WithAttrs`, `AttrsFrom`, `NewAttrsHandler`). Flush on `*os.File` only calls `fsync` for regular files, so pipes and terminals (such as container stderr) do not fail cleanly on shutdown. |

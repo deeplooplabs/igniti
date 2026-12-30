@@ -215,7 +215,8 @@ func TestSharedLockPreventsOverlapAcrossSchedulers(t *testing.T) {
 }
 
 func TestRunStopsGracefullyOnCancel(t *testing.T) {
-	rec := ignititest.Events()
+	em := igniti.NewEmitter()
+	rec := ignititest.RecordLifecycle(em)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	cfg := defaultConfig()
@@ -224,10 +225,10 @@ func TestRunStopsGracefullyOnCancel(t *testing.T) {
 		done <- run(ctx, cfg, Deps{
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Locker: newMemLocker(),
-		}, igniti.WithSignals(), igniti.WithEvents(rec.Sink()))
+		}, igniti.WithSignals(), igniti.WithEmitter(em))
 	}()
 
-	rec.Wait(t, 2*time.Second, 1) // 等 EventAppRunning，确保已过“启动前已取消快速返回”检查
+	rec.Wait(t, 2*time.Second, 1) // 等 app.running，确保已过“启动前已取消快速返回”检查
 	cancel()
 	select {
 	case err := <-done:
