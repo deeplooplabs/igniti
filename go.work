@@ -1,4 +1,4 @@
-go 1.25
+go 1.25.0
 
 // 本地多模块联调工作区（不影响下游 go get 用户）。
 //
@@ -27,6 +27,7 @@ use (
 	./contrib/registry-redis
 	./contrib/schedule
 	./contrib/sql
+	./contrib/telemetry
 	./contrib/web
 )
 
