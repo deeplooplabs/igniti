@@ -90,7 +90,7 @@ func WithDrainFuncTimeout(d time.Duration) Option {
 	}
 }
 
-// WithShutdownTimeout 设置停止阶段预算：取消 workCtx、并发 Shutdown、等待所有 Run 返回。默认 10s。
+// WithShutdownTimeout 设置停止阶段预算：取消 workCtx、并发 Down、等待所有 Up 返回。默认 10s。
 // d >= 0 均生效（显式 0 表示零等待预算）；负数忽略。
 func WithShutdownTimeout(d time.Duration) Option {
 	return func(o *options) {

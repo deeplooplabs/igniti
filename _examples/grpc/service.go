@@ -83,7 +83,7 @@ func (s *greeterImpl) SayHello(ctx context.Context, req *HelloRequest) (*HelloRe
 	return &HelloReply{Message: fmt.Sprintf("hello, %s", req.Name)}, nil
 }
 
-// logUnary 演示普通 gRPC 拦截器：contrib/grpc 只接管 Serve/Shutdown 生命周期，原生 ServerOption 完全不受影响。
+// logUnary 演示普通 gRPC 拦截器：contrib/grpc 只接管 Serve/Down 生命周期，原生 ServerOption 完全不受影响。
 func logUnary(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		start := time.Now()

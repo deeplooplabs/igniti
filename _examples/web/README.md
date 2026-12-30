@@ -62,7 +62,7 @@ curl "http://127.0.0.1:19091/debug/pprof/goroutine?debug=1" | head -20
 
 1. `Health` 立刻进入 `StateDraining`：`/healthz/ready` 立即变 `503 {"status":"draining"}`（摘流期间 LB 不再派发新流量）。
 2. 执行 `WithDrain` 函数（模拟注销注册中心）并等待 `drain_timeout` 传播窗口。
-3. 停止阶段取消 `workCtx`，并发调用各 HTTP Unit 的 `Shutdown`（停止接新连接、等在途请求处理完，受 `ShutdownTimeout` 预算约束）。
+3. 停止阶段取消 `workCtx`，并发调用各 HTTP Unit 的 `Down`（停止接新连接、等在途请求处理完，受 `ShutdownTimeout` 预算约束）。
 4. 最后进入关资源阶段（生命周期 Topic `app.closing`）按 LIFO 关闭 `WithClosers`：代码先注册日志刷出、再注册 `store`，逆序执行即 **store 先关、日志刷出最后**（store 的 `Close` 会写日志，刷出必须在其之后，换带缓冲的 Writer 也不丢日志）。
 
 ## 关键点

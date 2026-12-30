@@ -24,15 +24,15 @@ const (
 type outcome struct {
 	idx         int
 	err         error
-	ctxCanceled bool // u.Run 返回时 workCtx 是否已被框架取消
+	ctxCanceled bool // u.Up 返回时 workCtx 是否已被框架取消
 }
 
 // Run 并发运行全部 units 并阻塞至关停流程结束。
 //
-// 触发源：OS 信号 / 调用方取消 ctx（优雅）；任一 Run 返回非 nil error 或 panic（异常）；
-// 所有 Run 都返回 nil（自然完成）。
+// 触发源：OS 信号 / 调用方取消 ctx（优雅）；任一 Unit.Up 返回非 nil error 或 panic（异常）；
+// 所有 Unit.Up 都返回 nil（自然完成）。
 //
-// 阶段：摘流 → drain → 停止（cancelWork + 并发 Shutdown + 有界等待，预算 ShutdownTimeout）
+// 阶段：摘流 → drain → 停止（cancelWork + 并发 Down + 有界等待，预算 ShutdownTimeout）
 // → LIFO 关资源（预算 CloseTimeout）→ 返回。
 // drain 阶段规则：drain 函数在优雅退出与自然完成时并发执行（预算 DrainFuncTimeout），异常失败跳过；
 // LB 传播窗口 DrainTimeout 只在优雅退出时等待（与自然完成的 drain 函数不同，窗口是为在线服务摘流预留的）。
@@ -106,8 +106,8 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	}
 	for i, u := range units {
 		go func(i int, u Unit) {
-			err := safeRun(u, workCtx, labels[i])
-			// 在 Run 刚返回时采样 workCtx 是否已被框架取消，用于后续精确归一化。
+			err := safeUp(u, workCtx, labels[i])
+			// 在 Up 刚返回时采样 workCtx 是否已被框架取消，用于后续精确归一化。
 			canceled := workCtx.Err() != nil
 			em.unitExitEvent(eventCtx, labels[i], err)
 			results <- outcome{idx: i, err: err, ctxCanceled: canceled}
@@ -174,12 +174,12 @@ wait:
 	}
 	cancelWork(cause)
 
-	// UnitShutdown 在主 goroutine 按序同步发出，保证先于任何实际 Shutdown 调用。
+	// UnitShutdown 在主 goroutine 按序同步发出，保证先于任何实际 Down 调用。
 	for i := range units {
 		em.unitShutdown(eventCtx, labels[i])
 	}
-	// Shutdown 结果统一经带缓冲 channel 交主 goroutine 写 shutdownErrs（与 runErrs 机制一致）：
-	// 预算到期被放弃等待的迟到 Shutdown goroutine 只向有缓冲 channel 发送（容量 len(units) 保证绝不阻塞），
+	// Down 结果统一经带缓冲 channel 交主 goroutine 写 shutdownErrs（与 runErrs 机制一致）：
+	// 预算到期被放弃等待的迟到 Down goroutine 只向有缓冲 channel 发送（容量 len(units) 保证绝不阻塞），
 	// 绝不直接写共享切片 shutdownErrs —— 否则它会与主 goroutine 在 buildResult 中的读取形成数据竞争。
 	type shutdownOutcome struct {
 		idx int
@@ -189,7 +189,7 @@ wait:
 	shutdownDone := make(chan shutdownOutcome, len(units))
 	for i, u := range units {
 		go func(i int, u Unit) {
-			err := safeShutdown(u, stopCtx, labels[i])
+			err := safeDown(u, stopCtx, labels[i])
 			em.unitShutdownDone(eventCtx, labels[i], err)
 			shutdownDone <- shutdownOutcome{idx: i, err: err}
 		}(i, u)
@@ -363,7 +363,7 @@ func buildResult(
 		errs = append(errs, err)
 	}
 
-	// Shutdown 的错误一律计入：预算耗尽（DeadlineExceeded）是必须被看见的关停失败。
+	// Down 的错误一律计入：预算耗尽（DeadlineExceeded）是必须被看见的关停失败。
 	for _, err := range shutdownErrs {
 		if err != nil {
 			errs = append(errs, err)
@@ -376,7 +376,7 @@ func buildResult(
 		errs = append(errs, fmt.Errorf("igniti: %d unit(s) did not exit within shutdown timeout", pending))
 	}
 	if shutdownRunning > 0 {
-		errs = append(errs, fmt.Errorf("igniti: %d unit(s) did not finish Shutdown within timeout", shutdownRunning))
+		errs = append(errs, fmt.Errorf("igniti: %d unit(s) did not finish Down within timeout", shutdownRunning))
 	}
 
 	// 优雅触发时，如果调用方用 WithCancelCause 给了非 context.Canceled 的原因，
@@ -390,26 +390,26 @@ func buildResult(
 	return errors.Join(errs...)
 }
 
-func safeRun(u Unit, ctx context.Context, label string) (err error) {
+func safeUp(u Unit, ctx context.Context, label string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = panicErr("unit "+label, r)
 		}
 	}()
-	if e := u.Run(ctx); e != nil {
+	if e := u.Up(ctx); e != nil {
 		return fmt.Errorf("unit %s: %w", label, e)
 	}
 	return nil
 }
 
-func safeShutdown(u Unit, ctx context.Context, label string) (err error) {
+func safeDown(u Unit, ctx context.Context, label string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = panicErr("unit "+label+" shutdown", r)
+			err = panicErr("unit "+label+" down", r)
 		}
 	}()
-	if e := u.Shutdown(ctx); e != nil {
-		return fmt.Errorf("unit %s shutdown: %w", label, e)
+	if e := u.Down(ctx); e != nil {
+		return fmt.Errorf("unit %s down: %w", label, e)
 	}
 	return nil
 }

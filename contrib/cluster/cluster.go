@@ -6,7 +6,7 @@
 //     随调用栈自然创建与销毁，不存在跨任期残留的 doneOnce/runDone/started 状态。
 //   - 租约丢失时：先取消任期 termCtx（任务 ctx 与租约直接挂钩），**并等待本次 TermFunc 返回**，
 //     之后才释放租约并尝试下一次竞选。宁可不选下一任，也绝不让两个任期并行双跑。
-//   - Run 返回前保证当前任期已退出（这样调用栈后续的 defer db.Close() 是安全的）。
+//   - Up 返回前保证当前任期已退出（这样调用栈后续的 defer db.Close() 是安全的）。
 package cluster
 
 import (
@@ -40,7 +40,7 @@ type Elector interface {
 	Acquire(ctx context.Context, name string, ttl time.Duration) (Lease, error)
 }
 
-// TermFunc 是一个任期内的执行体。契约与 Unit.Run 一致：ctx 取消时必须尽快收尾并返回。
+// TermFunc 是一个任期内的执行体。契约与 Unit.Up 一致：ctx 取消时必须尽快收尾并返回。
 // 需要每任期新建的调度器/消费者等状态，都应在本函数体内构造（局部变量）。
 type TermFunc func(ctx context.Context) error
 
@@ -130,13 +130,13 @@ func NewSingleton(name string, elector Elector, term TermFunc, opts ...Option) (
 	return s, nil
 }
 
-// Run 阻塞竞选并执行任期，直到外部关停或任期自然结束/出错。
+// Up 阻塞竞选并执行任期，直到外部关停或任期自然结束/出错。
 // 返回前保证当前任期函数已经退出（已 join）。
-func (s *Singleton) Run(ctx context.Context) error {
+func (s *Singleton) Up(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
-		return errors.New("cluster: Singleton.Run called more than once")
+		return errors.New("cluster: Singleton.Up called more than once")
 	}
 	s.started = true
 	if s.preStop {
@@ -185,10 +185,10 @@ func (s *Singleton) Run(ctx context.Context) error {
 	}
 }
 
-// Shutdown 请求结束当前任期并等待 Run 退出，上界为 ctx 预算。
-// 若当前任期函数忽略取消而卡死，Shutdown 在预算到期时返回 DeadlineExceeded，
-// 但 Singleton.Run 仍会等该任期退出后才返回（绝不带着仍在跑的任期收尾后续资源）。
-func (s *Singleton) Shutdown(ctx context.Context) error {
+// Down 请求结束当前任期并等待 Up 退出，上界为 ctx 预算。
+// 若当前任期函数忽略取消而卡死，Down 在预算到期时返回 DeadlineExceeded，
+// 但 Singleton.Up 仍会等该任期退出后才返回（绝不带着仍在跑的任期收尾后续资源）。
+func (s *Singleton) Down(ctx context.Context) error {
 	s.mu.Lock()
 	s.preStop = true
 	cancel := s.cancel
@@ -196,7 +196,7 @@ func (s *Singleton) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 
 	if cancel == nil {
-		s.finish() // Run 尚未开始：直接视为已停止
+		s.finish() // Up 尚未开始：直接视为已停止
 	} else {
 		cancel()
 	}

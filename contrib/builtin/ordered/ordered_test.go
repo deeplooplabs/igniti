@@ -53,7 +53,7 @@ func newReadyUnit(o *order, name string, runDelay time.Duration) *readyUnit {
 	return &readyUnit{name: name, o: o, ready: make(chan struct{}), runDelay: runDelay, blocking: true}
 }
 
-func (u *readyUnit) Run(ctx context.Context) error {
+func (u *readyUnit) Up(ctx context.Context) error {
 	u.o.add(u.name + ":run")
 	if u.runDelay > 0 {
 		time.Sleep(u.runDelay)
@@ -65,7 +65,7 @@ func (u *readyUnit) Run(ctx context.Context) error {
 	return u.runErr
 }
 
-func (u *readyUnit) Shutdown(ctx context.Context) error {
+func (u *readyUnit) Down(ctx context.Context) error {
 	u.o.add(u.name + ":shutdown")
 	return nil
 }
@@ -79,7 +79,7 @@ type plainUnit struct {
 	blocking bool
 }
 
-func (u *plainUnit) Run(ctx context.Context) error {
+func (u *plainUnit) Up(ctx context.Context) error {
 	u.o.add(u.name + ":run")
 	if u.blocking {
 		<-ctx.Done()
@@ -87,12 +87,12 @@ func (u *plainUnit) Run(ctx context.Context) error {
 	return nil
 }
 
-func (u *plainUnit) Shutdown(ctx context.Context) error {
+func (u *plainUnit) Down(ctx context.Context) error {
 	u.o.add(u.name + ":shutdown")
 	return nil
 }
 
-func TestGroup_SequentialStartAndReverseShutdown(t *testing.T) {
+func TestGroup_SequentialStartAndReverseDown(t *testing.T) {
 	var o order
 	a := newReadyUnit(&o, "a", 30*time.Millisecond)
 	b := newReadyUnit(&o, "b", 0)
@@ -100,7 +100,7 @@ func TestGroup_SequentialStartAndReverseShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- g.Run(ctx) }()
+	go func() { done <- g.Up(ctx) }()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for o.indexOf("b:run") < 0 && time.Now().Before(deadline) {
@@ -117,7 +117,7 @@ func TestGroup_SequentialStartAndReverseShutdown(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
-	if err := g.Shutdown(context.Background()); err != nil {
+	if err := g.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 
@@ -135,7 +135,7 @@ func TestGroup_PlainUnitStartsImmediately(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- g.Run(ctx) }()
+	go func() { done <- g.Up(ctx) }()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for o.indexOf("b:run") < 0 && time.Now().Before(deadline) {
@@ -163,10 +163,10 @@ func TestGroup_ChildFailurePropagates(t *testing.T) {
 	b.blocking = false
 	g := ordered.New("g", a, b)
 
-	if err := g.Run(context.Background()); !errors.Is(err, sentinel) {
+	if err := g.Up(context.Background()); !errors.Is(err, sentinel) {
 		t.Fatalf("Run() = %v, want wrapped %v", err, sentinel)
 	}
-	if err := g.Shutdown(context.Background()); err != nil {
+	if err := g.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestGroup_AbortsStartupWhenChildFailsBeforeReady(t *testing.T) {
 	b := &plainUnit{name: "b", o: &o, blocking: true}
 	g := ordered.New("g", failing, b)
 
-	if err := g.Run(context.Background()); !errors.Is(err, sentinel) {
+	if err := g.Up(context.Background()); !errors.Is(err, sentinel) {
 		t.Fatalf("Run() = %v, want wrapped %v", err, sentinel)
 	}
 	if o.indexOf("b:run") >= 0 {
@@ -207,12 +207,12 @@ type failBeforeReadyUnit struct {
 	err   error
 }
 
-func (u *failBeforeReadyUnit) Run(ctx context.Context) error {
+func (u *failBeforeReadyUnit) Up(ctx context.Context) error {
 	u.o.add(u.name + ":run")
 	return u.err
 }
 
-func (u *failBeforeReadyUnit) Shutdown(ctx context.Context) error {
+func (u *failBeforeReadyUnit) Down(ctx context.Context) error {
 	u.o.add(u.name + ":shutdown")
 	return nil
 }
@@ -220,7 +220,7 @@ func (u *failBeforeReadyUnit) Shutdown(ctx context.Context) error {
 func (u *failBeforeReadyUnit) Ready() <-chan struct{} { return u.ready }
 
 func TestGroup_Empty(t *testing.T) {
-	if err := ordered.New("g").Run(context.Background()); err == nil {
+	if err := ordered.New("g").Up(context.Background()); err == nil {
 		t.Fatal("空组的 Run() = nil, want error")
 	}
 }
@@ -230,12 +230,12 @@ type panickingUnit struct {
 	o *order
 }
 
-func (u *panickingUnit) Run(ctx context.Context) error {
+func (u *panickingUnit) Up(ctx context.Context) error {
 	u.o.add("p:run")
 	panic("kaboom")
 }
 
-func (u *panickingUnit) Shutdown(ctx context.Context) error {
+func (u *panickingUnit) Down(ctx context.Context) error {
 	u.o.add("p:shutdown")
 	return nil
 }
@@ -244,7 +244,7 @@ func TestGroup_ChildPanicBecomesErrorWithStack(t *testing.T) {
 	var o order
 	g := ordered.New("boom-group", &panickingUnit{o: &o})
 
-	err := g.Run(context.Background())
+	err := g.Up(context.Background())
 	if err == nil {
 		t.Fatal("子 unit panic 后 Run() = nil, want error")
 	}
@@ -259,7 +259,7 @@ func TestGroup_ChildPanicBecomesErrorWithStack(t *testing.T) {
 	}
 }
 
-func TestGroup_ShutdownIsIdempotent(t *testing.T) {
+func TestGroup_DownIsIdempotent(t *testing.T) {
 	var o order
 	a := &plainUnit{name: "a", o: &o, blocking: true}
 	b := &plainUnit{name: "b", o: &o, blocking: true}
@@ -267,7 +267,7 @@ func TestGroup_ShutdownIsIdempotent(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- g.Run(ctx) }()
+	go func() { done <- g.Up(ctx) }()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for o.indexOf("b:run") < 0 && time.Now().Before(deadline) {
@@ -278,10 +278,10 @@ func TestGroup_ShutdownIsIdempotent(t *testing.T) {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
 
-	if err := g.Shutdown(context.Background()); err != nil {
+	if err := g.Down(context.Background()); err != nil {
 		t.Fatalf("第一次 Shutdown() = %v", err)
 	}
-	if err := g.Shutdown(context.Background()); err != nil {
+	if err := g.Down(context.Background()); err != nil {
 		t.Fatalf("第二次 Shutdown() = %v, want nil", err)
 	}
 

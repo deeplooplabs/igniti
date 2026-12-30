@@ -53,7 +53,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		waitCond(t, 2*time.Second, func() bool { mu.Lock(); defer mu.Unlock(); return len(seq) == total }, "all 30 processed")
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run")
 
 		if maxInflight.Load() != 1 {
@@ -104,7 +104,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		close(release)
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run")
 	})
 
@@ -140,7 +140,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		close(release)
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run")
 	})
 
@@ -175,7 +175,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		waitCond(t, 2*time.Second, func() bool { return processed.Load() == 20 }, "all 20 partition messages processed")
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run")
 		if maxInflight.Load() != 1 {
 			t.Fatalf("same partition max inflight = %d, want 1", maxInflight.Load())
@@ -212,7 +212,7 @@ func TestOrderingModesAndConcurrency(t *testing.T) {
 		waitCond(t, 2*time.Second, func() bool { mu.Lock(); defer mu.Unlock(); return len(seq) == 10 }, "partition 0 messages")
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run")
 		for i := range 10 {
 			want := fmt.Sprintf("%d", i*2)
@@ -358,7 +358,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 		recvWithTimeout(t, entered, 2*time.Second, "entered")
 
 		shortCtx, cancelShort := context.WithTimeout(context.Background(), 80*time.Millisecond)
-		err := sm.Shutdown(shortCtx)
+		err := sm.Down(shortCtx)
 		cancelShort()
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Shutdown with tiny budget should return DeadlineExceeded, got %v", err)
@@ -368,7 +368,7 @@ func TestDrainStopOrderingAndBudgets(t *testing.T) {
 
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel2()
-		if err := sm.Shutdown(ctx2); err != nil {
+		if err := sm.Down(ctx2); err != nil {
 			t.Fatalf("second Shutdown after cleanup want nil, got %v", err)
 		}
 	})
@@ -486,7 +486,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 		// 用 Shutdown 发停机信号（取消内部 subCtx 停止派发，同时让 handler 在 handlerCtx 上完成排空）。
 		sctx, cancelS := context.WithTimeout(context.Background(), 2*time.Second)
 		shDone := make(chan error, 1)
-		go func() { shDone <- sm.Shutdown(sctx) }()
+		go func() { shDone <- sm.Down(sctx) }()
 		time.Sleep(40 * time.Millisecond) // 等 runner 进入 drain 窗口（停止向 slot 投递新消息）
 		close(release0)
 		if err := recvWithTimeout(t, shDone, 2*time.Second, "Shutdown complete"); err != nil {
@@ -561,7 +561,7 @@ func TestBackpressureIsolationAndEngineErrors(t *testing.T) {
 
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if err := sm.Shutdown(sctx); err != nil {
+		if err := sm.Down(sctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := recvWithTimeout(t, runDone, 2*time.Second, "isolated Run exit"); err != nil {

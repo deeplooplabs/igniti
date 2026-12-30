@@ -146,7 +146,7 @@ store.OnChange(func(old, new Config) {
 })
 ```
 
-`WatchUnit` 返回的 `*Watcher[T]` 是普通 `Unit`：`Run` 阻塞监听，`Shutdown` 是 no-op（监听随 `Run` 的 ctx 取消退出），由 `igniti.Run` 托管，不自带 goroutine 泄漏。
+`WatchUnit` 返回的 `*Watcher[T]` 是普通 `Unit`：`Up` 阻塞监听，`Down` 是 no-op（监听随 `Up` 的 ctx 取消退出），由 `igniti.Run` 托管，不自带 goroutine 泄漏。
 
 ## 4. `ConfigUpdatedEvent` 怎么办
 

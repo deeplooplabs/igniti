@@ -168,7 +168,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- sm.Run(ctx) }()
+	go func() { runDone <- sm.Up(ctx) }()
 
 	// 给消费者一点时间完成入组（不睡死等：给 group initial rebalance delay=0，join 在百毫秒级；直接发送 earliest 也会读到）
 	for i := range total {
@@ -183,7 +183,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 		t.Fatal("timed out receiving all 60 messages")
 	}
 	sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
-	if err := sm.Shutdown(sctx); err != nil {
+	if err := sm.Down(sctx); err != nil {
 		t.Fatalf("sm.Shutdown failed: %v", err)
 	}
 	scancel()
@@ -219,7 +219,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 		return nil
 	})
 	r2Done := make(chan error, 1)
-	go func() { r2Done <- sm2.Run(ctx) }()
+	go func() { r2Done <- sm2.Up(ctx) }()
 
 	select {
 	case got := <-redelivered:
@@ -227,7 +227,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	case <-time.After(2 * time.Second):
 	}
 	s2ctx, sc2 := context.WithTimeout(context.Background(), 15*time.Second)
-	_ = sm2.Shutdown(s2ctx)
+	_ = sm2.Down(s2ctx)
 	sc2()
 	if err := <-r2Done; err != nil {
 		t.Fatalf("sm2 Run error: %v", err)
@@ -269,7 +269,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	}, messaging.WithConcurrency(1), messaging.WithOrdering(messaging.OrderByPartition))
 
 	run1Done := make(chan error, 1)
-	go func() { run1Done <- sm1.Run(ctx) }()
+	go func() { run1Done <- sm1.Up(ctx) }()
 	select {
 	case err := <-run1Done:
 		if err == nil {
@@ -280,7 +280,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	}
 	// 确认 Run 返回时后台 Receiver.Close/Flush 已收尾（fail-fast 下 runner 自己关完了）
 	s1ctx, c1 := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = sm1.Shutdown(s1ctx)
+	_ = sm1.Down(s1ctx)
 	c1()
 
 	// 第二轮：同组重启，应从 m1 开始拿到 m1..m7（m0 不重复、m1 不丢、后面的不跳过）
@@ -300,7 +300,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}, messaging.WithConcurrency(1), messaging.WithOrdering(messaging.OrderByPartition))
-	go func() { _ = sm2.Run(ctx) }()
+	go func() { _ = sm2.Up(ctx) }()
 
 	select {
 	case <-done2:
@@ -310,7 +310,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 		mu.Unlock()
 	}
 	s2ctx, c2 := context.WithTimeout(context.Background(), 10*time.Second)
-	_ = sm2.Shutdown(s2ctx)
+	_ = sm2.Down(s2ctx)
 	c2()
 
 	mu.Lock()
@@ -360,14 +360,14 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 		}
 		return nil
 	}, messaging.WithConcurrency(1))
-	go func() { _ = sm3.Run(ctx) }()
+	go func() { _ = sm3.Up(ctx) }()
 	select {
 	case <-dlqOK:
 	case <-ctx.Done():
 		t.Fatal("subscription stalled after DLQ handling (poison message blocked progress)")
 	}
 	s3ctx, c3 := context.WithTimeout(context.Background(), 10*time.Second)
-	_ = sm3.Shutdown(s3ctx)
+	_ = sm3.Down(s3ctx)
 	c3()
 	mu.Lock()
 	if got := strings.Join(afterDLQ, ","); got != "n0,n1" {
@@ -440,7 +440,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go func() { _ = sm.Run(ctx) }()
+		go func() { _ = sm.Up(ctx) }()
 		select {
 		case <-allSeen:
 		case <-ctx.Done():
@@ -449,7 +449,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 			mu.Unlock()
 		}
 		sctx, sc := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		sc()
 	})
 
@@ -554,9 +554,9 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 	})
 
 	dA, dB, dC := make(chan error, 1), make(chan error, 1), make(chan error, 1)
-	go func() { dA <- smA.Run(ctx) }()
-	go func() { dB <- smB.Run(ctx) }()
-	go func() { dC <- smC.Run(ctx) }()
+	go func() { dA <- smA.Up(ctx) }()
+	go func() { dB <- smB.Up(ctx) }()
+	go func() { dC <- smC.Up(ctx) }()
 
 	// 等三个消费组都稳定入组后再发（G1 内 2 个成员属于同组，joinGroup 需要稳定分配分区）
 	time.Sleep(2 * time.Second)
@@ -597,7 +597,7 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 
 	for _, sm := range []*messaging.Subscriptions{smA, smB, smC} {
 		sctx, sc := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		sc()
 	}
 	for _, ch := range []<-chan error{dA, dB, dC} {

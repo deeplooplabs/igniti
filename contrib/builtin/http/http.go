@@ -4,7 +4,7 @@
 // 请给其中一个起别名（推荐别名本包，如 ignitihttp ".../contrib/builtin/http"）。
 // 包内用 nethttp 别名引用标准库以避免歧义。
 //
-// 不 import igniti：返回的 Unit 有 Run/Shutdown 两个方法，天然满足 igniti.Unit。
+// 不 import igniti：返回的 Unit 有 Up/Down 两个方法，天然满足 igniti.Unit。
 package http
 
 import (
@@ -30,8 +30,8 @@ func New(srv *nethttp.Server, ln net.Listener) *Unit {
 	return &Unit{srv: srv, ln: ln}
 }
 
-// Run 阻塞 Serve。被 Shutdown 关闭后返回 nil（http.ErrServerClosed 归一化）。
-func (u *Unit) Run(ctx context.Context) error {
+// Up 阻塞 Serve。被 Down 关闭后返回 nil（http.ErrServerClosed 归一化）。
+func (u *Unit) Up(ctx context.Context) error {
 	if u.srv == nil || u.ln == nil {
 		return errors.New("http: server and listener are required")
 	}
@@ -41,9 +41,9 @@ func (u *Unit) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown 优雅关停：停止接收新连接并等待在途请求，预算就是 ctx。
-// 预算耗尽时强制断开剩余连接并返回错误。幂等，可在 Run 返回后调用。
-func (u *Unit) Shutdown(ctx context.Context) error {
+// Down 优雅关停：停止接收新连接并等待在途请求，预算就是 ctx。
+// 预算耗尽时强制断开剩余连接并返回错误。幂等，可在 Up 返回后调用。
+func (u *Unit) Down(ctx context.Context) error {
 	if u.srv == nil {
 		return nil
 	}

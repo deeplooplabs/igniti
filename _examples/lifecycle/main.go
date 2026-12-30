@@ -1,6 +1,6 @@
 // 命令 lifecycle 演示 igniti 内核最重要的生命周期语义：
 // 自然完成（返回 nil）不拖死其他 Unit、异常失败触发全应用关停并跳过 drain、
-// context.Cause 读取停止原因、Shutdown 与 Closer 的执行顺序。
+// context.Cause 读取停止原因、Down 与 Closer 的执行顺序。
 package main
 
 import (
@@ -67,7 +67,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 		}
 	}
 
-	// 1) 一次性任务：UnitFunc 只有 Run（Shutdown 是 no-op）。
+	// 1) 一次性任务：UnitFunc 只有 Up（Down 是 no-op）。
 	// 返回 nil 表示"自然完成"——框架不会因此停掉 worker 等其他 Unit（这是与 lynx 的关键差异）。
 	migrate := igniti.Named("migrate", igniti.UnitFunc(func(mctx context.Context) error {
 		step("migrate:start")
@@ -82,7 +82,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 		}
 	}))
 
-	// 2) 常驻 worker：双方法 Unit，收尾只写在 Shutdown 一处（不要在 Run 的取消分支里重复关资源）。
+	// 2) 常驻 worker：双方法 Unit，收尾只写在 Down 一处（不要在 Up 的取消分支里重复关资源）。
 	worker := igniti.Named("worker", igniti.NewUnit(
 		func(wctx context.Context) error {
 			step("worker:start")
@@ -107,7 +107,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 		},
 		func(sctx context.Context) error {
 			// sctx 永不取消、只有 deadline（ShutdownTimeout 预算）。
-			step("worker:shutdown:start")
+			step("worker:down:start")
 			t := time.NewTimer(20 * time.Millisecond) // 模拟把内存队列刷到下游
 			defer t.Stop()
 			select {
@@ -115,7 +115,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 				return sctx.Err() // 预算耗尽如实上报，计入 Run 聚合错误
 			case <-t.C:
 			}
-			step("worker:shutdown:done")
+			step("worker:down:done")
 			return nil
 		},
 	))

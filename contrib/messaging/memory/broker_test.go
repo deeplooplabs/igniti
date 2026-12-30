@@ -307,7 +307,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	}
 
 	done1 := make(chan error, 1)
-	go func() { done1 <- sm1.Run(context.Background()) }()
+	go func() { done1 <- sm1.Up(context.Background()) }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -331,7 +331,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 		t.Fatalf("first run did not fail-fast on m1 error, firstRun=%v", seen)
 	}
 	sctx1, cancelS1 := context.WithTimeout(context.Background(), time.Second)
-	_ = sm1.Shutdown(sctx1)
+	_ = sm1.Down(sctx1)
 	cancelS1()
 
 	// 2) 第二轮：同组新订阅重启，m0 已确认绝不重投；从 m1 接着消费 m1,m2,m3 全部成功
@@ -358,7 +358,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	}
 
 	runDone2 := make(chan error, 1)
-	go func() { runDone2 <- sm2.Run(context.Background()) }()
+	go func() { runDone2 <- sm2.Up(context.Background()) }()
 
 	select {
 	case <-allDone:
@@ -370,7 +370,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 	}
 	shCtx, cancelSh := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelSh()
-	if err := sm2.Shutdown(shCtx); err != nil {
+	if err := sm2.Down(shCtx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-runDone2; err != nil {
@@ -394,7 +394,7 @@ func TestEndToEndWithCoreManagersAndRestartRedelivery(t *testing.T) {
 		messaging.WithOrdering(messaging.OrderByPartition)); err == nil {
 		t.Fatal("OrderByPartition on memory must fail at assembly")
 	}
-	_ = sm3.Shutdown(context.Background())
+	_ = sm3.Down(context.Background())
 }
 
 func msgBytes(s string) *messaging.Message { return messaging.NewMessage([]byte(s)) }

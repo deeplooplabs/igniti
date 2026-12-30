@@ -5,11 +5,11 @@
 // 与 lynx 的区别：
 //   - 显式契约，不做接口断言自动报名（不会自动挂 OnDrain、不会自动进健康检查）。
 //     要在摘流阶段摘流（注销服务），在装配点显式写：igniti.WithDrain(reg.Deregister)。
-//   - Instance.Addr 是构造时给定的字符串：配合"提前 net.Listen"，端口在 Run 之前就确定，
+//   - Instance.Addr 是构造时给定的字符串：配合"提前 net.Listen"，端口在 Up 之前就确定，
 //     不需要 Ready 接口、AdvertiseAddr，也不需要 50ms 轮询等待端点。Addr 保留为主端点；
 //     额外的协议化端点挂在 Instance.Endpoints。
-//   - Registrar.Run 的 ctx 取消只停止心跳循环；真正的注销动作由 Shutdown / Deregister 执行，
-//     预算来自 Shutdown 的 ctx（不是已取消的 Run ctx）。
+//   - Registrar.Up 的 ctx 取消只停止心跳循环；真正的注销动作由 Down / Deregister 执行，
+//     预算来自 Down 的 ctx（不是已取消的 Up ctx）。
 package registry
 
 import (
@@ -250,7 +250,7 @@ func WithHeartbeatTimeout(d time.Duration) Option {
 
 // WithHeartbeatFatal 设置心跳失败是否致命：
 // false（默认）：记录 Warn 并在下个周期重试（注册中心短暂抖动不拖垮服务）；
-// true：Run 返回错误，触发全应用关停。
+// true：Up 返回错误，触发全应用关停。
 func WithHeartbeatFatal(fatal bool) Option {
 	return func(r *Registrar) { r.hbFatal = fatal }
 }
@@ -309,10 +309,10 @@ func NewRegistrar(backend Backend, inst Instance, opts ...Option) (*Registrar, e
 	return r, nil
 }
 
-// Run 同步注册实例并开始心跳循环，阻塞至 ctx 取消或摘流注销。
-// 若注册失败或配置了心跳致命错误，Run 返回非 nil error（触发全应用关停）。
-// ctx 取消时 Run 返回 nil；注销动作交给 Shutdown / Deregister。
-func (r *Registrar) Run(ctx context.Context) error {
+// Up 同步注册实例并开始心跳循环，阻塞至 ctx 取消或摘流注销。
+// 若注册失败或配置了心跳致命错误，Up 返回非 nil error（触发全应用关停）。
+// ctx 取消时 Up 返回 nil；注销动作交给 Down / Deregister。
+func (r *Registrar) Up(ctx context.Context) error {
 	if r.backend == nil {
 		return errors.New("registry: backend is required")
 	}
@@ -364,8 +364,8 @@ func (r *Registrar) Run(ctx context.Context) error {
 	}
 }
 
-// Shutdown 在 ctx 预算内注销实例（Unit 契约，幂等）。
-func (r *Registrar) Shutdown(ctx context.Context) error {
+// Down 在 ctx 预算内注销实例（Unit 契约，幂等）。
+func (r *Registrar) Down(ctx context.Context) error {
 	return r.Deregister(ctx)
 }
 

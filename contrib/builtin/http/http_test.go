@@ -13,13 +13,13 @@ import (
 
 // 不 import igniti：用结构化接口断言即可证明满足 Unit 形状。
 type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 var _ unitShape = (*ignitihttp.Unit)(nil)
 
-func TestNew_ServeAndShutdown(t *testing.T) {
+func TestNew_ServeAndDown(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("net.Listen() = %v", err)
@@ -32,7 +32,7 @@ func TestNew_ServeAndShutdown(t *testing.T) {
 	unit := ignitihttp.New(&nethttp.Server{Handler: mux}, ln)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- unit.Run(context.Background()) }()
+	go func() { runDone <- unit.Up(context.Background()) }()
 
 	resp, err := nethttp.Get("http://" + ln.Addr().String() + "/")
 	if err != nil {
@@ -46,7 +46,7 @@ func TestNew_ServeAndShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := unit.Shutdown(ctx); err != nil {
+	if err := unit.Down(ctx); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 
@@ -60,16 +60,16 @@ func TestNew_ServeAndShutdown(t *testing.T) {
 	}
 
 	// 幂等：Run 返回后再调 Shutdown 应安全
-	if err := unit.Shutdown(ctx); err != nil {
+	if err := unit.Down(ctx); err != nil {
 		t.Errorf("重复 Shutdown() = %v, want nil", err)
 	}
 }
 
 func TestNew_RequiresServerAndListener(t *testing.T) {
-	if err := ignitihttp.New(nil, nil).Run(context.Background()); err == nil {
+	if err := ignitihttp.New(nil, nil).Up(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := ignitihttp.New(nil, nil).Shutdown(context.Background()); err != nil {
+	if err := ignitihttp.New(nil, nil).Down(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

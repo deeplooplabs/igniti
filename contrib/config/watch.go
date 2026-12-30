@@ -133,22 +133,22 @@ type Watcher[T any] struct {
 
 // WatchUnit 返回一个满足 igniti.Unit 的配置监听单元。
 //
-// Run 阻塞监听来源，Shutdown 是 no-op（监听随 Run 的 ctx 取消而退出）。
+// Up 阻塞监听来源，Down 是 no-op（监听随 Up 的 ctx 取消而退出）。
 // 校验失败时快照保持不变 —— 绝不半途生效。
 func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) *Watcher[T] {
 	return &Watcher[T]{store: s, src: src, decode: decode, validate: validate}
 }
 
-// Run 阻塞监听配置来源。
-func (w *Watcher[T]) Run(ctx context.Context) error {
+// Up 阻塞监听配置来源。
+func (w *Watcher[T]) Up(ctx context.Context) error {
 	if w.store == nil || w.src == nil || w.decode == nil {
 		return errors.New("config: store, source and decoder are required")
 	}
 	return w.src.Watch(ctx, w.apply)
 }
 
-// Shutdown 是 no-op：监听在 Run 的 ctx 取消时退出。
-func (w *Watcher[T]) Shutdown(ctx context.Context) error { return nil }
+// Down 是 no-op：监听在 Up 的 ctx 取消时退出。
+func (w *Watcher[T]) Down(ctx context.Context) error { return nil }
 
 func (w *Watcher[T]) apply(raw []byte) error {
 	next, err := w.decode(raw)

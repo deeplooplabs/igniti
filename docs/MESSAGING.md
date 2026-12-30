@@ -16,7 +16,7 @@
 
 三者都**不 import 根包 `igniti`**，靠 Go 结构化类型直接对接框架：
 
-- `*messaging.Subscriptions` 有 `Run(ctx) error` / `Shutdown(ctx) error` → 直接放进 `[]igniti.Unit` 传给 `igniti.Run`。
+- `*messaging.Subscriptions` 有 `Up(ctx) error` / `Down(ctx) error` → 直接放进 `[]igniti.Unit` 传给 `igniti.Run`。
 - `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `igniti.WithClosers(...)`（也可 `defer`）。
 - `*kafka.Broker` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", broker.Ping)`（框架不做接口断言自动挂载，守 R1）。
 
@@ -63,7 +63,7 @@ t2 := messaging.NewTopic("order.created", "order-created-v1")  // 逻辑名 → 
 - **不同 Group 各自全量；同 Group 跨进程/跨实例竞争分担分区**（消费组原生语义，不在进程内发明一套"伪广播"）。
 - 广播/多份独立进度：用**不同 `Group`** 构造不同 `Receiver`，注册为不同逻辑 `Topic`（如 `NewTopic("order.billing", "order-created")` 与 `NewTopic("order.audit", "order-created")`）。
 - **Kafka 的 `Group` 必须非空**：`client.NewReceiver` 在构造时直接报 `ErrGroupRequired`（`kafka-go` 空 `GroupID` 会走非消费组模式只读分区 0 静默漏其余分区，绝不拖到运行期才暴露）。memory 允许 `""` 作为普通组名，但跨驱动代码应始终显式使用非空 Group。
-- **不支持运行中动态 `Subscribe` / 退订**：`Run` 后调用 `Subscribe` 返回 running 状态错误，`Shutdown` 后返回包装 `ErrClosed` 的错误。配置在启动装配期一次固定（局部可推理）。
+- **不支持运行中动态 `Subscribe` / 退订**：`Up` 后调用 `Subscribe` 返回 running 状态错误，`Down` 后返回包装 `ErrClosed` 的错误。配置在启动装配期一次固定（局部可推理）。
 
 ---
 
@@ -164,7 +164,7 @@ err = sm.Subscribe("order.created", myHandler,
 )
 if err != nil { return err }
 
-// 直接交给 igniti.Run：Run/Shutdown 结构化满足 Unit
+// 直接交给 igniti.Run：Up/Down 结构化满足 Unit
 return igniti.Run(ctx, []igniti.Unit{sm}, igniti.WithClosers(broker, pm))
 ```
 
@@ -300,28 +300,28 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 ## 6. 生命周期、关停时序与预算（与 `igniti.Run` 的配合）
 
-### 6.1 状态机与错误报告归属（为什么 `Run` 和 `Shutdown` 返回值不会重复）
+### 6.1 状态机与错误报告归属（为什么 `Up` 和 `Down` 返回值不会重复）
 
-状态机：`idle` --`Run`--> `running` --退出/停止--> `closed`（一次性对象，不可重启）。
-- `idle` 下无订阅直接 `Run`：状态置 `closed`，关闭全部持有的 Receiver（不泄漏），返回 `ErrNoSubscriptions`。
-- `Shutdown` 在 `Run` 前调用：直接置 `closed` 并在 `ctx` 预算内关闭全部 Receiver；之后再 `Run` / `Subscribe` 返回包装 `ErrClosed` 的错误（`Run` 重复调用返回 already started 错误）。
-- 每个 `Receiver` 的关闭都经内部 `receiverHandle` 包装：**全路径（runner 退出、Subscriptions 兜底清理、未订阅句柄清理、并发多次 Shutdown）恰好调用一次 `Receiver.Close`**；关闭错误由首个发起者拿到并只上报一次。
+状态机：`idle` --`Up`--> `running` --退出/停止--> `closed`（一次性对象，不可重启）。
+- `idle` 下无订阅直接 `Up`：状态置 `closed`，关闭全部持有的 Receiver（不泄漏），返回 `ErrNoSubscriptions`。
+- `Down` 在 `Up` 前调用：直接置 `closed` 并在 `ctx` 预算内关闭全部 Receiver；之后再 `Up` / `Subscribe` 返回包装 `ErrClosed` 的错误（`Up` 重复调用返回 already started 错误）。
+- 每个 `Receiver` 的关闭都经内部 `receiverHandle` 包装：**全路径（runner 退出、Subscriptions 兜底清理、未订阅句柄清理、并发多次 Down）恰好调用一次 `Receiver.Close`**；关闭错误由首个发起者拿到并只上报一次。
 
 **错误报告单一归属（专门对齐 igniti `run.go` 的 `runErrs` / `shutdownErrs` 聚合规则）：**
 
 | 返回值来源 | 报告哪些错误 | 正常优雅停止时返回什么 |
 |---|---|---|
-| `Run(ctx)` 的返回值 | 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时 `ErrInflightTimeout`、最终位点 `Flush` 失败、`Receiver.Close` 错误、未订阅句柄关闭错误 | `nil` |
-| `Shutdown(ctx)` 的返回值 | 仅报告"自身等待预算先耗尽"（返回 `ctx.Err()`）或（从未 Run 时）句柄关闭失败 | 等到全部清理完成为止时返回 `nil`（订阅错误由 `Run` 报告，不重复计入 `igniti` 的 `shutdownErrs`） |
+| `Up(ctx)` 的返回值 | 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时 `ErrInflightTimeout`、最终位点 `Flush` 失败、`Receiver.Close` 错误、未订阅句柄关闭错误 | `nil` |
+| `Down(ctx)` 的返回值 | 仅报告"自身等待预算先耗尽"（返回 `ctx.Err()`）或（从未 Up 时）句柄关闭失败 | 等到全部清理完成为止时返回 `nil`（订阅错误由 `Up` 报告，不重复计入 `igniti` 的 `shutdownErrs`） |
 
 这带来两个关键结果：
 
 1. **正常优雅关停**：`igniti.Run` 干净返回 `nil`，没有任何误报的 `context.Canceled` 或重复错误。
-2. **排空/冲刷真实失败**：`Shutdown` 等到 `runDone` 返回 `nil`，`Run` 返回非 nil 的 `ErrInflightTimeout` / Flush 错误 —— 即使发生在框架停止阶段，igniti 也只归一化 `context.Canceled`，**这类真实失败依然会被 `igniti.Run` 的返回值看见，绝不会被静默吞掉**。
+2. **排空/冲刷真实失败**：`Down` 等到 `runDone` 返回 `nil`，`Up` 返回非 nil 的 `ErrInflightTimeout` / Flush 错误 —— 即使发生在框架停止阶段，igniti 也只归一化 `context.Canceled`，**这类真实失败依然会被 `igniti.Run` 的返回值看见，绝不会被静默吞掉**。
 
 ### 6.2 停止与排空的物理顺序（不可颠倒）
 
-无论是外部取消 `Run(ctx)` 的 ctx、调用 `Shutdown`、还是 fail-fast 触发内部停止，每条订阅的 runner 都执行**同一条序列**：
+无论是外部取消 `Up(ctx)` 的 ctx、调用 `Down`、还是 fail-fast 触发内部停止，每条订阅的 runner 都执行**同一条序列**：
 
 ```
 ① 取消 subCtx（停止拉取信号）
@@ -330,7 +330,7 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
      ↓
 ③ 已在执行的 handler 使用 handlerCtx（context.WithoutCancel(subCtx) 派生，保留 trace values 但不被普通停止打断）
    继续运行，最长等 InflightTimeout
-   （若 Shutdown(ctx) 的外层预算先耗尽 → 立即触发 forceCancel 取消 handlerCtx）
+   （若 Down(ctx) 的外层预算先耗尽 → 立即触发 forceCancel 取消 handlerCtx）
      ↓
 ④ 排空窗口结束 / 全部在途 handler 返回之后，才调用 Receiver.Close(ctx)：
    驱动内部固定顺序：置 closing（之后 Ack 变 no-op）→ 停泵并等泵退出 → 停周期提交循环
@@ -347,7 +347,7 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 - 订阅自身上限：`InflightTimeout`（默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。
 - 框架总预算：`igniti.WithShutdownTimeout`（核心默认 10s）。
-- 若你配置了 `InflightTimeout = 30s` 而框架 `ShutdownTimeout` 保持默认 `10s`：第 10s 时 `Shutdown` 预算到期 → 立即强制取消所有在途 handler 的 ctx 并返回 `ctx.Err()`（超时会计入 `igniti.Run` 返回值），后台继续收尾关闭 Receiver。这是**诚实且有界**的行为。
+- 若你配置了 `InflightTimeout = 30s` 而框架 `ShutdownTimeout` 保持默认 `10s`：第 10s 时 `Down` 预算到期 → 立即强制取消所有在途 handler 的 ctx 并返回 `ctx.Err()`（超时会计入 `igniti.Run` 返回值），后台继续收尾关闭 Receiver。这是**诚实且有界**的行为。
 - 想让窗口内 Ack 尽量全部提交：把 `ShutdownTimeout` 配得 ≥ `InflightTimeout + ReceiverCloseTimeout`（例如 `InflightTimeout=5s`、`ShutdownTimeout=20s`）。
 - 想停机时立即丢弃未处理在途、靠后端重投：显式 `WithInflightTimeout(0)`。
 
@@ -355,11 +355,11 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 
 | 场景 | 默认（fail-fast，不传 `WithErrorIsolation`） | 隔离模式（`WithErrorIsolation(fn)`，`fn` 非 nil 强制） |
 |---|---|---|
-| 一条订阅失败（启动错 / handler 错 / errCh 错 / 流意外关闭） | 记一条 Error 日志（带 topic / physical / error），取消全部订阅并等它们退出，`Run` 返回聚合非 nil 错误（**触发 `igniti` 全应用异常关停**） | 立即调用 `fn(topic, err)`（并发安全、须不 panic；框架也会 recover 防崩）并记 Error 日志，关闭该订阅自己的 Receiver，**其他订阅继续** |
-| 订阅意外关闭消息流（非停止状态下无错误关流） | 视为意外停止失败（`Run` 返回非 nil error） | 同上按失败处理并回调 |
+| 一条订阅失败（启动错 / handler 错 / errCh 错 / 流意外关闭） | 记一条 Error 日志（带 topic / physical / error），取消全部订阅并等它们退出，`Up` 返回聚合非 nil 错误（**触发 `igniti` 全应用异常关停**） | 立即调用 `fn(topic, err)`（并发安全、须不 panic；框架也会 recover 防崩）并记 Error 日志，关闭该订阅自己的 Receiver，**其他订阅继续** |
+| 订阅意外关闭消息流（非停止状态下无错误关流） | 视为意外停止失败（`Up` 返回非 nil error） | 同上按失败处理并回调 |
 | 失败的订阅会自动重启吗？ | **不会**（库不自动重建订阅。启动失败多是配置/权限问题，重试会掩盖；运行期断连由驱动泵内部重连解决） | **不会** |
-| 正常 `Shutdown` 或外部取消 `Run` 的 ctx | 走 §6.2 排空流程，全部干净则 `Run` 返回 `nil` | 同样走排空流程，`Run` 返回 `nil`（历史失败已实时回调，不在停机时重报） |
-| 隔离模式下全部订阅在没有任何停止信号时都失败了 | — | 所有失败均已回调后，`Run` 返回聚合非 nil 错误（不会空转假装健康） |
+| 正常 `Down` 或外部取消 `Up` 的 ctx | 走 §6.2 排空流程，全部干净则 `Up` 返回 `nil` | 同样走排空流程，`Up` 返回 `nil`（历史失败已实时回调，不在停机时重报） |
+| 隔离模式下全部订阅在没有任何停止信号时都失败了 | — | 所有失败均已回调后，`Up` 返回聚合非 nil 错误（不会空转假装健康） |
 
 ### 6.5 所有权与 `WithClosers` 顺序（唯一责任，不重复关闭）
 
@@ -501,7 +501,7 @@ broker, err := kafka.NewBroker(kafka.Config{
   - 串行保证同一分区提交位点单调不减（并发提交可能让旧位点覆盖新位点）；
   - `ReaderConfig.CommitInterval` 强制为 `0`，因此每次 `CommitMessages` 都**同步等 broker 应答**，没有"以为已提交其实还在内存队列"的模糊窗口；
   - 提交失败：这批 offset 不丢弃，合并保留在 committer 的 pending 集合里，随下次唤醒/周期或 200ms 退避自动重试（同时打 WARN）。即使提交全部卡住，位点也只会停在未提交位置（重启重投），绝不会跳过未确认消息；
-  - `Close` 时：先停泵并等泵退出 → 停周期 committer（中断在途提交）→ 用独立超时预算 `Flush`（把剩余连续前缀带 100ms 退避重试提交出去，直到成功或预算耗尽，预算耗尽返回错误让 `Run` 报告）→ **最后才** `reader.Close()` 退组。
+  - `Close` 时：先停泵并等泵退出 → 停周期 committer（中断在途提交）→ 用独立超时预算 `Flush`（把剩余连续前缀带 100ms 退避重试提交出去，直到成功或预算耗尽，预算耗尽返回错误让 `Up` 报告）→ **最后才** `reader.Close()` 退组。
 
 ### 8.5 拉取错误分类
 
@@ -629,7 +629,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 
-	// 示例生产者 Unit：Run 启动后把消息发出去，然后阻塞直到框架停止
+	// 示例生产者 Unit：Up 启动后把消息发出去，然后阻塞直到框架停止
 	producerUnit := igniti.UnitFunc(func(uCtx context.Context) error {
 		for i := range 10 {
 			if err := p.MarshalAndPublish(uCtx, OrderCreated{ID: string(rune('a' + i))},
@@ -671,14 +671,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 | 哨兵 | 触发场景 |
 |---|---|
-| `ErrClosed` | `Publishers` 关闭后 `Publish`；`Subscriptions` 关闭后 `Subscribe` / `Run`；底层驱动/Broker/Sender/Receiver 关闭后的操作 |
+| `ErrClosed` | `Publishers` 关闭后 `Publish`；`Subscriptions` 关闭后 `Subscribe` / `Up`；底层驱动/Broker/Sender/Receiver 关闭后的操作 |
 | `ErrUnknownTopic` | `Subscribe` 未注册的逻辑 topic；Topic 级发布选项或 DLQ 引用了未注册逻辑 topic（注：`pm.Get(name)` 找不到时返回 `(nil, false)`，不返回 error） |
 | `ErrDuplicateSubscription` | 同一逻辑 topic 重复 `Subscribe`（装配期幂等检查可用） |
-| `ErrNoSubscriptions` | 没有任何订阅时调用 `Run` |
+| `ErrNoSubscriptions` | 没有任何订阅时调用 `Up` |
 | `ErrNotAcknowledged` | `AckManual` 下 handler 返回时未调用 `Ack`（作为 error 传给 `ErrorHandler`） |
-| `ErrInflightTimeout` | 在途 handler 超过 `InflightTimeout` 未完成被取消 ctx（经 `Run` 返回，`errors.Is` 可穿透 `errors.Join`） |
+| `ErrInflightTimeout` | 在途 handler 超过 `InflightTimeout` 未完成被取消 ctx（经 `Up` 返回，`errors.Is` 可穿透 `errors.Join`） |
 
-**其余装配期 / 一次性错误一律返回带具体上下文的普通 error（`fmt.Errorf`），不导出哨兵**：例如 `Topic` 空名或重复逻辑名、nil 句柄/typed-nil 句柄、同一实例重复绑定多个 topic、选项非法（`WithConcurrency(0)`、负 `WithInflightTimeout`、负 `WithBuffer`、不支持分区排序的驱动配 `OrderByPartition` 等）、负 `WithReceiverCloseTimeout`、`WithErrorIsolation(nil)`、运行中调用 `Subscribe`、重复调用 `Run`、消息流意外关闭或返回 nil 通道、`Message` 含 nil 等。它们都在启动装配期直接阻断，没有人会对"Buffer 传了负数"写 `errors.Is` 分支恢复，错误消息里已带 `topic` 名与实收参数值。
+**其余装配期 / 一次性错误一律返回带具体上下文的普通 error（`fmt.Errorf`），不导出哨兵**：例如 `Topic` 空名或重复逻辑名、nil 句柄/typed-nil 句柄、同一实例重复绑定多个 topic、选项非法（`WithConcurrency(0)`、负 `WithInflightTimeout`、负 `WithBuffer`、不支持分区排序的驱动配 `OrderByPartition` 等）、负 `WithReceiverCloseTimeout`、`WithErrorIsolation(nil)`、运行中调用 `Subscribe`、重复调用 `Up`、消息流意外关闭或返回 nil 通道、`Message` 含 nil 等。它们都在启动装配期直接阻断，没有人会对"Buffer 传了负数"写 `errors.Is` 分支恢复，错误消息里已带 `topic` 名与实收参数值。
 
 `contrib/messaging-kafka` 配置/装配哨兵（3 个，保留）：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
 

@@ -77,7 +77,7 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 		defer deps.Logger.Info("term exited completely", "node", cfg.ID)
 
 		// 关键：每次任期都在函数体内【新建】Scheduler，绝不跨任期复用实例！
-		// 且把任期 termCtx 直接交给 Scheduler.Run：租约丢失/停机 → termCtx 取消 → 任务 ctx 立即取消并等在途收尾。
+		// 且把任期 termCtx 直接交给 Scheduler.Up：租约丢失/停机 → termCtx 取消 → 任务 ctx 立即取消并等在途收尾。
 		leaderSched, err := schedule.New(schedule.WithLogger(deps.Logger), schedule.WithInflightTimeout(2*time.Second))
 		if err != nil {
 			return err
@@ -88,9 +88,9 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 		}, schedule.Named("leader-only-job"), schedule.WithImmediate()); err != nil {
 			return err
 		}
-		// Scheduler 本身就是 Unit 语义的 Run：阻塞到 termCtx 取消并等在途任务收尾后返回 nil，天然符合 TermFunc 契约。
+		// Scheduler 本身就是 Unit 语义的 Up：阻塞到 termCtx 取消并等在途任务收尾后返回 nil，天然符合 TermFunc 契约。
 		// 这里不再嵌套调用 igniti.Run，避免在任期内部再开一套信号监听与预算状态机。
-		return leaderSched.Run(termCtx)
+		return leaderSched.Up(termCtx)
 	}
 
 	leader, err := cluster.NewSingleton(cfg.ElectionName, deps.Elector, term,
@@ -109,7 +109,7 @@ func runNode(ctx context.Context, cfg NodeConfig, deps NodeDeps, extraOpts ...ig
 
 	// WithDrain(reg.Deregister)：停机第 2 阶段先把实例从注册中心注销（同时立刻停止心跳续期，防止刚注销又被心跳刷活），
 	// 再配合 WithDrainTimeout 给上游调用方的服务发现缓存留出传播时间；此时 worker / 任务还在跑，服务还没断！
-	// 第 3 阶段才停止 Singleton 和 Registrar（Shutdown 内部也会调幂等的 Deregister，不会重复报错）。
+	// 第 3 阶段才停止 Singleton 和 Registrar（Down 内部也会调幂等的 Deregister，不会重复报错）。
 	opts := []igniti.Option{
 		igniti.WithLogger(deps.Logger),
 		igniti.WithDrain(reg.Deregister),

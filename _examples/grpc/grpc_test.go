@@ -83,7 +83,7 @@ func TestGRPCServeAndGracefulStop(t *testing.T) {
 }
 
 // 直接测 contrib/grpc.Unit 的 Shutdown 契约：预算耗尽时强制 srv.Stop() 并返回含 DeadlineExceeded 的错误。
-func TestGRPCUnitShutdownBudgetReturnsDeadlineExceeded(t *testing.T) {
+func TestGRPCUnitDownBudgetReturnsDeadlineExceeded(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -96,7 +96,7 @@ func TestGRPCUnitShutdownBudgetReturnsDeadlineExceeded(t *testing.T) {
 
 	u := ignitigrpc.New(srv, ln)
 	runDone := make(chan error, 1)
-	go func() { runDone <- u.Run(context.Background()) }()
+	go func() { runDone <- u.Up(context.Background()) }()
 
 	conn := newTestConn(t, ln.Addr().String())
 	go func() {
@@ -114,14 +114,14 @@ func TestGRPCUnitShutdownBudgetReturnsDeadlineExceeded(t *testing.T) {
 
 	sctx, scancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	start := time.Now()
-	err = u.Shutdown(sctx)
+	err = u.Down(sctx)
 	elapsed := time.Since(start)
 	scancel()
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected u.Shutdown to return DeadlineExceeded on budget exhaustion, got: %v", err)
+		t.Fatalf("expected u.Down to return DeadlineExceeded on budget exhaustion, got: %v", err)
 	}
 	if elapsed > 400*time.Millisecond {
-		t.Fatalf("u.Shutdown took %v, expected ~100ms budget", elapsed)
+		t.Fatalf("u.Down took %v, expected ~100ms budget", elapsed)
 	}
 
 	// 后台强制 Stop 完成后 Run 退出（grpc.ErrServerStopped 归一化为 nil）。

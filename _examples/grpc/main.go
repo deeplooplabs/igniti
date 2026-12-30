@@ -68,7 +68,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 	grpcUnit := igniti.Named("grpc-server", ignitigrpc.New(srv, ln))
 	units := []igniti.Unit{grpcUnit}
 
-	// 3) 内置演示客户端也是一个普通 Unit（UnitFunc）：用 Run 内 defer 关闭 ClientConn（收尾只在 Run 内一处）。
+	// 3) 内置演示客户端也是一个普通 Unit（UnitFunc）：用 Up 内 defer 关闭 ClientConn（收尾只在 Up 内一处）。
 	if cfg.SelfClient {
 		target := ln.Addr().String()
 		units = append(units, igniti.Named("demo-client", igniti.UnitFunc(func(cctx context.Context) error {
@@ -108,7 +108,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 
 	opts := []igniti.Option{
 		igniti.WithLogger(logger),
-		// Shutdown 内部先调 GracefulStop（停收新请求、等在途 RPC 完成），ctx 预算耗尽则强制 srv.Stop() 并返回 DeadlineExceeded。
+		// Down 内部先调 GracefulStop（停收新请求、等在途 RPC 完成），ctx 预算耗尽则强制 srv.Stop() 并返回 DeadlineExceeded。
 		igniti.WithShutdownTimeout(cfg.ShutdownTimeout),
 		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}

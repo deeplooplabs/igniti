@@ -104,7 +104,7 @@ func TestNaturalCompletionDoesNotStopOthers(t *testing.T) {
 
 	// 顺序契约：drain 在 unit 停止之前；Closer 在所有 Shutdown 之后；LIFO 先关 cache 后关 db。
 	idxDrain := trace.indexOf("drain:deregister")
-	idxShutdown := trace.indexOf("worker:shutdown:done")
+	idxShutdown := trace.indexOf("worker:down:done")
 	idxCloseCache := trace.indexOf("close:cache")
 	idxCloseDB := trace.indexOf("close:db")
 	if idxDrain < 0 || idxShutdown < 0 || idxCloseCache < 0 || idxCloseDB < 0 {
@@ -132,7 +132,7 @@ func TestFailFastSkipsDrainButStillShutsDownAndCloses(t *testing.T) {
 	if trace.indexOf("drain:deregister") != -1 {
 		t.Fatalf("drain must be skipped on failure, got trace: %v", trace.snapshot())
 	}
-	idxShutdown := trace.indexOf("worker:shutdown:done")
+	idxShutdown := trace.indexOf("worker:down:done")
 	idxCloseCache := trace.indexOf("close:cache")
 	idxCloseDB := trace.indexOf("close:db")
 	if idxShutdown < 0 || !(idxShutdown < idxCloseCache && idxCloseCache < idxCloseDB) {

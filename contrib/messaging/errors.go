@@ -11,7 +11,7 @@ var (
 	ErrUnknownTopic = errors.New("messaging: unknown logical topic")
 	// ErrDuplicateSubscription 表示同一逻辑 topic 被重复 Subscribe（一个逻辑 topic 只允许一条订阅）。
 	ErrDuplicateSubscription = errors.New("messaging: duplicate subscription for logical topic")
-	// ErrNoSubscriptions 表示 Subscriptions.Run 启动时没有任何已登记的订阅。
+	// ErrNoSubscriptions 表示 Subscriptions.Up 启动时没有任何已登记的订阅。
 	ErrNoSubscriptions = errors.New("messaging: no subscriptions registered")
 	// ErrNotAcknowledged 表示 AckManual 模式下 handler 返回时未调用 Ack（作为错误交给 ErrorHandler）。
 	ErrNotAcknowledged = errors.New("messaging: message not acknowledged in manual ack mode")

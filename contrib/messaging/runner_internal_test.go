@@ -30,7 +30,7 @@ func TestRunnerAbandonsStuckHandlerAfterGrace(t *testing.T) {
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- sm2.Run(runCtx) }()
+	go func() { done <- sm2.Up(runCtx) }()
 
 	select {
 	case <-entered:

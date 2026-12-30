@@ -11,11 +11,11 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 
 | lynx 能力（符号） | igniti 表达 | 位置 | 说明 |
 |---|---|---|---|
-| `Service` / `Lifecycle`（Init/Start/Stop） | `Unit`（Run/Shutdown） | 核心 | 依赖全走构造函数，无 Init 阶段 |
+| `Service` / `Lifecycle`（Init/Start/Stop） | `Unit`（Up/Down） | 核心 | 依赖全走构造函数，无 Init 阶段 |
 | `AppContext`、`lynx.Get()` / `Set()` | 构造函数参数 / 闭包捕获 | 核心（无对应物） | 服务定位器整体删除 |
 | `App` 15 方法、`Register` / `RegisterFactory` | `igniti.Run(ctx, units, opts...)` | 核心 | 无对象状态、无"Run 后注册 panic" |
 | `ServiceFactory` / `FactoryOptions`（多实例） | 普通 `for` 循环生成 N 个 unit | 应用代码 | |
-| 5 个钩子 `OnPreStart` / `OnPostStart` / `OnPreStop` / `OnPostStop` / `OnDrain` | Run 前同步代码 / unit 内 `defer` / `WithDrain` / `Closer` | 核心 | 钩子从 5 个降到 1 个显式扩展点（drain）+ 2 类收尾 |
+| 5 个钩子 `OnPreStart` / `OnPostStart` / `OnPreStop` / `OnPostStop` / `OnDrain` | `igniti.Run` 前同步代码 / unit 内 `defer` / `WithDrain` / `Closer` | 核心 | 钩子从 5 个降到 1 个显式扩展点（drain）+ 2 类收尾 |
 | `HookFunc` / `CleanupFunc` + `CleanupTimeout` | `run()` 栈帧 `defer` + `WithClosers` | 核心 | Wire cleanup 由 `contrib/builtin/wire` 承接，不桥接框架 hook |
 | `Drainer` 自动挂 `OnDrain` | `WithDrain(fn)` 显式注册 | 核心 | 无 `ErrDrainHooksRequireDrainTimeout` |
 | `Ready` + `resolveProbe` 三级探测 | 提前 `net.Listen` / 显式 barrier / `Health.State()` | 核心 + 应用 | 端口就绪在 Run 前同步解决 |
@@ -46,7 +46,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `Bus` / `Transport` / `Delivery` | `Publishers`/`Publisher` 与 `Subscriptions` 分层；驱动侧 `Sender` / `Receiver` 泵 SPI | `Subscriptions` 本身就是 `Unit` |
 | `Invoke` / `InvokeOptions`（重试、超时、panic 终态、AutoAck / ContinueOnError） | 核心 Ack 协议（`AckAuto`/`AckManual`）+ `Retry` 中间件（Ack 协议内层）+ `ErrorHandler` / DLQ | panic 内建捕获无需手动 Recover；失败默认不 Ack 停订阅保至少一次；无 `AutoAck`/`ContinueOnError` 组合矩阵 |
 | 扇出 / 消费组 / `MaxInFlight` | `Group` 归驱动 `ConsumerConfig`（不同组全量、同组跨实例竞争）；核心 `WithConcurrency` + `WithOrdering`（`OrderAuto`/`OrderByKey`/`OrderByPartition`） | 无跨调用合并 fanout、无 `Members` 模拟并发、无全局流参数冲突 |
-| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Run` 前完成，只返回 `error`）；`Subscriptions` 直接作为 Unit 交给 `igniti.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
+| `InitContext`、Bus 构造期提前 Start、`pending` + `rollbackStart` | `Subscribe` 纯本地静态注册（`Up` 前完成，只返回 `error`）；`Subscriptions` 直接作为 Unit 交给 `igniti.Run` | 无 `BusReadyTimeout` 干等、无 `SubscriptionUnit` 包装器 |
 | `Topic.Publish(ctx, v)` 三级找 Bus（`WithBus` → ctx → `Default()`） | 业务显式注入 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`） | 无全局槽、无 ctx 藏资源 |
 | `Resolver` / `ResolvedSubscription` / `TopicConfig`（配置路由） | `map[messaging.Topic]Sender` / `map[messaging.Topic]Receiver` 静态注册表（构造后不可变） | 无动态 resolver 半成品 |
 | `redelivery.go` / `RedeliveryLimiter`（全局 msgID 连坐计数重投） | `Retry` 中间件（单次调用有限重试）+ `ErrorHandler`（返回 nil 确认推进，返回 err 停订阅靠位点重投） | 删除全局 msgID 连坐表，不卡分区连续前缀 |
@@ -63,18 +63,18 @@ lynx 语义（`ordered.go` 原文）：把多个 `Service` 包成一个；`Init`
 igniti 的答案分两层：
 
 - **绝大多数场景不再需要它**：端口就绪 → 提前 `net.Listen`（`ln.Addr()` 同步可知）；依赖就绪 → 构造期同步等待（`db.PingContext`、broker 握手）；启动顺序 → `run()` 里的代码顺序。
-- **确实需要"运行期等 A 进入某状态再启动 B"**：**已定做 `contrib/builtin/ordered`** —— `ordered.New(name, units...) *ordered.Group`（返回的 `Group` 本身是 `Unit`），内部用**文档化的可选接口** `interface{ Ready() <-chan struct{} }` 表达就绪信号（不实现则视为"已调用 `Run`"，只保证逆序 `Shutdown`）。这是 contrib 内部的显式约定，不是核心的隐式类型断言。
+- **确实需要"运行期等 A 进入某状态再启动 B"**：**已定做 `contrib/builtin/ordered`** —— `ordered.New(name, units...) *ordered.Group`（返回的 `Group` 本身是 `Unit`），内部用**文档化的可选接口** `interface{ Ready() <-chan struct{} }` 表达就绪信号（不实现则视为"已调用 `Up`"，只保证逆序 `Down`）。这是 contrib 内部的显式约定，不是核心的隐式类型断言。
 
-注意：这是**语义变化而非等价替换** —— 顺序从"框架扫描 + 三级探测"变成"组合子 + 显式就绪接口"，迁移时需逐个 case 检查。串行逆序 `Shutdown` 共享框架的 `sctx` 预算，前一个吃光预算会影响后一个（文档必须写明）。
+注意：这是**语义变化而非等价替换** —— 顺序从"框架扫描 + 三级探测"变成"组合子 + 显式就绪接口"，迁移时需逐个 case 检查。串行逆序 `Down` 共享框架的 `sctx` 预算，前一个吃光预算会影响后一个（文档必须写明）。
 
 ### 3.2 多任期（`cluster.Singleton`）
 
-包装函数：每任期以新 `termCtx` **新调用一次** `Run`，丢租约时 `Shutdown(termCtx)` 并 join 后再竞选。lynx 的 `doneOnce` / `runDone` 跨任期残留、`taskCtx` 取自 `AppContext` 导致在途任务收不到取消，在新模型里结构上不可能出现。→ `contrib/cluster`，无需核心概念。
+包装函数：每任期以新 `termCtx` **新调用一次** `Up`，丢租约时 `Down(termCtx)` 并 join 后再竞选。lynx 的 `doneOnce` / `runDone` 跨任期残留、`taskCtx` 取自 `AppContext` 导致在途任务收不到取消，在新模型里结构上不可能出现。→ `contrib/cluster`，无需核心概念。
 
 ### 3.3 事件订阅的生命周期
 
 lynx：`EventHandler[T]` 四方法 + `Init(AppContext)` 回填 + `NewEventHandlerService` 空转 `Start`。
-igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注册到 `Subscriptions`；`sm` 本身就是 `Unit`（`Run`/`Shutdown`），直接放进 `igniti.Run` 的 `units`，排空与句柄关闭由框架统一驱动。→ 无需核心概念。
+igniti：`err := sm.Subscribe("order.created", handler)` 在 `Up` 前静态注册到 `Subscriptions`；`sm` 本身就是 `Unit`（`Up`/`Down`），直接放进 `igniti.Run` 的 `units`，排空与句柄关闭由框架统一驱动。→ 无需核心概念。
 
 ## 4. server / client / contrib 对照
 
@@ -87,7 +87,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `contrib/registry`：`Registry` / `Discovery` / `Watcher` / `Advertiser` / `Registrar` / `Resolver` / `Picker` / `KeyedPicker` / DNS / `grpc_resolver` / `http_transport` / `PullPolicy` | `contrib/registry` 整体保留；**Registrar 的注销 = `WithDrain` 动作**；endpoint 因提前 Listen 立即可知（`waitForEndpoints` 50ms 轮询消失） | contrib |
 | `contrib/registry-redis`、`contrib/consul` | 同上，后端实现 | contrib |
 | `contrib/cluster`（`Coordinator` / `Lease` / `Leadership` / `TTLAware` / campaign / singleton / once）+ `cluster-redis` | `contrib/cluster`；`Singleton` 组合 Unit；时间源用 `contrib/builtin/clock` | contrib |
-| `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Run` 起 cron、`Shutdown` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
+| `contrib/schedule`（`Scheduler` / `Task` / `HandlerFunc` / exclusive / fire） | `contrib/schedule`：`Scheduler` 是一个 Unit（`Up` 起 cron、`Down` 停 cron 等在途）；`Exclusive` 仍是 `task(ctx)` 内 TryOnce | contrib |
 | `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`Subscriptions` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存驱动），Kafka 驱动为 **`contrib/messaging-kafka`**（`package kafka`，显式 `Broker` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | `contrib/telemetry`（规划）：显式 middleware + 显式 provider，不设全局 | contrib（未实现，见 §8） |
 | `contrib/zap`（`SyncableLogger`） | **`contrib/log-zap`**（独立 module，已实现）：基于 zap 官方 slog handler（`zapslog`），`JSON` / `Console` 是 `ignitilog.NewHandler` 的 build 参数，刷出走 `Flushable` / `ignitilog.Closer` 而不是 `defer Sync`；同一形状另有 `contrib/log-zerolog`（lynx 无对应物） | contrib |
@@ -137,7 +137,7 @@ igniti：`err := sm.Subscribe("order.created", handler)` 在 `Run` 前静态注�
 | `igniti`（核心）+ `ignititest` | 核心 module | 无 | 已实现（测试含 `-race`） |
 | `contrib/builtin/http` | 核心扩展 module `contrib/builtin` | 无 | 已实现 |
 | `contrib/builtin/health` | 核心扩展 module `contrib/builtin` | 无（import 核心） | 已实现（已接入核心 `Report`，输出逐项 `checks` map；卡死检查项按超时返回 503；`ReadinessHandler` 返回 `(http.Handler, error)`，负的检查预算构造期报错） |
-| `contrib/builtin/ordered` | 核心扩展 module `contrib/builtin` | 无 | 已实现（子 unit 的 panic recover 成带堆栈的错误；`Shutdown` 幂等） |
+| `contrib/builtin/ordered` | 核心扩展 module `contrib/builtin` | 无 | 已实现（子 unit 的 panic recover 成带堆栈的错误；`Down` 幂等） |
 | `contrib/builtin/debug` | 核心扩展 module `contrib/builtin` | 无 | 已实现（私有 mux pprof + `/loglevel` 走 `slog.LevelVar` + `/version`） |
 | `contrib/builtin/log` | 核心扩展 module `contrib/builtin` | 无（不 import 核心） | 已实现（`Config`/`NewHandler` + `StdlibJSON`/`StdlibText` + `ParseLevel` + `Flushable`/`Closer{F}` + `WithAttrs`/`AttrsFrom`/`NewAttrsHandler`；零隐式环境读取；不做 Multi/Redact/Buffered/Sample；`Flushable` 对 `*os.File` 只在普通文件上 fsync，管道 / 终端 / 设备上视为成功） |
 | `contrib/builtin/wire` | 核心扩展 module `contrib/builtin` | 无 | 已实现（`NewCleanup` 幂等 Closer 适配 + provider 模板，无装配器） |

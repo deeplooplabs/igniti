@@ -53,7 +53,7 @@ type Config struct {
 	SlowEvery       time.Duration // 慢任务触发间隔
 	SlowWork        time.Duration // 慢任务单次耗时（故意大于 SlowEvery 以演示防重入）
 	CleanupEvery    time.Duration // 带锁清理任务间隔（用 @every 描述符演示 Cron 注册）
-	InflightTimeout time.Duration // schedule 自身 Run 收到取消后等在途任务的预算（WithInflightTimeout）
+	InflightTimeout time.Duration // schedule 自身 Up 收到取消后等在途任务的预算（WithInflightTimeout）
 }
 
 func defaultConfig() Config {
@@ -85,7 +85,7 @@ func buildScheduler(cfg Config, deps Deps) (*schedule.Scheduler, error) {
 		return nil, err
 	}
 
-	// 1) 简单间隔任务：WithImmediate 让 Run 开始后立刻先跑一次，之后按周期触发。
+	// 1) 简单间隔任务：WithImmediate 让 Up 开始后立刻先跑一次，之后按周期触发。
 	if _, err := sched.Every(cfg.HeartbeatEvery, func(ctx context.Context) error {
 		deps.Logger.InfoContext(ctx, "heartbeat task running", "ts", time.Now().Format(time.RFC3339))
 		return nil
@@ -140,7 +140,7 @@ func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...igniti.Option)
 	}
 	opts := []igniti.Option{
 		igniti.WithLogger(deps.Logger),
-		// 停止语义：Shutdown 停止新触发、取消任务 ctx 并等在途任务退出；预算就是 ShutdownTimeout。
+		// 停止语义：Down 停止新触发、取消任务 ctx 并等在途任务退出；预算就是 ShutdownTimeout。
 		// 因此必须给 ShutdownTimeout 留出大于常见任务收尾时间的余量（示例默认 10s）。
 		igniti.WithShutdownTimeout(10 * time.Second),
 		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),

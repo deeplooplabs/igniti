@@ -29,7 +29,7 @@ func TestWithInflightTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sm.Shutdown(context.Background()) }()
+		defer func() { _ = sm.Down(context.Background()) }()
 		if err := sm.Subscribe("t", func(context.Context, *Message) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +43,7 @@ func TestWithInflightTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sm.Shutdown(context.Background()) }()
+		defer func() { _ = sm.Down(context.Background()) }()
 		if err := sm.Subscribe("z", func(context.Context, *Message) error { return nil }, WithInflightTimeout(0)); err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func TestWithInflightTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sm.Shutdown(context.Background()) }()
+		defer func() { _ = sm.Down(context.Background()) }()
 		err = sm.Subscribe("n", func(context.Context, *Message) error { return nil }, WithInflightTimeout(-time.Second))
 		if err == nil || !strings.Contains(err.Error(), "inflight timeout must not be negative") {
 			t.Fatalf("negative WithInflightTimeout must fail Subscribe, got %v", err)

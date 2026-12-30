@@ -20,12 +20,12 @@ go run .
 ## 核心设计点
 
 1. **注册与摘流的正确时机**：
-   - `Registrar` 是 `Unit`（`Run` 里 `Register` + 心跳，`Shutdown` 里 `Deregister`）。
+   - `Registrar` 是 `Unit`（`Up` 里 `Register` + 心跳，`Down` 里 `Deregister`）。
    - `Deregister` 显式挂到 `igniti.WithDrain(reg.Deregister)`：停机第 2 阶段就先注销并**立即停止心跳续期**（`Deregister` 内部关闭 `stopHB`），配合 `WithDrainTimeout` 等待上游服务发现缓存传播。**此时第 3 阶段还没开始，你的 worker / HTTP 请求处理仍在正常跑**，不会把在途流量一刀切断。
-   - `Deregister` 本身是幂等的，随后 `Registrar.Shutdown` 再调一次不会重复报错。
+   - `Deregister` 本身是幂等的，随后 `Registrar.Down` 再调一次不会重复报错。
 2. **`TermFunc` 每次新建内部组件，不跨任期复用**：
    - `cluster.Singleton` 的 `term` 参数是 `func(ctx context.Context) error`（`TermFunc`），不是 Service 对象。每次抢到租约重新调用一次，`done`/`cancel` 等状态都在栈帧局部。
-   - 示例在 `term` 内新建 `schedule.New(...)`（选项非法时返回 error）并直接调用 `leaderSched.Run(termCtx)`，天然满足 `TermFunc` 契约（ctx 取消 → 停止调度并等在途任务收尾 → 返回 nil）。
+   - 示例在 `term` 内新建 `schedule.New(...)`（选项非法时返回 error）并直接调用 `leaderSched.Up(termCtx)`，天然满足 `TermFunc` 契约（ctx 取消 → 停止调度并等在途任务收尾 → 返回 nil）。
 3. **绝不双跑的保证在 `Singleton` 里**：
    - 租约丢失或外部停机时，`Singleton` 先取消 `termCtx`，然后**阻塞等待 `termFunc` 返回（join）**，之后才释放租约并尝试下一次竞选。因此上一个任期没退出干净，绝不会开启下一个任期。
 4. **内存后端的边界（诚实说明）**：

@@ -52,7 +52,7 @@ func TestEveryWithFakeClockNoSleep(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- sched.Run(ctx) }()
+	go func() { done <- sched.Up(ctx) }()
 
 	for i := 1; i <= 3; i++ {
 		select {
@@ -107,7 +107,7 @@ func measurePeak(window time.Duration, fn schedule.TaskFunc, opts ...schedule.Ta
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
+	go func() { done <- s.Up(ctx) }()
 	time.Sleep(window)
 	cancel()
 	<-done
@@ -146,7 +146,7 @@ func TestTaskTimeoutCancelsTaskContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = s.Run(ctx) }()
+	go func() { _ = s.Up(ctx) }()
 
 	select {
 	case err := <-errCh:

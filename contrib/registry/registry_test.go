@@ -13,8 +13,8 @@ import (
 )
 
 type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 var _ unitShape = (*registry.Registrar)(nil)
@@ -50,7 +50,7 @@ func (b *countingBackend) Deregister(ctx context.Context, inst registry.Instance
 	return b.inner.Deregister(ctx, inst)
 }
 
-func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
+func TestRegistrar_DrainDeregisterThenDownDoesNotDuplicate(t *testing.T) {
 	// 提前 Listen：地址在 Run 之前就已知
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -69,7 +69,7 @@ func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runDone := make(chan error, 1)
-	go func() { runDone <- reg.Run(ctx) }()
+	go func() { runDone <- reg.Up(ctx) }()
 
 	// 等注册生效
 	waitCond(t, func() bool {
@@ -96,7 +96,7 @@ func TestRegistrar_DrainDeregisterThenShutdownDoesNotDuplicate(t *testing.T) {
 	}
 
 	// 2) 模拟框架停止阶段调用 Shutdown：不重复注销
-	if err := reg.Shutdown(drainCtx); err != nil {
+	if err := reg.Down(drainCtx); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 	if got := backend.deregN.Load(); got != 1 {
@@ -117,12 +117,12 @@ func TestRegistrar_RegisterFailureReturnsError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = reg.Run(context.Background())
+	err = reg.Up(context.Background())
 	if !errors.Is(err, boom) {
 		t.Fatalf("Run() = %v, want wrapped boom", err)
 	}
 	// 从未成功注册也失败时，Shutdown 不应报错
-	if err := reg.Shutdown(context.Background()); err != nil {
+	if err := reg.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
-	go func() { runDone <- reg.Run(ctx) }()
+	go func() { runDone <- reg.Up(ctx) }()
 	waitCond(t, func() bool { return backend.heartN.Load() >= 3 })
 	select {
 	case err := <-runDone:
@@ -157,7 +157,7 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDone2 := make(chan error, 1)
-	go func() { runDone2 <- reg2.Run(context.Background()) }()
+	go func() { runDone2 <- reg2.Up(context.Background()) }()
 	select {
 	case err := <-runDone2:
 		if err == nil {
@@ -166,7 +166,7 @@ func TestRegistrar_HeartbeatFatalPolicy(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("心跳致命模式下 Run 未返回错误")
 	}
-	if err := reg2.Shutdown(context.Background()); err != nil {
+	if err := reg2.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestRegistrar_ConcurrentDeregisterRunsOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
-	go func() { runDone <- reg.Run(ctx) }()
+	go func() { runDone <- reg.Up(ctx) }()
 	waitCond(t, func() bool { return backend.registerN.Load() == 1 })
 
 	var wg sync.WaitGroup

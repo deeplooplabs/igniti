@@ -11,7 +11,7 @@ import (
 )
 
 // DefaultReceiverCloseTimeout 是单条订阅在排空结束后关闭 Receiver（停会话、最后一次提交位点、释放句柄）
-// 的默认预算。它独立于 InflightTimeout，且实际执行受 Shutdown(ctx) 更早的预算约束。
+// 的默认预算。它独立于 InflightTimeout，且实际执行受 Down(ctx) 更早的预算约束。
 const DefaultReceiverCloseTimeout = 10 * time.Second
 
 type subscriberState int8
@@ -22,21 +22,21 @@ const (
 	subscriberClosed
 )
 
-// Subscriptions 管理一组按逻辑 topic 注册的订阅，本身实现 igniti.Unit（Run / Shutdown 结构化满足，
+// Subscriptions 管理一组按逻辑 topic 注册的订阅，本身实现 igniti.Unit（Up / Down 结构化满足，
 // 本包不需要 import 根包 igniti）。
 //
 // 职责与边界：
 //   - 持有 map[Topic]Receiver（构造即转移 Receiver 句柄所有权；Subscriptions 负责在关停时恰好关闭每个句柄一次）；
 //   - 每个逻辑 topic 只允许一条 Subscribe（重复报 ErrDuplicateSubscription）；Group 在 Receiver 构造配置中固定，
 //     需要多份独立消费/广播时用不同 Group 的 Receiver 注册；
-//   - Subscribe 只能在 Run 前调用（注册表运行期不可变）；
+//   - Subscribe 只能在 Up 之前调用（注册表运行期不可变）；
 //   - 核心负责并发 worker、顺序落槽、排空窗口、Ack 协议、中间件、ErrorHandler/DLQ 与 fail-fast / 隔离策略；
 //     Receiver 只负责拉取、确认句柄与位点提交。
 //
 // 错误报告归属（与 igniti.Run 的 runErrs / shutdownErrs 对齐、不重复上报）：
 //   - 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时、位点冲刷与句柄关闭失败，
-//     统一通过 Run 的返回值报告；
-//   - Shutdown(ctx) 只发停止信号并在预算内等待：正常等到全部退出时返回 nil；预算先耗尽时立即取消在途
+//     统一通过 Up 的返回值报告；
+//   - Down(ctx) 只发停止信号并在预算内等待：正常等到全部退出时返回 nil；预算先耗尽时立即取消在途
 //     handler 的 ctx 并返回 ctx.Err()（后台继续把句柄关闭完）。
 type Subscriptions struct {
 	logger       *slog.Logger
@@ -53,11 +53,11 @@ type Subscriptions struct {
 
 	mu          sync.Mutex
 	state       subscriberState
-	stopping    bool // Shutdown 已被请求（用于隔离模式下停机时 Run 返回 nil）
+	stopping    bool // Down 已被请求（用于隔离模式下停机时 Up 返回 nil）
 	runCancel   context.CancelFunc
 	forceCancel context.CancelFunc
-	stopCh      chan struct{} // Shutdown 首次调用时关闭
-	runDone     chan struct{} // Run 的全部收尾（含无订阅句柄关闭）完成时关闭
+	stopCh      chan struct{} // Down 首次调用时关闭
+	runDone     chan struct{} // Up 的全部收尾（含无订阅句柄关闭）完成时关闭
 }
 
 type subscriberEntry struct {
@@ -70,7 +70,7 @@ type subscriptionResult struct {
 	err error
 }
 
-// NewSubscriptions 基于 map[Topic]Receiver 创建多 topic 订阅集合与运行时 Subscriptions（允许空 map；但 Run 时无订阅会报 ErrNoSubscriptions）。
+// NewSubscriptions 基于 map[Topic]Receiver 创建多 topic 订阅集合与运行时 Subscriptions（允许空 map；但 Up 时无订阅会报 ErrNoSubscriptions）。
 //
 // 所有权：调用即接管 map 中全部非 nil Receiver。成功时由 Subscriptions 在关停流程关闭；校验失败时 Subscriptions 立即在
 // 有界预算内关闭全部非 nil Receiver 并把关闭错误 join 到返回错误里，调用方失败后不得再关闭它们。
@@ -147,7 +147,7 @@ func NewSubscriptions(receivers map[Topic]Receiver, opts ...SubscriptionsOption)
 	return m, nil
 }
 
-// Subscribe 注册一条订阅并返回错误（成功返回 nil）。只能在 Run 之前调用；每个逻辑 topic 只允许注册一次。
+// Subscribe 注册一条订阅并返回错误（成功返回 nil）。只能在 Up 之前调用；每个逻辑 topic 只允许注册一次。
 //
 // 处理链自外向内为：
 //
@@ -206,13 +206,13 @@ func (m *Subscriptions) Subscribe(logical string, handler HandlerFunc, opts ...S
 	return nil
 }
 
-// Run 启动全部已登记订阅并阻塞监督，满足 igniti.Unit 的 Run 契约：
-//   - 外部/框架取消 ctx 或调用 Shutdown：走优雅序列（丢弃未开始消息 → 在途排空 → 关 Receiver 并最后 Flush），
+// Up 启动全部已登记订阅并阻塞监督，满足 igniti.Unit 的 Up 契约：
+//   - 外部/框架取消 ctx 或调用 Down：走优雅序列（丢弃未开始消息 → 在途排空 → 关 Receiver 并最后 Flush），
 //     正常完成返回 nil（若关停中仍有真实错误如 Flush 失败，则聚合返回）；
 //   - 默认 fail-fast：任一订阅出错立即取消其余订阅并等待它们退出，返回聚合非 nil error（触发 igniti 异常关停）；
 //   - WithErrorIsolation 模式：单条订阅失败只取消它自己，调用隔离回调并记日志，其他订阅继续；
 //     全部订阅自行失败退出时返回聚合 error；若由停止信号触发退出则返回 nil（历史失败已通过回调实时上报）。
-func (m *Subscriptions) Run(ctx context.Context) (retErr error) {
+func (m *Subscriptions) Up(ctx context.Context) (retErr error) {
 	if ctx == nil {
 		return errors.New("messaging: nil context")
 	}
@@ -289,7 +289,7 @@ func (m *Subscriptions) supervise(ctx context.Context, runCancel context.CancelF
 
 	var (
 		received        int
-		stoppedBySignal bool // 外部 ctx 取消或 Shutdown 请求停止
+		stoppedBySignal bool // 外部 ctx 取消或 Down 请求停止
 		failFastFired   bool
 		errs            []error
 	)
@@ -339,13 +339,13 @@ func (m *Subscriptions) supervise(ctx context.Context, runCancel context.CancelF
 	return joinErrors(errs)
 }
 
-// Shutdown 请求停止全部订阅并在 ctx 预算内等待全部清理完成。结构化满足 igniti.Unit 的 Shutdown 契约。
+// Down 请求停止全部订阅并在 ctx 预算内等待全部清理完成。结构化满足 igniti.Unit 的 Down 契约。
 //
-//   - 订阅运行/排空/位点冲刷错误统一由 Run 的返回值报告；Shutdown 在正常等到全部退出时返回 nil；
+//   - 订阅运行/排空/位点冲刷错误统一由 Up 的返回值报告；Down 在正常等到全部退出时返回 nil；
 //   - ctx 预算先耗尽时：立即取消所有在途 handler 的 ctx（触发后端消息留待重投）并返回 ctx.Err()，
-//     后台仍会把 Receiver 关闭与位点冲刷收尾完成；可再次用新预算调用 Shutdown 继续等待；
-//   - Run 之前调用 Shutdown：状态直接置为 closed 并关闭全部 Receiver，之后不能再 Run / Subscribe。
-func (m *Subscriptions) Shutdown(ctx context.Context) error {
+//     后台仍会把 Receiver 关闭与位点冲刷收尾完成；可再次用新预算调用 Down 继续等待；
+//   - Up 之前调用 Down：状态直接置为 closed 并关闭全部 Receiver，之后不能再 Up / Subscribe。
+func (m *Subscriptions) Down(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
@@ -453,7 +453,7 @@ func (m *Subscriptions) shutdownRequested() bool {
 }
 
 func (m *Subscriptions) defaultErrorHandler() ErrorHandler {
-	// 日志由 Run 的 reportFailure 统一记录一次（错误链已由 runner 包装逻辑 topic 与消息 Key），避免重复打日志。
+	// 日志由 Up 的 reportFailure 统一记录一次（错误链已由 runner 包装逻辑 topic 与消息 Key），避免重复打日志。
 	return func(_ context.Context, _ *Message, err error) error {
 		return err
 	}

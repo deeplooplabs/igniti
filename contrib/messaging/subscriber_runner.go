@@ -20,7 +20,7 @@ var workerExitGrace = 5 * time.Second
 //  1. 取消 subCtx：Receiver 停止拉取，核心停止向 slot 投递新消息；
 //  2. worker 跳过一切尚未开始的排队消息（不处理、不 Ack，留给后端重启后重投）；
 //  3. 已开始执行的 handler 使用不含取消信号的 handlerCtx 继续运行，最长等 InflightTimeout
-//     （或外部 Shutdown 预算耗尽触发的 forceCtx）——超时则取消 handlerCtx；
+//     （或外部 Down 预算耗尽触发的 forceCtx）——超时则取消 handlerCtx；
 //  4. 之后才关闭 Receiver（内部：置 closing 使后续 Ack 失效 → 停泵 → 停周期提交 → 最终 Flush 连续前缀 → 关会话）；
 //  5. 有界等待 worker 与错误读取循环退出（防御忽略 ctx 的 handler 无限期拖住关停）。
 func (m *Subscriptions) run(s *subscriber, runCtx, forceCtx context.Context) error {
@@ -164,7 +164,7 @@ dispatch:
 		case <-forceCtx.Done():
 			timer.Stop()
 			cancelHandlers()
-			// 外层 Shutdown 已因自身预算到期返回 ctx.Err()，这里不再重复报 inflight timeout。
+			// 外层 Down 已因自身预算到期返回 ctx.Err()，这里不再重复报 inflight timeout。
 		}
 	}
 

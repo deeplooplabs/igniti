@@ -19,7 +19,7 @@ type AppRunningEvent struct{ Time time.Time }
 // AppDrainingEvent 表示摘流开始：readiness 已置失败（Draining），workCtx 尚未取消。
 type AppDrainingEvent struct{ Time time.Time }
 
-// AppStoppingEvent 表示 drain 结束，workCtx 即将取消，随后调用各 unit 的 Shutdown。
+// AppStoppingEvent 表示 drain 结束，workCtx 即将取消，随后调用各 unit 的 Down。
 type AppStoppingEvent struct{ Time time.Time }
 
 // AppClosingEvent 表示停止阶段已结束，开始按 LIFO 关闭资源。
@@ -32,14 +32,14 @@ type AppExitedEvent struct {
 	Err  error
 }
 
-// UnitStartEvent 表示框架即将调用该 unit 的 Run（按 units 顺序同步发出）。
+// UnitStartEvent 表示框架即将调用该 unit 的 Up（按 units 顺序同步发出）。
 type UnitStartEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
 }
 
-// UnitExitEvent 表示该 unit 的 Run 已返回。
+// UnitExitEvent 表示该 unit 的 Up 已返回。
 type UnitExitEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
@@ -48,19 +48,19 @@ type UnitExitEvent struct {
 	Err error
 }
 
-// UnitShutdownEvent 表示框架即将调用该 unit 的 Shutdown（按 units 顺序同步发出）。
+// UnitShutdownEvent 表示框架即将调用该 unit 的 Down（按 units 顺序同步发出）。
 type UnitShutdownEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
 }
 
-// UnitShutdownDoneEvent 表示该 unit 的 Shutdown 已返回。
+// UnitShutdownDoneEvent 表示该 unit 的 Down 已返回。
 type UnitShutdownDoneEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
-	// Err 是 Shutdown 的结果；非 nil 即会计入 Run 的返回值。
+	// Err 是 Down 的结果；非 nil 即会计入 Run 的返回值。
 	Err error
 }
 

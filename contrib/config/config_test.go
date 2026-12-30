@@ -167,7 +167,7 @@ func TestWatchUnit_AppliesValidatedUpdate(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- unit.Run(ctx) }()
+	go func() { done <- unit.Up(ctx) }()
 
 	// 先等 watcher 建立基线 mtime（至少 3 个轮询间隔），否则基线可能落在下面这次写入之后，
 	// 这次写入永远不会被重新校验（mtime 不再变化）。
@@ -198,7 +198,7 @@ func TestWatchUnit_AppliesValidatedUpdate(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
 	}
-	if err := unit.Shutdown(context.Background()); err != nil {
+	if err := unit.Down(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 

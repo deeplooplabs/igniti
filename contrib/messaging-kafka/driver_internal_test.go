@@ -579,7 +579,7 @@ func TestEndToEndCoreWithFakeKafkaReaderOffsetSemantics(t *testing.T) {
 		// 用 OrderByKey 时无显式 Key → Key 为空轮询？fromKafkaMessage 里 string(m.Key) 为空 ""，OrderByKey 无 Key 轮询 → 必分到不同 worker
 		runCtx, cancelRun := context.WithCancel(context.Background())
 		runDone := make(chan error, 1)
-		go func() { runDone <- sm.Run(runCtx) }()
+		go func() { runDone <- sm.Up(runCtx) }()
 
 		select {
 		case <-entered0:
@@ -871,7 +871,7 @@ func TestSelfSpawnedGoroutinesRecoverPanics(t *testing.T) {
 
 func startRun(sm *messaging.Subscriptions) <-chan error {
 	ch := make(chan error, 1)
-	go func() { ch <- sm.Run(context.Background()) }()
+	go func() { ch <- sm.Up(context.Background()) }()
 	return ch
 }
 

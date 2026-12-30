@@ -186,7 +186,7 @@ func WithSubscribeMiddleware(mws ...SubscribeMiddleware) SubscriptionsOption {
 }
 
 // WithErrorHandler 设置统一的失败处理函数。
-// 默认行为是原样返回错误：不 Ack、停止订阅，由 Run 的监督循环统一记录 Error 日志并触发 fail-fast（保证至少一次、不静默丢消息）。
+// 默认行为是原样返回错误：不 Ack、停止订阅，由 Up 的监督循环统一记录 Error 日志并触发 fail-fast（保证至少一次、不静默丢消息）。
 // 传入 nil 恢复默认行为。
 func WithErrorHandler(eh ErrorHandler) SubscriptionsOption {
 	return func(s *subscriberOptions) { s.errorHandler = eh }

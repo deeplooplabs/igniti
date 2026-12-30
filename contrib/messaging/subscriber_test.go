@@ -57,8 +57,8 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		})
 		mustSubscribe(t, sm2, "p", func(context.Context, *messaging.Message) error { return nil },
 			messaging.WithOrdering(messaging.OrderByPartition))
-		_ = sm2.Shutdown(ctx)
-		_ = sm.Shutdown(ctx)
+		_ = sm2.Down(ctx)
+		_ = sm.Down(ctx)
 	})
 
 	t.Run("WithReceiverCloseTimeout：显式 0 为零预算不折叠成默认值，负数构造报错且清理 Receiver", func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		runDone := startManager(ctx, smZero)
 		time.Sleep(30 * time.Millisecond)
 		start := time.Now()
-		_ = smZero.Shutdown(ctx)
+		_ = smZero.Down(ctx)
 		runErr := recvWithTimeout(t, runDone, 2*time.Second, "Run exit with zero close budget")
 		if time.Since(start) > time.Second || runErr == nil || !errors.Is(runErr, context.DeadlineExceeded) {
 			t.Fatalf("explicit close timeout 0 must yield immediate DeadlineExceeded, elapsed=%s err=%v", time.Since(start), runErr)
@@ -109,13 +109,13 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 			return err != nil && strings.Contains(err.Error(), "running")
 		}, "running state gate")
 
-		if err := sm.Run(ctx); err == nil || !strings.Contains(err.Error(), "already started") {
-			t.Fatalf("second Run want already started error, got %v", err)
+		if err := sm.Up(ctx); err == nil || !strings.Contains(err.Error(), "already started") {
+			t.Fatalf("second Up want already started error, got %v", err)
 		}
 
 		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if err := sm.Shutdown(sctx); err != nil {
+		if err := sm.Down(sctx); err != nil {
 			t.Fatalf("Shutdown failed: %v", err)
 		}
 		if err := recvWithTimeout(t, runDone, 3*time.Second, "Run exit"); err != nil {
@@ -124,7 +124,7 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 		if err := sm.Subscribe("a", func(context.Context, *messaging.Message) error { return nil }); !errors.Is(err, messaging.ErrClosed) {
 			t.Fatalf("after close Subscribe want ErrClosed, got %v", err)
 		}
-		if err := sm.Run(ctx); !errors.Is(err, messaging.ErrClosed) {
+		if err := sm.Up(ctx); !errors.Is(err, messaging.ErrClosed) {
 			t.Fatalf("after close Run want ErrClosed, got %v", err)
 		}
 	})
@@ -163,7 +163,7 @@ func TestSubscriberValidationAndStateGates(t *testing.T) {
 				defer wg.Done()
 				sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				_ = sm.Shutdown(sctx)
+				_ = sm.Down(sctx)
 			}()
 		}
 		wg.Wait()
@@ -276,7 +276,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}, "three messages settled")
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if err := sm.Shutdown(sctx); err != nil {
+		if err := sm.Down(sctx); err != nil {
 			t.Fatal(err)
 		}
 		recvWithTimeout(t, runDone, 3*time.Second, "Run")
@@ -373,7 +373,7 @@ func TestAckProtocolErrorHandlerAndDLQ(t *testing.T) {
 		}
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 
 		r2 := newFakeReceiver(false)
@@ -433,7 +433,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 		}
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 	})
 
@@ -497,7 +497,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 		}
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 	})
 
@@ -543,7 +543,7 @@ func TestRetryPanicAndTyped(t *testing.T) {
 		waitCond(t, 2*time.Second, func() bool { return acks.Load() == 2 && ehCount.Load() == 1 }, "both messages settled")
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = sm.Shutdown(sctx)
+		_ = sm.Down(sctx)
 		recvWithTimeout(t, runDone, 2*time.Second, "Run exit")
 	})
 }

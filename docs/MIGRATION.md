@@ -150,7 +150,7 @@ func run(ctx context.Context) error {
 
 	units := append([]igniti.Unit{
 		igniti.Named("http", ignitihttp.New(&http.Server{Handler: mux}, ln)),
-		igniti.Named("registrar", reg), // Registrar 自身实现 Run/Shutdown
+		igniti.Named("registrar", reg), // Registrar 自身实现 Up/Down
 	}, orderUnits...)
 
 	// 6) 通电：一个调用点看清全部配置；返回时 drain 已完成、unit 全退出、closers 已关
@@ -194,7 +194,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 
 - `app.Config().GetString(...)` 全部消失 → 强类型字段。
 - `eventbus.Default()` 消失 → `*Publisher` / `Subscriptions` / Broker 全部是显式参数或局部变量。
-- `srv.Ready()` / `AdvertiseAddr()` / `waitForEndpoints` 50ms 轮询消失 → `ln.Addr()` 在 `Run` 前就是已知字符串。
+- `srv.Ready()` / `AdvertiseAddr()` / `waitForEndpoints` 50ms 轮询消失 → `ln.Addr()` 在启动前就是已知字符串。
 - `OnPostStop(cleanup)` 消失 → `defer`（顺序由编译器保证）。
 - `Drainer` 自动挂 `OnDrain` 消失 → `WithDrain(reg.Deregister)` 显式一行。
 - `app.HealthCheckers()` 的类型断言收集消失 → `h.Add(name, fn)` 显式注册。
@@ -211,11 +211,11 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `app.RegisterFactory` / `ServiceFactory` | 普通 `for` 循环 |
 | `app.OnPreStart` / `OnPostStart` | `igniti.Run` 之前的同步代码（迁移、预热） |
 | `app.OnDrain(fn)` / `Drainer` 自动挂载 | `igniti.WithDrain(fn)` |
-| `app.OnPreStop` | unit 的 `Shutdown` |
+| `app.OnPreStop` | unit 的 `Down` |
 | `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `igniti.WithClosers(c)` |
 | `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `igniti.WithHealth(h)` |
 | `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitihttp.New(srv, ln)`（`contrib/builtin/http` 包名 `http`，与标准库同文件使用时加别名） |
-| `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Run` 前已知） |
+| `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Up` 前已知） |
 | `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `Publishers` |
 | `EventHandler[T]` + `NewEventHandlerService` | `messaging.SubscribeTyped` / `sm.Subscribe` + `Subscriptions`（本身就是 `Unit`）；Group 写在 `Receiver` 配置 |
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
@@ -248,7 +248,7 @@ func newUnits(
 	return []igniti.Unit{
 		igniti.Named("http", ignitihttp.New(srv, ln)),
 		igniti.Named("registrar", reg),
-		igniti.Named("order-consumer", sm), // Subscriptions 本身实现 Run/Shutdown
+		igniti.Named("order-consumer", sm), // Subscriptions 本身实现 Up/Down
 	}
 }
 ```
@@ -291,7 +291,7 @@ func FromLynxService(s lynx.Service) igniti.Unit {
 	return igniti.NewUnit(
 		func(ctx context.Context) error {
 			// lynx 的 Start(ctx) 阻塞；它的 ctx 取消不是停止信号（框架在 Stop 之后才 cancel），
-			// 所以真正的停止靠 Shutdown → s.Stop
+			// 所以真正的停止靠 Down → s.Stop
 			err := s.Start(ctx)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				return err
@@ -320,15 +320,15 @@ type lynxServiceAdapter struct{ u igniti.Unit }
 
 func (a *lynxServiceAdapter) Name() string                    { return "igniti-unit" }
 func (a *lynxServiceAdapter) Init(lynx.AppContext) error       { return nil } // 依赖已在构造函数里
-func (a *lynxServiceAdapter) Start(ctx context.Context) error  { return a.u.Run(ctx) }
-func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shutdown(ctx) }
+func (a *lynxServiceAdapter) Start(ctx context.Context) error  { return a.u.Up(ctx) }
+func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Down(ctx) }
 ```
 
 ## 6. 迁移检查清单
 
 1. 删全局：`lynx.Get()` / `eventbus.Default()` / `slog.SetDefault` → 构造函数参数。
 2. `app.Config().GetString(...)` → 强类型 `cfg` 字段；需要动态的改 `*config.Store[T]`。
-3. 每个 `Service` → `Unit`（`Run` / `Shutdown`）；`Init` 里的依赖搬进构造函数。
+3. 每个 `Service` → `Unit`（`Up` / `Down`）；`Init` 里的依赖搬进构造函数。
 4. `OnDrain` / `Drainer` → `igniti.WithDrain(...)`。
 5. `OnPostStop(cleanup)` → `defer`。
 6. server 的 `Ready()` / `AdvertiseAddr()` / `waitForEndpoints` → 提前 `net.Listen` + `ln.Addr()`。
@@ -351,7 +351,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Shut
 | `WithMembers(n)` / 空 Group 合并 fanout | `messaging.WithConcurrency(n)`（订阅选项） | 并发是纯核心 worker 数，不再创建 n 个后端消费成员 |
 | `WithMaxRedeliveries(n)` / `WithRedeliveryBackoff` / `WithOnExhausted` | `messaging.WithMiddleware(messaging.Retry(attempts, delay))` + `messaging.WithErrorHandler(...)` | 核心不再做内建循环重投：瞬时重试用 `Retry` 中间件（Ack 协议内层）；最终失败默认不 Ack 停订阅靠位点重投，或 `ErrorHandler`/`DLQErrorHandler` 处理返回 nil 后 Ack |
 | `WithDLQ(...)` / DLQ 钩子 | `messaging.WithErrorHandler(messaging.DLQErrorHandler(pm, ""))`（死信 topic 需预先注册在 `pm`） | 死信投递失败原消息不 Ack、订阅失败退出；内置 `kafka.Sender` 默认同步确认保证死信落盘 |
-| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`Subscriptions`）直接放进 `units`；`pm` / `broker` 放进 `WithClosers` | `Subscriptions` 原生 `Run`/`Shutdown`；`WithClosers(broker, pm)` LIFO 先关 `pm` 后关 `broker` |
+| `messaging.SubscriptionUnit(sub)` 包装成 Unit | `sm`（`Subscriptions`）直接放进 `units`；`pm` / `broker` 放进 `WithClosers` | `Subscriptions` 原生 `Up`/`Down`；`WithClosers(broker, pm)` LIFO 先关 `pm` 后关 `broker` |
 | `WithMarshaler(...)` 每次必填；`TypedMessage` 含 `Payload T` + `PayloadBytes []byte` | 默认 `JSONMarshaler`（`Publishers` / `Subscriptions` 级 `WithPublisherMarshaler`/`WithSubscriberMarshaler` 或 Topic 级 `WithTopicMarshaler` 配置）；`TypedMessage[T]` 内嵌 `*Message` 加 `Payload T` | 原始字节直接读 `tm.Message.Payload`（不再有 `PayloadBytes`）；需要非 JSON 解码用 `HandleTyped(m, h)` 或 `WithSubscriberMarshaler` |
 | 默认或手动注入 UUID `id` header / 自动建 topic | **都不自动做**（框架不提供自动写 header 开关，需要时自己 `WithHeader`；`ProducerConfig.AllowAutoTopicCreation` 为普通 `bool` 默认 `false`，消费者绝不主动建 topic） | 需要自定义 header 时显式 `WithHeader`；topic 由运维/迁移流程预建 |
 
@@ -383,7 +383,7 @@ v0.3 分层骨架完全不变（`Unit`/`Closer` 分工、Ack 内 `Retry`、Error
 | `messaging.NewPublisherManager` | `messaging.NewPublishers` | 签名不变（仍接收 `map[Topic]Sender` 与 `PublishersOption`） |
 | `messaging.PublisherManagerOption` | `messaging.PublishersOption` | 各 `WithPublisher...` / `WithTopic...` / `WithPublishMiddleware` 函数名不变 |
 | `PublisherManager.Publisher(logical)` | `Publishers.Get(logical)` | 仍返回 `(*Publisher, bool)`，未注册返回 `(nil, false)` |
-| `messaging.SubscriberManager` | `messaging.Subscriptions` | 一组订阅关系的注册表 + 核心 runner（`Unit`：`Run`/`Shutdown`） |
+| `messaging.SubscriberManager` | `messaging.Subscriptions` | 一组订阅关系的注册表 + 核心 runner（`Unit`：`Up`/`Down`） |
 | `messaging.NewSubscriberManager` | `messaging.NewSubscriptions` | 签名不变（仍接收 `map[Topic]Receiver` 与 `SubscriptionsOption`） |
 | `messaging.SubscriberManagerOption` | `messaging.SubscriptionsOption` | 各 `WithSubscriber...` / `WithSubscribeMiddleware` / `WithError...` 函数名不变；刻意不叫 `SubscriberOption`，避免与单条订阅的 `SubscribeOption` 视觉混淆 |
 

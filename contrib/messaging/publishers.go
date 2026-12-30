@@ -17,7 +17,7 @@ import (
 //     底层共享连接（如 kafka.Client）不归 Publishers 关闭，由用户在组装层自行关闭；
 //   - 失败：Publishers 立即在有界预算内关闭全部非 nil Sender 并把关闭错误并入返回错误，调用方失败后再也不要关它们。
 //
-// Publishers 没有后台 goroutine、没有 Run/Start，不是 igniti.Unit。
+// Publishers 没有后台 goroutine、没有 Up/Down，不是 igniti.Unit。
 type Publishers struct {
 	publishers map[string]*Publisher
 	topics     []Topic // 已按 logical/physical 排序，关闭与遍历顺序稳定

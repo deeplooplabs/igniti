@@ -1,8 +1,8 @@
 // Package schedule 提供基于 cron 表达式或固定间隔的任务调度器。
 //
 // 与 lynx 的区别：
-//   - Scheduler 本身就是一个 igniti.Unit（Run/Shutdown），不需要 Init(AppContext)。
-//   - 任务 ctx 派生自本次 Run 的 ctx：Run 取消或 Shutdown 触发时，在途任务的 ctx 一定收到取消，
+//   - Scheduler 本身就是一个 igniti.Unit（Up/Down），不需要 Init(AppContext)。
+//   - 任务 ctx 派生自本次 Up 的 ctx：Up 的 ctx 取消或 Down 触发时，在途任务的 ctx 一定收到取消，
 //     不会出现 lynx 里"租约丢失只取消 innerCtx，而任务还在用 AppContext.Context()"的双跑问题。
 //   - 不在跨任期之间复用同一个实例：多任期场景（如 cluster.Singleton）请在每次任期函数里
 //     新建 Scheduler（它的定时器与在途状态全是局部状态）。
@@ -59,7 +59,7 @@ type TaskOption func(*entry)
 // WithExclusive 指定同一进程内上一轮还在执行时跳过本轮（不排队、不并发叠加）。
 func WithExclusive() TaskOption { return func(e *entry) { e.exclusive = true } }
 
-// WithImmediate 指定 Run 开始后立即执行第一次（默认等第一个周期结束再执行）。
+// WithImmediate 指定 Up 开始后立即执行第一次（默认等第一个周期结束再执行）。
 func WithImmediate() TaskOption { return func(e *entry) { e.immediate = true } }
 
 // WithTaskTimeout 给单次任务执行设置超时预算（ctx 截止）。
@@ -110,7 +110,7 @@ func WithInflightTimeout(d time.Duration) Option {
 	}
 }
 
-// Scheduler 是一个 Unit：Run 调度并阻塞，Shutdown 停止触发并等待在途收尾。
+// Scheduler 是一个 Unit：Up 调度并阻塞，Down 停止触发并等待在途收尾。
 type Scheduler struct {
 	clk             clock.Clock
 	log             *slog.Logger
@@ -120,19 +120,19 @@ type Scheduler struct {
 	tasks     map[EntryID]*entry
 	nextID    EntryID
 	started   bool
-	stopped   bool // Run 之前调用了 Shutdown
+	stopped   bool // Up 之前调用了 Down
 	runCancel context.CancelFunc
 
 	loopsWG   sync.WaitGroup
 	execWG    sync.WaitGroup
 	startStop sync.Once
 	stopDone  chan struct{}
-	done      chan struct{} // Run 返回后关闭（或 Run 前 Shutdown 时关闭）
+	done      chan struct{} // Up 返回后关闭（或 Up 前 Down 时关闭）
 
 	afterArmed func() // 仅测试用：定时器已注册到时钟后的同步点，生产为 nil
 }
 
-// New 创建调度器。创建后不执行任何任务，直到 Run 被调用。
+// New 创建调度器。创建后不执行任何任务，直到 Up 被调用。
 // 选项非法（如 inflight 超时为负）时返回错误。
 func New(opts ...Option) (*Scheduler, error) {
 	s := &Scheduler{
@@ -180,7 +180,7 @@ func (s *Scheduler) Add(sched Schedule, fn TaskFunc, opts ...TaskOption) (EntryI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.started || s.stopped {
-		return 0, errors.New("schedule: cannot add tasks after Run or Shutdown")
+		return 0, errors.New("schedule: cannot add tasks after Up or Down")
 	}
 	e := &entry{sched: sched, fn: fn}
 	for _, fnOpt := range opts {
@@ -209,16 +209,16 @@ func (s *Scheduler) Remove(id EntryID) bool {
 	return ok
 }
 
-// Run 开始调度并阻塞直到 ctx 取消或 Shutdown 被调用。
-// 一个实例只能 Run 一次；多任期请每次任期新建 Scheduler。
-func (s *Scheduler) Run(ctx context.Context) error {
+// Up 开始调度并阻塞直到 ctx 取消或 Down 被调用。
+// 一个实例只能 Up 一次；多任期请每次任期新建 Scheduler。
+func (s *Scheduler) Up(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
-		return errors.New("schedule: Run called more than once (create a new Scheduler per term)")
+		return errors.New("schedule: Up called more than once (create a new Scheduler per term)")
 	}
 	if s.stopped {
-		// Run 前 Shutdown 已关闭 done：置位守卫，之后的 Run 返回错误而不是重复 close panic。
+		// Up 前 Down 已关闭 done：置位守卫，之后的 Up 返回错误而不是重复 close panic。
 		s.started = true
 		s.mu.Unlock()
 		close(s.done)
@@ -249,9 +249,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown 停止触发新任务，取消任务 ctx，并在 ctx 预算内等待在途任务结束。
+// Down 停止触发新任务，取消任务 ctx，并在 ctx 预算内等待在途任务结束。
 // 预算耗尽仍有任务未退出时返回包含 ctx.Err() 的错误。幂等。
-func (s *Scheduler) Shutdown(ctx context.Context) error {
+func (s *Scheduler) Down(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.started {
 		s.stopped = true
@@ -306,7 +306,7 @@ func (s *Scheduler) loop(ctx context.Context, t *entry) {
 			s.log.Error("schedule: schedule panicked", "task", t.name, "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
-	immediate := t.immediate // 纯局部变量：实例不会跨 Run 复用
+	immediate := t.immediate // 纯局部变量：实例不会跨 Up 复用
 	for {
 		if !s.has(t.id) {
 			return

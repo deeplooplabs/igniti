@@ -15,7 +15,7 @@ go test -v -race ./...   # 重点
 |---|---|---|---|
 | **1. 时间逻辑零 sleep**（`TestHeartbeatWithFakeClock`） | `clock.NewFake` + 显式依赖注入 | 定时器、TTL、重试退避、周期任务 | 循环里每次重新调 `Clock.After(d)` 时，测试必须先确保本轮定时器已注册（`OnArmed` 钩子或等价同步点）再 `Advance`，否则 `Advance` 推完的时间会被下一轮新的 `now+d` 甩在后面 |
 | **2. 探针状态机**（`TestHealthStatesWithHttptest`） | `httptest.NewRecorder` + `contrib/builtin/health` + `ignititest.Run` | 验证 readiness/liveness 状态码与逐项 `checks` | `readiness` 反映 `Health` 三态和 `Check` 结果；`liveness` 恒 200，别把业务依赖检查挂到 liveness 上。框架在发 `app.running` 前已置 `StateRunning`，用 `rec.Wait` 等事件比 `sleep(50ms)` 稳 |
-| **3. 断言停机后的结果**（`TestPostShutdownOrderWithExplicitCtx`） | 自己持有 `ctx, cancel` + `done chan error` | 断言 drain / Shutdown / `Closer` LIFO 顺序、`Run` 最终聚合错误 | `ignititest.Run` 的 `cancel` 在 `t.Cleanup`（测试函数返回后）才执行，所以在测试函数体内拿不到停机后的状态；这类断言必须自己控制 `cancel()` 并等 `<-done` |
+| **3. 断言停机后的结果**（`TestPostShutdownOrderWithExplicitCtx`） | 自己持有 `ctx, cancel` + `done chan error` | 断言 drain / `Down` / `Closer` LIFO 顺序、`Run` 最终聚合错误 | `ignititest.Run` 的 `cancel` 在 `t.Cleanup`（测试函数返回后）才执行，所以在测试函数体内拿不到停机后的状态；这类断言必须自己控制 `cancel()` 并等 `<-done` |
 | **4. 预期失败或 panic**（`TestExpectedFailureAndPanicContained`） | 直接调用 `run` + `errors.Is` | 验证 fail-fast、错误聚合、panic recover | **不要套 `ignititest.Run`**——它的契约是"fn 应返回 nil，非 nil 就调 `t.Errorf`"。预期返回错误的测试直接用普通 `go run` / 同步调用断言返回值 |
 | **5. 并行测试无全局负担**（`TestParallelSafeWithoutGlobalRestores`） | `t.Parallel()` + `ignititest.Logger(t)` | 批量、多租户、多场景并发测试 | 内核无全局实例、不调 `slog.SetDefault`，不需要 lynx 式的全局变量保存/恢复；`ignititest.Logger(t)` 把日志直接接到对应测试的 `t.Log` 上 |
 

@@ -10,7 +10,7 @@
 // 不需要 → 动态（日志级别、限流阈值、超时、特性开关）。
 // 静态传 T、动态传 *Store[T]，在构造函数签名上就能看出来。
 //
-// 不 import igniti：WatchUnit 返回的具体类型只要有 Run/Shutdown 就满足 Unit。
+// 不 import igniti：WatchUnit 返回的具体类型只要有 Up/Down 就满足 Unit。
 package config
 
 import (

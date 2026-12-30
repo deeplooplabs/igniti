@@ -128,7 +128,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	if err != nil {
 		return fmt.Errorf("listen http %s: %w", cfg.HTTPAddr, err)
 	}
-	// Run 接管后 Shutdown 会关闭监听器，这里的 defer 只兜底 Run 之前/之中的提前返回，重复 Close 忽略错误即可。
+	// igniti.Run 接管后 Down 会关闭监听器，这里的 defer 只兜底 igniti.Run 之前/之中的提前返回，重复 Close 忽略错误即可。
 	defer func() { _ = httpLn.Close() }()
 
 	opsLn, err := net.Listen("tcp", cfg.OpsAddr)

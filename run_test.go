@@ -529,13 +529,13 @@ func TestRun_HealthStateTransitions(t *testing.T) {
 
 func TestUnitFuncAndNamed(t *testing.T) {
 	u := igniti.UnitFunc(func(ctx context.Context) error { return nil })
-	if err := u.Shutdown(context.Background()); err != nil {
-		t.Fatalf("UnitFunc 的 Shutdown 应为 no-op，实际 %v", err)
+	if err := u.Down(context.Background()); err != nil {
+		t.Fatalf("UnitFunc 的 Down 应为 no-op，实际 %v", err)
 	}
 
 	named := igniti.Named("x", u)
-	if err := named.Run(context.Background()); err != nil {
-		t.Fatalf("Named.Run() = %v", err)
+	if err := named.Up(context.Background()); err != nil {
+		t.Fatalf("Named.Up() = %v", err)
 	}
 	if got := igniti.Named("x", nil); got != nil {
 		t.Errorf("Named(name, nil) = %v, want nil", got)
@@ -699,7 +699,7 @@ func TestRun_ShutdownTimeoutExplicitZero(t *testing.T) {
 	cancel()
 	err := <-done
 	elapsed := time.Since(start)
-	if err == nil || !strings.Contains(err.Error(), "did not finish Shutdown") {
+	if err == nil || !strings.Contains(err.Error(), "did not finish Down") {
 		t.Fatalf("Run() = %v, want Shutdown 超时错误", err)
 	}
 	if elapsed > 500*time.Millisecond {
@@ -966,7 +966,7 @@ func TestRun_PanicStackIncludedEverywhere(t *testing.T) {
 		t.Fatal("应有 panic 错误聚合返回")
 	}
 	s := err.Error()
-	for _, want := range []string{"unit #0 shutdown panicked: shutdown-boom", "closer 0 panicked: close-boom", "goroutine"} {
+	for _, want := range []string{"unit #0 down panicked: shutdown-boom", "closer 0 panicked: close-boom", "goroutine"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("错误信息缺少 %q：\n%s", want, s)
 		}
@@ -1054,7 +1054,7 @@ func TestRun_StragglerShutdownAfterRunReturned(t *testing.T) {
 
 	err := <-done
 	close(allowFinish)
-	if err == nil || !strings.Contains(err.Error(), "did not finish Shutdown within timeout") {
+	if err == nil || !strings.Contains(err.Error(), "did not finish Down within timeout") {
 		t.Fatalf("expected shutdown timeout count error, got: %v", err)
 	}
 	if strings.Contains(err.Error(), "straggler-late-error") {

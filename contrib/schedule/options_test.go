@@ -114,7 +114,7 @@ func TestWithLoggerDefaultsToSlogDefault(t *testing.T) {
 	}
 }
 
-func TestRunTwiceReturnsError(t *testing.T) {
+func TestUpTwiceReturnsError(t *testing.T) {
 	s, err := New(WithInflightTimeout(time.Second))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
@@ -125,7 +125,7 @@ func TestRunTwiceReturnsError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(ctx) }()
+	go func() { runDone <- s.Up(ctx) }()
 	cancel()
 	select {
 	case err := <-runDone:
@@ -136,27 +136,27 @@ func TestRunTwiceReturnsError(t *testing.T) {
 		t.Fatal("首次 Run 未返回")
 	}
 
-	err = s.Run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "Run called more than once") {
+	err = s.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Up called more than once") {
 		t.Fatalf("第二次 Run() = %v, want 重复 Run 报错", err)
 	}
 }
 
-func TestShutdownBeforeRunThenRunTwice(t *testing.T) {
+func TestDownBeforeUpThenUpTwice(t *testing.T) {
 	s, err := New()
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
-	if err := s.Shutdown(context.Background()); err != nil {
+	if err := s.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 	// Shutdown → Run：正常收尾返回 nil
-	if err := s.Run(context.Background()); err != nil {
+	if err := s.Up(context.Background()); err != nil {
 		t.Fatalf("Shutdown 后首次 Run() = %v", err)
 	}
 	// Shutdown → Run → Run：第二次 Run 返回错误而不是 panic
-	err = s.Run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "Run called more than once") {
+	err = s.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Up called more than once") {
 		t.Fatalf("Shutdown → Run → Run 的第二次 Run() = %v, want 重复 Run 报错", err)
 	}
 }
@@ -166,7 +166,7 @@ type panicSchedule struct{}
 
 func (panicSchedule) Next(time.Time) time.Time { panic("boom next") }
 
-func TestScheduleNextPanicDoesNotCrashRun(t *testing.T) {
+func TestScheduleNextPanicDoesNotCrashUp(t *testing.T) {
 	h := &captureHandler{}
 	s, err := New(WithLogger(slog.New(h)), WithInflightTimeout(2*time.Second))
 	if err != nil {
@@ -187,7 +187,7 @@ func TestScheduleNextPanicDoesNotCrashRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(ctx) }()
+	go func() { runDone <- s.Up(ctx) }()
 
 	// 等 panic 日志出现（panic 已被 recover）
 	deadline := time.Now().Add(2 * time.Second)

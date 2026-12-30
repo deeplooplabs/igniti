@@ -18,8 +18,8 @@ import (
 
 // 不 import igniti：用结构化接口断言证明满足 Unit 形状。
 type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 var _ unitShape = (*ignitigrpc.Unit)(nil)
@@ -84,7 +84,7 @@ func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, e
 	t.Cleanup(func() { _ = conn.Close() })
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- u.Run(context.Background()) }()
+	go func() { runDone <- u.Up(context.Background()) }()
 	return u, ln, conn, runDone
 }
 
@@ -96,7 +96,7 @@ func say(ctx context.Context, conn *grpc.ClientConn, msg string) (string, error)
 	return out.Message, err
 }
 
-func TestUnit_ServeAndGracefulShutdown(t *testing.T) {
+func TestUnit_ServeAndGracefulDown(t *testing.T) {
 	u, _, conn, runDone := startEcho(t, func(ctx context.Context, msg string) (string, error) {
 		return "echo:" + msg, nil
 	})
@@ -108,7 +108,7 @@ func TestUnit_ServeAndGracefulShutdown(t *testing.T) {
 
 	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := u.Shutdown(sctx); err != nil {
+	if err := u.Down(sctx); err != nil {
 		t.Fatalf("Shutdown() = %v, want nil", err)
 	}
 	select {
@@ -121,7 +121,7 @@ func TestUnit_ServeAndGracefulShutdown(t *testing.T) {
 	}
 
 	// Shutdown 幂等
-	if err := u.Shutdown(sctx); err != nil {
+	if err := u.Down(sctx); err != nil {
 		t.Errorf("第二次 Shutdown() = %v, want nil", err)
 	}
 	// 关停后新请求应失败
@@ -157,7 +157,7 @@ func TestUnit_GracefulStopWaitsInflight(t *testing.T) {
 	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	shutdownDone := make(chan error, 1)
-	go func() { shutdownDone <- u.Shutdown(sctx) }()
+	go func() { shutdownDone <- u.Down(sctx) }()
 
 	// 在途请求未完成前，GracefulStop 不应返回
 	select {
@@ -208,7 +208,7 @@ func TestUnit_BudgetExpiryForcesStop(t *testing.T) {
 	sctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := u.Shutdown(sctx)
+	err := u.Down(sctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("预算耗尽时 Shutdown() = %v, want DeadlineExceeded", err)
 	}
@@ -224,10 +224,10 @@ func TestUnit_BudgetExpiryForcesStop(t *testing.T) {
 }
 
 func TestUnit_RequiresServerAndListener(t *testing.T) {
-	if err := ignitigrpc.New(nil, nil).Run(context.Background()); err == nil {
+	if err := ignitigrpc.New(nil, nil).Up(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := ignitigrpc.New(nil, nil).Shutdown(context.Background()); err != nil {
+	if err := ignitigrpc.New(nil, nil).Down(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

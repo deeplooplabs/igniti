@@ -17,8 +17,8 @@ func quietLogger() *slog.Logger {
 }
 
 type unitLike interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 type closerLike interface {
@@ -227,10 +227,10 @@ func mustSubscribe(t interface {
 	}
 }
 
-// startManager 在后台启动 sm.Run，返回结果通道（带缓冲 1，绝不泄漏）。
+// startManager 在后台启动 sm.Up，返回结果通道（带缓冲 1，绝不泄漏）。
 func startManager(ctx context.Context, sm *messaging.Subscriptions) <-chan error {
 	ch := make(chan error, 1)
-	go func() { ch <- sm.Run(ctx) }()
+	go func() { ch <- sm.Up(ctx) }()
 	return ch
 }
 

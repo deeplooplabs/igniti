@@ -3,7 +3,7 @@
 // 包名就是 grpc，与官方包 google.golang.org/grpc 同名：同一文件同时 import 两者时，
 // 请给本包起别名（如 ignitigrpc ".../contrib/grpc"），包内用 grpc 原样引用官方包。
 //
-// 不 import igniti：返回的 Unit 有 Run/Shutdown 两个方法，天然满足 igniti.Unit。
+// 不 import igniti：返回的 Unit 有 Up/Down 两个方法，天然满足 igniti.Unit。
 package grpc
 
 import (
@@ -38,8 +38,8 @@ func New(srv *grpc.Server, ln net.Listener) *Unit {
 	return &Unit{srv: srv, ln: ln, stopDone: make(chan struct{})}
 }
 
-// Run 阻塞 Serve。被 Shutdown 关闭后返回 nil（grpc.ErrServerStopped 归一化）。
-func (u *Unit) Run(ctx context.Context) error {
+// Up 阻塞 Serve。被 Down 关闭后返回 nil（grpc.ErrServerStopped 归一化）。
+func (u *Unit) Up(ctx context.Context) error {
 	if u.srv == nil || u.ln == nil {
 		return errors.New("grpc: server and listener are required")
 	}
@@ -50,12 +50,12 @@ func (u *Unit) Run(ctx context.Context) error {
 	return fmt.Errorf("grpc: serve: %w", err)
 }
 
-// Shutdown 优雅关停：先 GracefulStop（停止接新请求、等在途完成），
+// Down 优雅关停：先 GracefulStop（停止接新请求、等在途完成），
 // ctx 预算耗尽时强制 Stop 断开剩余连接并返回包含 ctx.Err() 的错误。
 //
-// 首次调用 Shutdown 的 ctx 决定优雅等待预算；并发或重复调用是幂等的，
+// 首次调用 Down 的 ctx 决定优雅等待预算；并发或重复调用是幂等的，
 // 会等待同一次关闭完成（或在各自 ctx 取消时返回）。
-func (u *Unit) Shutdown(ctx context.Context) error {
+func (u *Unit) Down(ctx context.Context) error {
 	if u.srv == nil {
 		return nil
 	}

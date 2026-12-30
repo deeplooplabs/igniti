@@ -170,7 +170,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		return err
 	}
 
-	// 逻辑 topic 只允许在 Run 之前静态订阅；SubscribeTyped 只返回 error。
+	// 逻辑 topic 只允许在 Up 之前静态订阅；SubscribeTyped 只返回 error。
 	err = messaging.SubscribeTyped(subs, logicalOrders, func(hctx context.Context, tm *messaging.TypedMessage[OrderCreated]) error {
 		attempt := stats.noteAttempt(tm.Payload.OrderID, len(tm.Headers))
 		logger.InfoContext(hctx, "handling order",
@@ -244,7 +244,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		// 停机预算公式：ShutdownTimeout >= InflightTimeout + ReceiverCloseTimeout（这里 12s >= 3s + 5s），
 		// 保证排空窗口内完成的 Ack 有机会在 Receiver.Close 里 Flush 提交。
 		igniti.WithShutdownTimeout(cfg.ShutdownTimeout),
-		// subs 是 Unit 放进 units（框架负责 Run/Shutdown）；pubs 是 Closer 放进 WithClosers（Unit 停后才关）。
+		// subs 是 Unit 放进 units（框架负责 Up/Down）；pubs 是 Closer 放进 WithClosers（Unit 停后才关）。
 		// 为什么把 pubs 关得比 subs 晚？① 其他业务 Unit 在收尾阶段仍可能需要发消息（如补偿事件）；② DLQ 投递需要 Publisher 活着。
 		// WithClosers 为 LIFO：把 broker 放前面、pubs 放后面 → 先关 pubs（关 Sender），再关 broker（驱动本体）。
 		igniti.WithClosers(broker, pubs),

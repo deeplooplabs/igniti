@@ -14,8 +14,8 @@ import (
 )
 
 type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 var _ unitShape = (*Scheduler)(nil)
@@ -48,7 +48,7 @@ func TestFakeClock_DeterministicTickAndExclusive(t *testing.T) {
 	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(context.Background()) }()
+	go func() { runDone <- s.Up(context.Background()) }()
 
 	// 等定时器已 armed，推进到第一个触发点
 	<-armed
@@ -93,7 +93,7 @@ func TestFakeClock_DeterministicTickAndExclusive(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := s.Shutdown(ctx); err != nil {
+	if err := s.Down(ctx); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 	select {
@@ -101,7 +101,7 @@ func TestFakeClock_DeterministicTickAndExclusive(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Run 未在 Shutdown 后退出")
 	}
-	if err := s.Run(context.Background()); err == nil {
+	if err := s.Up(context.Background()); err == nil {
 		t.Fatal("重复 Run 应返回错误")
 	}
 }
@@ -128,7 +128,7 @@ func TestFakeClock_CronSpec(t *testing.T) {
 	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(context.Background()) }()
+	go func() { runDone <- s.Up(context.Background()) }()
 	<-armed
 	fc.Advance(15 * time.Minute)
 	select {
@@ -137,7 +137,7 @@ func TestFakeClock_CronSpec(t *testing.T) {
 		t.Fatal("cron 触发未执行")
 	}
 
-	s.Shutdown(context.Background())
+	s.Down(context.Background())
 	<-runDone
 }
 
@@ -157,7 +157,7 @@ func TestRemove_StopsFutureRuns(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go s.Run(ctx)
+	go s.Up(ctx)
 
 	// 等到至少执行了一次，然后 Remove，清空 channel 后观察不再有新执行
 	select {
@@ -191,10 +191,10 @@ loop:
 	if seen > 1 { // 允许 Remove 瞬间已有 1 次被 spawn，绝不允许持续触发
 		t.Fatalf("Remove 后仍持续触发：%d 次", seen)
 	}
-	s.Shutdown(context.Background())
+	s.Down(context.Background())
 }
 
-func TestShutdown_CancelsTaskCtx(t *testing.T) {
+func TestDown_CancelsTaskCtx(t *testing.T) {
 	s, err := New(WithInflightTimeout(time.Second), WithLogger(quietLog()))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
@@ -212,12 +212,12 @@ func TestShutdown_CancelsTaskCtx(t *testing.T) {
 	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(context.Background()) }()
+	go func() { runDone <- s.Up(context.Background()) }()
 	<-started
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.Shutdown(ctx); err != nil {
+	if err := s.Down(ctx); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 	<-canceled
@@ -230,12 +230,12 @@ func TestShutdown_CancelsTaskCtx(t *testing.T) {
 		t.Fatal("Run 未返回")
 	}
 	// Shutdown 幂等
-	if err := s.Shutdown(ctx); err != nil {
+	if err := s.Down(ctx); err != nil {
 		t.Errorf("重复 Shutdown() = %v", err)
 	}
 }
 
-func TestShutdown_BudgetExpiryReturnsDeadlineExceeded(t *testing.T) {
+func TestDown_BudgetExpiryReturnsDeadlineExceeded(t *testing.T) {
 	s, err := New(WithInflightTimeout(50*time.Millisecond), WithLogger(quietLog()))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
@@ -251,12 +251,12 @@ func TestShutdown_BudgetExpiryReturnsDeadlineExceeded(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(context.Background()) }()
+	go func() { runDone <- s.Up(context.Background()) }()
 	<-started
 
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
-	err = s.Shutdown(ctx)
+	err = s.Down(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Shutdown() = %v, want DeadlineExceeded", err)
 	}
@@ -314,9 +314,9 @@ func TestWithLock_SkipAndReleaseWithoutCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	s1ctx, cancel1 := context.WithCancel(context.Background())
-	go s1.Run(s1ctx)
+	go s1.Up(s1ctx)
 	waitCond(t, func() bool { return skipLocker.tries() >= 2 })
-	s1.Shutdown(context.Background())
+	s1.Down(context.Background())
 	cancel1()
 	if got := ran.Load(); got != 0 {
 		t.Fatalf("锁被占用时任务不应执行，执行了 %d 次", got)
@@ -337,9 +337,9 @@ func TestWithLock_SkipAndReleaseWithoutCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go s2.Run(context.Background())
+	go s2.Up(context.Background())
 	<-started
-	s2.Shutdown(context.Background())
+	s2.Down(context.Background())
 	locker.mu.Lock()
 	defer locker.mu.Unlock()
 	if locker.releases != 1 {

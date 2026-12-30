@@ -23,7 +23,7 @@ go run .
 |---|---|---|
 | 固定间隔 | `Every(d, fn, opts...)` | 最小间隔与参数校验在装配期完成；需要秒级精度用 `Every` |
 | Cron 表达式 | `Cron(spec, fn, opts...)` | 底层用 `robfig/cron/v3` 的 `ParseStandard`：**标准 5 段**（分 时 日 月 周）或 `@every 5m` / `@daily`。**不支持 6 段“秒级 cron”**，写了会当场返回解析错误 |
-| 首次立即执行 | `WithImmediate()` | 默认先等第一个周期；加了它 `Run` 启动后立刻执行第一次 |
+| 首次立即执行 | `WithImmediate()` | 默认先等第一个周期；加了它 `Up` 启动后立刻执行第一次 |
 | 本机防重入 | `WithExclusive()` | 同一实例内上一轮还在执行则跳过本轮（不排队、不堆 goroutine）；不同实例之间仍需 `WithLock` |
 | 单次超时 | `WithTaskTimeout(d)` | 给单次任务派生带 deadline 的 `ctx`；**任务函数必须监听 `ctx.Done()`** 才能被及时取消 |
 | 跨实例锁 | `WithLock(l Locker, key)` | `TryLock` 返回 `ok=false` 表示他人持有，本轮跳过。锁释放回调拿到的是 **`context.WithoutCancel` 派生的 5s 预算 ctx**——即使任务超时或停机被取消，释放锁动作也保证能发出去（前提是 `release` 用传入的 ctx 发请求，不要换成 `context.Background()` 之外再传一个已取消的 ctx） |
@@ -31,7 +31,7 @@ go run .
 
 ### 多任期场景必须每次新建 `Scheduler`
 
-`Scheduler` 的内部状态（`done`、循环协程、在途计数）只服务一次 `Run`——同一个实例调用第二次 `Run` 会直接报错。
+`Scheduler` 的内部状态（`done`、循环协程、在途计数）只服务一次 `Up`——同一个实例调用第二次 `Up` 会直接报错。
 在 `cluster.Singleton` 的任期函数里跑调度任务时，**务必在 `termFunc` 内每次新建 `schedule.New(...)`**，并用任期传入的 `termCtx` 作为任务 ctx（参考 [`../ha`](../ha/) 示例），这样租约丢失时任务一定会收到取消，不会出现 lynx 式的“失联节点还在跑任务、新主也在跑”的双跑问题。
 
 ## 测试（`schedule_test.go`）

@@ -49,7 +49,7 @@
 
 | # | 议题 | 用户拍板结果 | 被推翻的 v0.2 决定 |
 |---|---|---|---|
-| 1 | Group 与订阅模型 | **全部废除，对齐 `messaging-go`**：Group 固定在 `Receiver` 构造配置；一个逻辑 topic 只允许一条订阅（重复报 `ErrDuplicateSubscription`）；仅 `Run` 前静态 `Subscribe`；不支持运行中退订句柄；广播用不同 Group 的 Receiver | 推翻 `WithGroup`/`WithMembers`、同 `(topic, Group)`（含空 Group）跨多次 Subscribe 合并 fanout、运行时退订 `Closer`、`SubscribeBatch` |
+| 1 | Group 与订阅模型 | **全部废除，对齐 `messaging-go`**：Group 固定在 `Receiver` 构造配置；一个逻辑 topic 只允许一条订阅（重复报 `ErrDuplicateSubscription`）；仅 `Up` 前静态 `Subscribe`；不支持运行中退订句柄；广播用不同 Group 的 Receiver | 推翻 `WithGroup`/`WithMembers`、同 `(topic, Group)`（含空 Group）跨多次 Subscribe 合并 fanout、运行时退订 `Closer`、`SubscribeBatch` |
 | 2 | 失败与重试模型 | **`Ack` 协议 + `Retry` 中间件 + `ErrorHandler`/DLQ**：默认失败返回错误不 Ack、停订阅、靠后端位点重投（fail-fast 保至少一次）；瞬时重试用显式 `Retry` 中间件；`ErrorHandler` 返回 nil 才 Ack（可配 DLQ） | 推翻核心内建 `MaxRedeliveries`/`Backoff`/`OnExhausted` 按 handler 重投循环（及 handler 级 `WithHandlerTimeout` 假超时） |
 | 3 | 公开 API、泛型与编解码 | **门面方法 + 泛型适配**：`p.Publish`/`p.MarshalAndPublish` 方法发送；`sm.Subscribe` + `SubscribeTyped`/`HandleTyped`；`TypedMessage[T]` 内嵌 `*Message` 只加 `Payload T`；默认 `JSONMarshaler` 免填 Marshaler；Option 用标准 `func(*options)`；默认不自动写任何 header | 推翻 `r.Publish` + 包级 `Publish[T]`/`Subscribe[T]` 双层同名 API、`PublishOption`/`SubscribeOption`/`Option` 三接口、`TypedMessage` 手工抄字段加 `PayloadBytes`、`WithMarshaler` 每次必填 |
 | 4 | 连接所有权与内存驱动 | **`Client` 显式连接 + Manager 接管句柄 + 独立 `memory` 子包**：`kafka.Client` 显式持有连接（`Close(ctx)` 交用户 `WithClosers`/`defer`）；Manager 接管并关闭传入 `Sender`/`Receiver` 句柄；内存放 `contrib/messaging/memory` 子包（`package memory`，实现同构组位点/Ack/重投语义）；从最新 `main` 拉新分支 | 推翻 `Broker` 接口与 `MemoryBroker` 留在根包、`Members` 分片队列、`igniti.Closer` 返回值导致 `messaging` 依赖根包 |
@@ -60,7 +60,7 @@
 
 | # | `messaging-go` 的做法 | igniti 的改造与理由 |
 |---|---|---|
-| 1 | 生命周期为 Kratos 风格 `Start`/`Stop(ctx)`/`Close()` 三方法；`Close()` 无 ctx；`Close` 超时兜底用无 ctx 的 `recv.Close()` 与固定 `DrainTimeout+10s` 宽限 | **适配为 `Run(ctx)` / `Shutdown(ctx)`（带预算）与 `Close(ctx)`**：零依赖结构化满足 `igniti.Unit`/`igniti.Closer`；错误只经 `Run` 返回（`Shutdown` 正常等完返回 nil，超时返回 `ctx.Err()` 并立即 forceCancel 在途 handler），不在 `igniti.Run` 里重复计错；所有内部 goroutine 不持有过期 `ctx` 假装关闭（runner 用独立有界 `closeHandleBounded` 完成 Flush 与释放） |
+| 1 | 生命周期为 Kratos 风格 `Start`/`Stop(ctx)`/`Close()` 三方法；`Close()` 无 ctx；`Close` 超时兜底用无 ctx 的 `recv.Close()` 与固定 `DrainTimeout+10s` 宽限 | **适配为 `Up(ctx)` / `Down(ctx)`（带预算）与 `Close(ctx)`**：零依赖结构化满足 `igniti.Unit`/`igniti.Closer`；错误只经 `Up` 返回（`Down` 正常等完返回 nil，超时返回 `ctx.Err()` 并立即 forceCancel 在途 handler），不在 `igniti.Run` 里重复计错；所有内部 goroutine 不持有过期 `ctx` 假装关闭（runner 用独立有界 `closeHandleBounded` 完成 Flush 与释放） |
 | 2 | 包级全局引用计数池 `sharedTransports` 自动共享 Kafka `Transport` | **违反 R2（禁全局资源暗管）→ 改为显式 `kafka.Client`**：由用户在组装代码显式 `NewClient` 并负责关闭；`Sender`/`Receiver` 只从 `client.NewSender/NewReceiver` 派生；`Sender.Close` 不关共享 Transport，`Client.Close` 兜底清理存活句柄并关空闲连接 |
 | 3 | `memory` 绑 `NopAcknowledger` 放弃确认语义（停机丢未开始已取出消息、无位点重投）；无消费者暂存交给"第一个订阅者" | **守"驱动间语义必须一致"→ 内存实现 Kafka 同构语义**：按 `(topic, group)` 维护日志、`committed` 与连续已 Ack 前缀推进（乱序 Ack 暂存 `acked`）；会话退出释放未确认 `inflight` 供重投；组进度跨会话存活不随最后消费者退出销毁；无消费者正常写日志；新组按 `StartFromLatest` 定位；容量满按"所有组最小已提交位点"回收与背压 |
 | 4 | 默认 `WithStandardHeaders: true` 自动注入 UUID `id` / `timestamp` / `content-type`；`slog.Default()` 兜底写日志 | **默认 `standardHeaders: false`（零自动 header 注入）**，`WithStandardHeaders(true)` 显式开启才补全；**logger 默认 nil/Discard（绝不调用或依赖 `slog.Default`）**，`Recover` 内建兜底后栈也只写显式 logger |
@@ -93,7 +93,7 @@
    - 单分区失败重启精确重投（`m0` 确认不重投、`m1` 失败不跳过、第二轮严格收到 `m1..m7`）+ DLQ 死信入真实 topic（带原逻辑名/错误头）后原组继续消费；
    - `OrderByPartition` 200 条 4 分区 offset 严格递增、空 Group 装配期报错、不自动建 topic 时生产/消费有界报错；
    - 不同 Group 各自全量 + 同 Group 两个独立消费实例竞争全量覆盖不丢。
-5. **真实 `igniti.Run` 端到端冒烟（`.workbuddy/e2e`，gitignored，`GOWORK=off -race`）**：连接真实 Docker Kafka 跑通三场景 —— `contrib/config` 加载三类 Kafka yaml 配置；`igniti.Run` + `SubscribeTyped` + `WithStandardHeaders(true)` 100 条跨 3 分区消费后外部带因优雅取消返回干净、`WithClosers(kc, pm)` LIFO 关闭顺序正确；单条坏消息触发 fail-fast → 旁路 unit 收到 Shutdown、全应用带原始错误退出。
+5. **真实 `igniti.Run` 端到端冒烟（`.workbuddy/e2e`，gitignored，`GOWORK=off -race`）**：连接真实 Docker Kafka 跑通三场景 —— `contrib/config` 加载三类 Kafka yaml 配置；`igniti.Run` + `SubscribeTyped` + `WithStandardHeaders(true)` 100 条跨 3 分区消费后外部带因优雅取消返回干净、`WithClosers(kc, pm)` LIFO 关闭顺序正确；单条坏消息触发 fail-fast → 旁路 unit 收到 Down、全应用带原始错误退出。
 
 ---
 
@@ -143,7 +143,7 @@ v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ac
 
 1. **在 igniti 全框架是孤例**：`schedule` 管一组任务叫 `Scheduler`，`registry` 管注册心跳叫 `Registrar`，`health` 管检查项叫 `Health`，`config` 叫 `Store`——全仓库除 `messaging` 外没有任何一个 `*Manager` 类型。`Manager` 后缀是 `messaging-go` 对齐 Kratos 风格带进来的习惯。
 2. **A 组精简后 `SubscriberManager` 字面悬空**：§7 删除了公开的 `Subscriber` 类型与 `Subscribers()`，`Subscribe` 只返回 `error`。包内对外已不存在名为 `Subscriber` 的东西，`SubscriberManager` 却声称在管理它。
-3. **它装的不是"订阅者"而是"订阅关系"**：内部字段本来就是 `publishers map[string]*Publisher` 与 `subs []*subscriber`。按 igniti「按它是什么命名」的原则，直接命名为 `Publishers`（一组命名 `Publisher` 的集合 + 统一 `Close`）与 `Subscriptions`（一组订阅关系的注册表 + `Run`/`Shutdown` 运行时）。
+3. **它装的不是"订阅者"而是"订阅关系"**：内部字段本来就是 `publishers map[string]*Publisher` 与 `subs []*subscriber`。按 igniti「按它是什么命名」的原则，直接命名为 `Publishers`（一组命名 `Publisher` 的集合 + 统一 `Close`）与 `Subscriptions`（一组订阅关系的注册表 + `Up`/`Down` 运行时）。
 
 ### 8.2 候选排除理由
 
@@ -163,7 +163,7 @@ v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ac
 | 源文件 | `publisher_manager.go` / `subscriber_manager.go` | `publishers.go` / `subscriptions.go` |
 
 - **Option 命名避坑**：刻意不叫 `SubscriberOption`——它与单条订阅选项 `SubscribeOption` 仅差两个字母，传错层级时肉眼极易漏看。新名 `SubscriptionsOption`（复数集合名 + `Option`，传给 `NewSubscriptions`）与 `SubscribeOption`（动词原形 + `Option`，传给 `subs.Subscribe`）形成工整的语义区分。
-- **零行为变化**：`Sender`/`Receiver` SPI、`Run`/`Shutdown`/`Close` 生命周期、全部 `With...` 函数名均未改动。蓝本 `messaging-go` 自身的类名仍叫 `PublisherManager`/`SubscriberManager`，文档引用蓝本时保留原名并注明本包映射。
+- **零行为变化**：`Sender`/`Receiver` SPI、`Up`/`Down`/`Close` 生命周期、全部 `With...` 函数名均未改动（方法名 `Run`/`Shutdown` 后来统一更名为 `Up`/`Down`，见 DESIGN.md §10）。蓝本 `messaging-go` 自身的类名仍叫 `PublisherManager`/`SubscriberManager`，文档引用蓝本时保留原名并注明本包映射。
 
 ---
 

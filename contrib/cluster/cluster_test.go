@@ -16,8 +16,8 @@ import (
 )
 
 type unitShape interface {
-	Run(ctx context.Context) error
-	Shutdown(ctx context.Context) error
+	Up(ctx context.Context) error
+	Down(ctx context.Context) error
 }
 
 var _ unitShape = (*cluster.Singleton)(nil)
@@ -112,12 +112,12 @@ func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
 
 	runA := make(chan error, 1)
 	runB := make(chan error, 1)
-	go func() { runA <- sA.Run(context.Background()) }()
+	go func() { runA <- sA.Up(context.Background()) }()
 
 	<-startA // A 已当选并开始运行
 
 	// B 同时竞选：在 A 持租约且正常续约期间，B 绝不能开始执行
-	go func() { runB <- sB.Run(context.Background()) }()
+	go func() { runB <- sB.Up(context.Background()) }()
 	select {
 	case <-startB:
 		t.Fatal("B 在 A 正常持租约期间提前开始执行")
@@ -145,11 +145,11 @@ func TestSingleton_LeaseLossCancelsTermJoinsBeforeAnyNextTerm(t *testing.T) {
 	// 优雅收尾
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := sA.Shutdown(ctx); err != nil {
-		t.Errorf("sA.Shutdown() = %v", err)
+	if err := sA.Down(ctx); err != nil {
+		t.Errorf("sA.Down() = %v", err)
 	}
-	if err := sB.Shutdown(ctx); err != nil {
-		t.Errorf("sB.Shutdown() = %v", err)
+	if err := sB.Down(ctx); err != nil {
+		t.Errorf("sB.Down() = %v", err)
 	}
 	<-runA
 	<-runB
@@ -171,7 +171,7 @@ func TestSingleton_TermCompletionErrorAndPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Run(context.Background()); err != nil {
+	if err := s1.Up(context.Background()); err != nil {
 		t.Fatalf("自然完成 Run() = %v", err)
 	}
 	acquired, err := elector.Acquire(context.Background(), "job", time.Second)
@@ -186,7 +186,7 @@ func TestSingleton_TermCompletionErrorAndPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Run(context.Background()); !errors.Is(err, boom) {
+	if err := s2.Up(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("Run() = %v, want wrapped boom", err)
 	}
 
@@ -195,13 +195,13 @@ func TestSingleton_TermCompletionErrorAndPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s3.Run(context.Background())
+	err = s3.Up(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "cluster: term panicked") {
 		t.Fatalf("panic 应转为错误返回，得到：%v", err)
 	}
 }
 
-func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
+func TestSingleton_DownBudgetAndJoinSemantics(t *testing.T) {
 	// 卡死不响应取消的任期：Shutdown 按预算报错，但 Run 仍等任期真正退出后才返回
 	elector, err := cluster.NewMemoryElector()
 	if err != nil {
@@ -219,12 +219,12 @@ func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
 	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- s.Run(context.Background()) }()
+	go func() { runDone <- s.Up(context.Background()) }()
 	<-started
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	err = s.Shutdown(ctx)
+	err = s.Down(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("卡死任期下 Shutdown() = %v, want DeadlineExceeded", err)
 	}
@@ -244,12 +244,12 @@ func TestSingleton_ShutdownBudgetAndJoinSemantics(t *testing.T) {
 		t.Fatal("释放任期后 Run 仍未返回")
 	}
 	// 现在再 Shutdown 立即成功
-	if err := s.Shutdown(context.Background()); err != nil {
+	if err := s.Down(context.Background()); err != nil {
 		t.Fatalf("结束后 Shutdown() = %v", err)
 	}
 }
 
-func TestSingleton_ShutdownBeforeRunIsNoop(t *testing.T) {
+func TestSingleton_DownBeforeUpIsNoop(t *testing.T) {
 	elector, err := cluster.NewMemoryElector()
 	if err != nil {
 		t.Fatal(err)
@@ -261,10 +261,10 @@ func TestSingleton_ShutdownBeforeRunIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Shutdown(context.Background()); err != nil {
+	if err := s.Down(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
-	if err := s.Run(context.Background()); err != nil {
+	if err := s.Up(context.Background()); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 }
