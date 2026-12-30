@@ -1,0 +1,201 @@
+# Using igniti in a Go service
+
+This guide is for application developers integrating `igniti` into a service. It covers the core lifecycle model, a minimal worker, HTTP and health wiring, resource cleanup, shutdown budgets, events, and tests. For every runnable detail in one place, start with the [`web` example](../_examples/web/README.md); the [core design](DESIGN.md) is the authoritative reference for exact contracts.
+
+## 1. Install only what the application uses
+
+The root module contains the lifecycle supervisor and has no third-party dependencies:
+
+```bash
+go get github.com/deeplooplabs/igniti@latest
+```
+
+For an HTTP service using the provided server adapter and web helpers, add those modules separately:
+
+```bash
+go get github.com/deeplooplabs/igniti/contrib/builtin@latest
+go get github.com/deeplooplabs/igniti/contrib/web@latest
+```
+
+Other integrations are optional modules. Each nested module is released independently; pin it using its own version. See the [module overview](../README.md#modules) and each package's API reference on [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/igniti).
+
+## 2. Choose the lifecycle role for each component
+
+| Component | Use | Examples |
+|---|---|---|
+| Active, long-running work | `igniti.Unit` | HTTP server, message subscriptions, scheduler |
+| A one-shot task or loop that cleans up with `defer` | `igniti.UnitFunc` | Migration, polling loop, background worker |
+| Passive resource that must remain available until all units stop | `igniti.Closer` registered with `igniti.WithClosers` | Publisher, shared transport, database pool |
+| A resource whose lifetime does not depend on running units | Ordinary Go `defer` | Temporary file or setup-only handle |
+
+A `Unit` has `Up(ctx) error` and `Down(ctx) error`. `Up` blocks while the component runs. The framework calls `Down` once per unit entry during shutdown; `Down` may overlap `Up`, so make that interaction safe and put each resource's cleanup in one place. Do not pass the same unit instance more than once.
+
+Use `igniti.UnitFunc` when cleanup belongs in `Up` and can happen immediately on cancellation. Use `igniti.NewUnit` or a type with explicit `Up`/`Down` methods when shutdown must stop accepting work and wait for in-flight work under the `Down` context. Wrap top-level units with `igniti.Named` to make lifecycle logs and events easier to read.
+
+## 3. Run a minimal worker
+
+This program runs until it receives the default termination signal. `Run` handles `SIGINT` and `SIGTERM` unless signal handling is disabled explicitly.
+
+```go
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/deeplooplabs/igniti"
+)
+
+func main() {
+	worker := igniti.Named("heartbeat", igniti.UnitFunc(func(ctx context.Context) error {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				slog.InfoContext(ctx, "heartbeat")
+			}
+		}
+	}))
+
+	if err := igniti.Run(context.Background(), []igniti.Unit{worker}); err != nil {
+		slog.Error("service stopped with an error", "err", err)
+		os.Exit(1)
+	}
+}
+```
+
+A unit returning `nil` means that unit completed normally; it does not stop other units. If every unit returns `nil`, the application completes naturally. A non-nil error or panic from `Up` triggers failure shutdown. For a one-shot operation that should finish before the service continues, complete it during application construction instead of relying on unit ordering; use [`contrib/builtin/ordered`](../contrib/builtin/ordered/) only when a runtime start dependency is truly required.
+
+## 4. Assemble an HTTP service
+
+Bind listeners before calling `igniti.Run`. This makes address conflicts synchronous startup errors and lets the application know the actual address (including when using `:0`). Use the `contrib/builtin/http` adapter to make a pre-bound standard-library server a `Unit`.
+
+The following is an assembly fragment; `logger`, `db`, and `deregister` are dependencies created by the application's composition root. `db` is an already-open `*sql.DB`; `deregister` removes the instance from service discovery.
+
+```go
+func run(
+	ctx context.Context,
+	addr string,
+	logger *slog.Logger,
+	db *sql.DB,
+	deregister func(context.Context) error,
+) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	defer func() { _ = ln.Close() }() // fallback for returns before Run takes over
+
+	health := igniti.NewHealth()
+	if err := health.Add("database", db.PingContext); err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	web.MountHealth(mux, health)
+	mux.HandleFunc("GET /hello", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello from igniti"))
+	})
+
+	handler := web.Chain(mux,
+		web.RequestID(),
+		web.AccessLog(logger),
+		web.Recover(logger),
+		web.MaxBody(1<<20),
+		web.Timeout(10*time.Second),
+	)
+	server, err := web.NewServer(handler)
+	if err != nil {
+		return err
+	}
+
+	return igniti.Run(ctx,
+		[]igniti.Unit{
+			igniti.Named("http", ignitihttp.New(server, ln)),
+		},
+		igniti.WithLogger(logger),
+		igniti.WithHealth(health),
+		igniti.WithDrain(deregister),
+		igniti.WithDrainTimeout(5*time.Second),
+		igniti.WithClosers(igniti.CloseFunc(func(context.Context) error {
+			return db.Close()
+		})),
+	)
+}
+```
+
+`web.Chain` applies the first middleware as the outermost layer. Do not wrap streaming, SSE, or WebSocket handlers with `web.Timeout`; that helper buffers the response. The `defer` on the listener is only a fallback for early returns; during normal operation the HTTP unit shuts the server down.
+
+### Health and probes
+
+Register checks explicitly with `Health.Add`, then pass the same registry through `igniti.WithHealth`. `Run` advances the registry from `Starting` to `Running`, then to `Draining` during shutdown. `web.MountHealth` exposes:
+
+- `GET /healthz/live`: liveness only; it does not run dependency checks.
+- `GET /healthz/ready`: ready only while running and all checks pass; returns `503` during startup, draining, check failure, or timeout.
+
+Keep liveness independent of downstream dependencies so a dependency outage does not cause a restart loop. If not using `net/http`, call `Health.State`, `Health.Check`, or `Health.Report` from the transport-specific probe.
+
+## 5. Coordinate graceful shutdown and resource cleanup
+
+Shutdown has separate drain, stop, and close stages:
+
+1. On a signal or parent-context cancellation, health becomes `Draining`. Configured drain actions run (for example, deregistration); `WithDrainTimeout` optionally gives load balancers or discovery caches time to observe the change. These run in parallel, not one after the other.
+2. The work context is canceled and each `Down` runs concurrently under the shared `ShutdownTimeout` budget (default `10s`).
+3. After the units stop or the waiting budget expires, `Closer`s run serially in reverse registration order under the shared `CloseTimeout` budget (default `5s`).
+
+`WithDrain` functions also run on natural completion, but failure-triggered shutdown skips draining. A drain-function error or timeout is logged and does not change `Run`'s return value. The load-balancer propagation window is only waited on for graceful shutdown; its default is zero. The drain function budget defaults to `3s` and can be set with `WithDrainFuncTimeout`.
+
+Register closers in dependency order because they are closed LIFO. For example, `igniti.WithClosers(database, publishers)` closes publishers first and the database last. Use `defer` instead when a resource can safely outlive `Run` or does not need to be available to units during shutdown.
+
+The `Up` context carries parent values but is detached from the parent's cancellation and deadline; igniti cancels it when the stop stage begins. `context.Cause(ctx)` can tell a worker why it is stopping. A `Down` context is not canceled, but has the stage deadline. Timeouts bound how long the framework waits; they cannot kill a goroutine that ignores its context.
+
+`Run` returns `nil` after clean signal or ordinary parent cancellation. Unit failures and errors from `Down` or `Close` are aggregated. If the application owns signal handling, pass `igniti.WithSignals()` with no arguments to disable igniti's signal listener.
+
+## 6. Add observability only when needed
+
+Lifecycle events are logged through the configured logger by default. To subscribe to lifecycle events or add typed application events, create an `igniti.Emitter`, subscribe before `Run`, and pass it with `igniti.WithEmitter`. An emitter belongs to one `Run` and can be adopted only once.
+
+For OpenTelemetry, install `contrib/telemetry` and only the adapters the service uses. Configure providers explicitly, connect them to instrumentation, and close the providers after `Run` returns so the final `app.stopped` event can be exported. See the [telemetry guide](../contrib/telemetry/README.md) and [observability example](../_examples/observability/README.md).
+
+## 7. Test a service without real signals or sleeps
+
+Use `ignititest.Run` to run a service in a test and automatically cancel its parent context and wait for it during cleanup. Disable OS signal handling in tests with `igniti.WithSignals()`.
+
+```go
+package app_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/igniti/ignititest"
+)
+
+func TestService(t *testing.T) {
+	units := []igniti.Unit{
+		igniti.UnitFunc(func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		}),
+	}
+	ignititest.Run(t, func(ctx context.Context) error {
+		return igniti.Run(ctx, units, igniti.WithSignals())
+	})
+}
+```
+
+Use `ignititest.Logger(t)` for test-scoped logs and `ignititest.RecordLifecycle(em)` or `ignititest.Record` to assert event order and payloads. For time-dependent code, inject the `contrib/builtin/clock` clock and use `clock.NewFake(t)` rather than waiting with `time.Sleep`. The [`testing` example](../_examples/testing/README.md) shows these helpers in context.
+
+## Next steps
+
+- Explore the [runnable examples](../_examples/README.md).
+- Read [core design](DESIGN.md) for precise lifecycle and cancellation contracts.
+- Read [configuration](CONFIG.md) for `contrib/config`.
+- Read [messaging](MESSAGING.md) for publisher, subscription, retry, and Kafka patterns.
+- Read [contributing and development](../CONTRIBUTING.md) before changing this repository.

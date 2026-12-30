@@ -1,0 +1,119 @@
+# Contributing to igniti
+
+Thank you for considering a contribution. Bug reports, code, tests, and documentation improvements are welcome. This guide describes the repository's local development and review expectations; it does not create a separate CLA or contribution process.
+
+- [Development setup](#development-setup)
+- [Repository layout](#repository-layout)
+- [Build and test](#build-and-test)
+- [Documentation](#documentation)
+- [Design and module boundaries](#design-and-module-boundaries)
+- [Submitting a change](#submitting-a-change)
+- [License](#license)
+
+## Development setup
+
+Prerequisites:
+
+- Go 1.25 or later.
+- Bash. On Windows, use Git Bash or WSL.
+- Docker only when running the real Kafka integration tests.
+
+Clone the repository and work from its root or from an individual module directory:
+
+```bash
+git clone https://github.com/deeplooplabs/igniti.git
+cd igniti
+```
+
+The root `go.work` connects the repository's modules for local development. It does not change module requirements for downstream users.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `*.go`, `go.mod` | Dependency-free core module |
+| `contrib/` | Optional and independently versioned modules and adapters |
+| `_examples/` | Runnable examples; each example is a separate Go module |
+| `docs/` | Application usage guides, design references, and feature documentation |
+| `scripts/test.sh` | Discovers and tests every Go module, then performs eligible standalone build checks |
+| `scripts/doc-check.sh` | Checks documented references to exported project symbols |
+| `scripts/kafka-it.sh` | Runs Kafka integration tests against a Docker-managed broker |
+
+## Build and test
+
+Run the repository test script from the root:
+
+```bash
+bash scripts/test.sh
+```
+
+The script discovers directories containing `go.mod`, verifies that each is listed in the root workspace, runs `go test ./...` in every module, and runs `GOWORK=off go build` for modules that can be built independently of local unpublished modules. It continues after a module failure and reports a summary at the end.
+
+Run the same suite with the race detector when practical, especially for concurrency or lifecycle changes:
+
+```bash
+bash scripts/test.sh -race
+```
+
+A root-level `go test ./...` is not a substitute: Go does not cross nested module boundaries, and it ignores directories whose names begin with `_`.
+
+### Kafka integration tests
+
+Kafka integration tests require Docker. The helper starts a single-node Apache Kafka 3.8.1 KRaft container when needed, waits for its port, runs the integration tests, and removes a container it created when the script exits:
+
+```bash
+bash scripts/kafka-it.sh -race
+```
+
+Use `KAFKA_IT_PORT` to change the host port (default `19092`). Set `KAFKA_IT_KEEP=1` to keep a container created by the script after the test run. A running container with the helper's expected name is reused.
+
+### Documentation checks
+
+Run the documentation symbol check after changing Markdown that contains API references:
+
+```bash
+bash scripts/doc-check.sh "$PWD/README.md" "$PWD/README_ZH.md" "$PWD/CONTRIBUTING.md" "$PWD/CONTRIBUTING_ZH.md"
+```
+
+The script also checks its default documentation set. It verifies selected backticked references to project symbols; it does not validate Markdown links, prose accuracy, or code examples. Review those separately.
+
+## Documentation
+
+Keep the two top-level READMEs aligned in scope and factual claims. When changing user-visible behavior or setup steps, update both `README.md` and `README_ZH.md`. Keep `docs/USAGE.md` and `docs/USAGE_ZH.md` aligned when application setup or composition guidance changes, and keep the contribution guides aligned when repository workflow changes.
+
+The deeper design references in `docs/` are maintained primarily in Chinese. Update the relevant reference when a change alters a documented contract or design decision; do not treat historical decision records as current API documentation.
+
+## Design and module boundaries
+
+- **Keep the root module small.** The root module has no third-party dependencies and does not import `net`, `net/http`, or `encoding/json`. Put optional integrations in their own `contrib` module.
+- **Keep wiring explicit.** Do not add global mutable state, implicit environment or command-line reads, automatic interface-based registration, or mutation of the standard library's global logger. Construct dependencies in ordinary Go code and pass them explicitly.
+- **Preserve lifecycle safety.** A `Unit` must tolerate `Up` and `Down` overlapping. Put resource cleanup in one place rather than closing the same resource from both `Up`'s cancellation path and `Down`.
+- **Use contexts and budgets as contracts.** Component shutdown paths should honor their context. A framework timeout bounds waiting; it cannot forcibly terminate a goroutine that ignores cancellation.
+- **Prefer deterministic tests.** Avoid timing sleeps where the repository's fake clock or lifecycle test helpers can express the behavior directly.
+- **Format Go code with `gofmt`.** Add or update tests for behavior changes, and keep public API documentation in sync with exported behavior.
+
+### Multi-module repository
+
+Every directory containing a `go.mod` is an independent Go module, and module paths must match their directory paths. When adding a module:
+
+1. Add its directory to the root `go.work` `use` list.
+2. Keep `replace` directives out of `go.mod`. Versioned replacements needed for local, unpublished modules belong only in the root `go.work`.
+3. Declare only the dependencies the module actually needs; keep third-party dependencies out of the core module.
+4. Ensure the repository test script discovers and tests the module.
+
+Modules are released independently. A change that adds or changes a dependency on another repository module may also require updating workspace replacements for local testing. See the installation notes in [README.md](README.md#install).
+
+## Submitting a change
+
+Before opening a pull request:
+
+- Explain the problem and the intended behavior in the pull request description.
+- Add or update tests for code changes and documentation for user-visible changes.
+- Run the relevant checks above and report exactly which commands passed or were skipped.
+- Keep unrelated formatting or refactoring out of the change where possible.
+
+For questions or reproducible bug reports, use [GitHub Issues](https://github.com/deeplooplabs/igniti/issues). When intentionally submitting a contribution for inclusion, the Apache License, Version 2.0 applies as described in Section 5 of [LICENSE](LICENSE), unless the contributor explicitly states otherwise.
+
+## License
+
+By contributing, you agree that your contributions are offered under the Apache License, Version 2.0, subject to its terms. See [LICENSE](LICENSE).
