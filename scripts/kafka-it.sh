@@ -65,6 +65,6 @@ if [[ "$ready" != "1" ]]; then
   exit 1
 fi
 
-# 3) 运行集成测试（contrib/messaging-kafka 是独立 module，需进入其目录执行）
+# 3) 运行集成测试（contrib/messaging/kafka 是独立 module，需进入其目录执行）
 echo "==> 运行 Kafka 真实 broker 集成测试"
-(cd "$root/contrib/messaging-kafka" && IGNITI_KAFKA_BROKERS="127.0.0.1:$port" go test "$@" -v -run Integration -timeout 180s ./...)
+(cd "$root/contrib/messaging/kafka" && IGNITI_KAFKA_BROKERS="127.0.0.1:$port" go test "$@" -v -run Integration -timeout 180s ./...)

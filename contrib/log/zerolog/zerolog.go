@@ -9,7 +9,7 @@
 //	// 关停时刷出（或交给框架：igniti.WithClosers(ignitilog.Closer{F: flush})）
 //
 // 包名就是 zerolog，与 github.com/rs/zerolog 同名：同一文件同时 import 两者时，请给本包起别名
-// （如 ignitizerolog "github.com/deeplooplabs/igniti/contrib/log-zerolog"），包内用 rszerolog 引用上游。
+// （如 ignitizerolog "github.com/deeplooplabs/igniti/contrib/log/zerolog"），包内用 rszerolog 引用上游。
 //
 // 做什么：
 //   - 记录经 zerolog.NewSlogHandler（zerolog 官方的 slog.Handler，v1.35 起）写出。

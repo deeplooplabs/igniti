@@ -19,7 +19,7 @@
 // 依赖该契约）。多套应用共享同一 Redis 时应配置不同 key_prefix，避免目录
 // 互相污染。
 //
-// 导入建议：import registryredis "github.com/deeplooplabs/igniti/contrib/registry-redis"
+// 导入建议：import registryredis "github.com/deeplooplabs/igniti/contrib/registry/redis"
 package registryredis
 
 import (

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/igniti/contrib/messaging"
-	ignitikafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"
+	ignitikafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
 	segkafka "github.com/segmentio/kafka-go"
 )
 

@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/messaging-kafka
+module github.com/deeplooplabs/igniti/contrib/messaging/kafka
 
 go 1.25
 

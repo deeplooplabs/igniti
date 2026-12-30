@@ -13,7 +13,7 @@ import (
 
 	"github.com/deeplooplabs/igniti"
 	"github.com/deeplooplabs/igniti/contrib/messaging"
-	kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"
+	kafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
 	segkafka "github.com/segmentio/kafka-go"
 )
 

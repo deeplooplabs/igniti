@@ -1,6 +1,6 @@
 # messaging-kafka：真实 Kafka 生产消费、DLQ 与位点提交
 
-基于 `contrib/messaging-kafka`（`package kafka`，显式 import 路径）+ `contrib/messaging` 分层模型。
+基于 `contrib/messaging/kafka`（`package kafka`，显式 import 路径）+ `contrib/messaging` 分层模型。
 
 ## 1. 一键启动本地 Kafka 并预建 topic
 

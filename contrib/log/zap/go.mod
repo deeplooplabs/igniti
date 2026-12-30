@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/log-zap
+module github.com/deeplooplabs/igniti/contrib/log/zap
 
 go 1.25
 

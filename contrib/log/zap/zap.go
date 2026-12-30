@@ -9,7 +9,7 @@
 //	// 关停时刷出（或交给框架：igniti.WithClosers(ignitilog.Closer{F: flush})）
 //
 // 包名就是 zap，与 go.uber.org/zap 同名：同一文件同时 import 两者时，请给本包起别名
-// （如 ignitizap "github.com/deeplooplabs/igniti/contrib/log-zap"），包内用 gozap 引用上游。
+// （如 ignitizap "github.com/deeplooplabs/igniti/contrib/log/zap"），包内用 gozap 引用上游。
 //
 // 做什么：
 //   - 记录经 go.uber.org/zap/exp/zapslog（zap 官方的 slog.Handler）写进 zapcore.Core。

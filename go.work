@@ -19,12 +19,12 @@ use (
 	./contrib/cluster
 	./contrib/config
 	./contrib/grpc
-	./contrib/log-zerolog
-	./contrib/log-zap
+	./contrib/log/zerolog
+	./contrib/log/zap
 	./contrib/messaging
-	./contrib/messaging-kafka
+	./contrib/messaging/kafka
 	./contrib/registry
-	./contrib/registry-redis
+	./contrib/registry/redis
 	./contrib/schedule
 	./contrib/sql
 	./contrib/telemetry
@@ -37,12 +37,12 @@ replace (
 	github.com/deeplooplabs/igniti/contrib/cluster v0.4.0 => ./contrib/cluster
 	github.com/deeplooplabs/igniti/contrib/config v0.4.0 => ./contrib/config
 	github.com/deeplooplabs/igniti/contrib/grpc v0.4.0 => ./contrib/grpc
-	github.com/deeplooplabs/igniti/contrib/log-zap v0.4.0 => ./contrib/log-zap
-	github.com/deeplooplabs/igniti/contrib/log-zerolog v0.4.0 => ./contrib/log-zerolog
+	github.com/deeplooplabs/igniti/contrib/log/zap v0.4.0 => ./contrib/log/zap
+	github.com/deeplooplabs/igniti/contrib/log/zerolog v0.4.0 => ./contrib/log/zerolog
 	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0 => ./contrib/messaging
-	github.com/deeplooplabs/igniti/contrib/messaging-kafka v0.4.0 => ./contrib/messaging-kafka
+	github.com/deeplooplabs/igniti/contrib/messaging/kafka v0.4.0 => ./contrib/messaging/kafka
 	github.com/deeplooplabs/igniti/contrib/registry v0.4.0 => ./contrib/registry
-	github.com/deeplooplabs/igniti/contrib/registry-redis v0.4.0 => ./contrib/registry-redis
+	github.com/deeplooplabs/igniti/contrib/registry/redis v0.4.0 => ./contrib/registry/redis
 	github.com/deeplooplabs/igniti/contrib/schedule v0.4.0 => ./contrib/schedule
 	github.com/deeplooplabs/igniti/contrib/sql v0.4.0 => ./contrib/sql
 	github.com/deeplooplabs/igniti/contrib/web v0.4.0 => ./contrib/web

@@ -11,7 +11,7 @@
 // 不扫描的对象：历史记录 MESSAGING-REDESIGN.md 与迁移对照 MIGRATION.md（有意引用旧名）。
 // 与标准库或官方库同名的自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
 // （ignitihttp / ignitigrpc / ignitilog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
-// contrib/log-zap（包名 zap）与 contrib/log-zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
+// contrib/log/zap（包名 zap）与 contrib/log/zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
 // 说的多半是上游库，只核对 ignitizap / ignitizerolog 的写法。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]

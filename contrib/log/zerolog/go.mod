@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/log-zerolog
+module github.com/deeplooplabs/igniti/contrib/log/zerolog
 
 go 1.25
 

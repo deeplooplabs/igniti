@@ -174,3 +174,15 @@ v0.3 初版解决了 v0.2 的语义撕裂（分层、`Unit`/`Closer` 分离、Ac
   - 目录 / module path：`contrib/kafka` → `contrib/messaging-kafka`（`module github.com/deeplooplabs/igniti/contrib/messaging-kafka`，遵守「module path == 目录路径」）。
   - 包名仍为 `package kafka`（与 lynx `contrib/messaging-kafka` 一致），所有导出类型、函数、哨兵、`kafka.` 限定符引用均不变；建议调用方显式 `import kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"`。
 - **同步面**：`go.work` 的 `use`、集成测试里的 `ignitikafka` import、`hack/kafka-it.sh` 执行目录、包注释（`config.go`）、`README.md`、`DESIGN.md`、`MESSAGING.md`、`COVERAGE.md` 以及 `MIGRATION.md` §7 迁移对照表全部同步；现行契约与脚本中不留 `contrib/kafka` 旧路径（历史记录中的 `contrib/kafkago` 属于外部 `messaging-go` 仓库，不受影响）。
+
+---
+
+## 10. contrib 后端按能力域嵌套
+
+后续确认这几类适配器的目录与 module path 统一按“能力域 / 后端”组织：
+
+- Kafka：`contrib/messaging/kafka`
+- Redis registry：`contrib/registry/redis`
+- 日志后端：`contrib/log/zap`、`contrib/log/zerolog`
+
+这次只调整目录、Go module path 与引用位置；包名、导出 API 和模块依赖边界不变。命名按「module path == 目录路径」保持一致，且与 `contrib/sql/otel`、`contrib/messaging/otel` 等现有嵌套模块对齐。

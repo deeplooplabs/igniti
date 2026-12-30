@@ -1,4 +1,4 @@
-package zap_test
+package zerolog_test
 
 import (
 	"bytes"
@@ -17,16 +17,18 @@ import (
 	"testing"
 	"time"
 
+	rszerolog "github.com/rs/zerolog"
+
 	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
-	ignitizap "github.com/deeplooplabs/igniti/contrib/log-zap"
+	ignitizerolog "github.com/deeplooplabs/igniti/contrib/log/zerolog"
 )
 
 var builders = []struct {
 	name  string
 	build func(ignitilog.Config) (slog.Handler, error)
 }{
-	{"json", ignitizap.JSON},
-	{"console", ignitizap.Console},
+	{"json", ignitizerolog.JSON},
+	{"console", ignitizerolog.Console},
 }
 
 // logValuer 是解析后才暴露值的属性。
@@ -73,7 +75,7 @@ func lastJSONLine(t *testing.T, buf *bytes.Buffer) map[string]any {
 func TestJSONFields(t *testing.T) {
 	var buf bytes.Buffer
 	ts := time.Date(2026, 12, 27, 19, 0, 0, 123456789, time.UTC)
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{Level: "info"}, &buf)
+	logger := newLogger(t, ignitizerolog.JSON, ignitilog.Config{Level: "info"}, &buf)
 
 	logger.Debug("dropped")
 	if buf.Len() != 0 {
@@ -98,142 +100,100 @@ func TestJSONFields(t *testing.T) {
 	)
 	got := lastJSONLine(t, &buf)
 
-	// 键跟 zap 生产预设；值的编码跟 StdlibJSON（duration 纳秒整数、time RFC3339Nano）。
+	// 键与值的编码都是 zerolog 的惯例：message / 小写 level，duration 毫秒整数，
+	// []byte 是 JSON 字符串，组展平成点号键。
 	want := map[string]any{
-		"level": "info",
-		"msg":   "hello",
-		"s":     "v",
-		"i":     float64(-3),
-		"u":     float64(7),
-		"b":     true,
-		"f":     1.5,
-		"d":     float64(1500000000),
-		"t":     "2026-12-27T19:00:00.123456789Z",
-		"err":   "boom",
-		"raw":   "aGk=",
-		"g":     map[string]any{"k": "v", "n": float64(1)},
-		"obj":   map[string]any{"a": float64(1)},
-		"lv":    "resolved",
+		"level":   "info",
+		"message": "hello",
+		"s":       "v",
+		"i":       float64(-3),
+		"u":       float64(7),
+		"b":       true,
+		"f":       1.5,
+		"d":       float64(1500),
+		"t":       "2026-12-27T19:00:00Z",
+		"err":     "boom",
+		"raw":     "hi",
+		"g.k":     "v",
+		"g.n":     float64(1),
+		"obj":     map[string]any{"a": float64(1)},
+		"lv":      "resolved",
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(got[k], v) {
 			t.Errorf("field %q = %#v, want %#v", k, got[k], v)
 		}
 	}
-	// ts 是 RFC3339Nano 字符串（生产预设的 epoch 浮点改成了与 StdlibJSON 一致）。
-	if s, ok := got["ts"].(string); !ok {
-		t.Errorf("ts = %#v, want RFC3339Nano string", got["ts"])
-	} else if _, err := time.Parse(time.RFC3339Nano, s); err != nil {
-		t.Errorf("ts = %q, not RFC3339Nano: %v", s, err)
+	// 记录时间按 zerolog 的 TimeFieldFormat（默认 RFC3339，秒级）输出。
+	if s, ok := got["time"].(string); !ok {
+		t.Errorf("time = %#v, want RFC3339 string", got["time"])
+	} else if _, err := time.Parse(time.RFC3339, s); err != nil {
+		t.Errorf("time = %q, not RFC3339: %v", s, err)
 	}
-	// 没有请求的东西不输出：caller 只在 AddSource 时有，堆栈永远没有（见 TestErrorHasNoStacktrace）。
-	for _, k := range []string{"caller", "logger", "function", "stacktrace"} {
+	for _, k := range []string{"caller", "stacktrace", "function"} {
 		if _, ok := got[k]; ok {
 			t.Errorf("unexpected field %q in %q", k, buf.String())
 		}
 	}
 }
 
-func TestErrorHasNoStacktrace(t *testing.T) {
-	// zapslog 默认给 Error 及以上记录附带堆栈；slog 没有堆栈语义，这里关掉。
+func TestLevelMapping(t *testing.T) {
+	// 门槛放到 Debug 以下（拿 LevelDebug-4 当 trace 用）：低于 Debug 的 slog 级别记为 trace；
+	// Error 及以上一律是 error，永不映射到会 os.Exit 的 fatal 或会 panic 的 panic（slog 没有这两种语义）。
+	tests := []struct {
+		level slog.Level
+		want  string
+	}{
+		{slog.LevelDebug - 8, "trace"},
+		{slog.LevelDebug - 4, "trace"},
+		{slog.LevelDebug - 1, "trace"},
+		{slog.LevelDebug, "debug"},
+		{slog.LevelInfo, "info"},
+		{slog.LevelWarn, "warn"},
+		{slog.LevelWarn + 1, "warn"},
+		{slog.LevelError, "error"},
+		{slog.LevelError + 4, "error"},
+		{slog.LevelError + 100, "error"},
+	}
+	trace := new(slog.LevelVar)
+	trace.Set(slog.LevelDebug - 8)
 	var buf bytes.Buffer
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{}, &buf)
-	logger.Error("failed", "err", errors.New("boom"))
-	if got := lastJSONLine(t, &buf); got["level"] != "error" || got["err"] != "boom" {
-		t.Errorf("record = %v, want level=error err=boom", got)
-	} else if _, ok := got["stacktrace"]; ok {
-		t.Errorf("error record carries stacktrace: %q", buf.String())
-	}
-	if strings.Count(buf.String(), "\n") != 1 {
-		t.Errorf("error record is not a single line: %q", buf.String())
-	}
-}
-
-// 同一组属性喂给 StdlibJSON 与 zap.JSON：去掉信封键后两边必须逐字节一致，
-// 这样换后端只改字段名，不改任何值的类型或单位（duration 纳秒、time RFC3339Nano、
-// error 取文本、[]byte base64、组嵌套、空键组内联、空 Attr 丢弃）。
-func TestValueEncodingMatchesStdlib(t *testing.T) {
-	ts := time.Date(2026, 12, 27, 19, 0, 0, 123456789, time.UTC)
-	attrs := []slog.Attr{
-		slog.Duration("d", 1500*time.Millisecond),
-		slog.Time("t", ts),
-		slog.Time("tz", time.Date(2026, 12, 27, 19, 0, 0, 120000000, time.UTC)), // 尾零时间：RFC3339Nano 裁成 .12Z，两边必须一致
-		slog.Any("pt", &ts),
-		slog.Uint64("big", 1<<63),
-		slog.Group("g", slog.Int("n", 1)),
-		slog.Group("", slog.Group("in", slog.String("x", "1"))),
-		slog.Group("empty"),
-		slog.Any("err", fmt.Errorf("ctx: %w", errors.New("inner"))),
-		slog.Any("nil", error(nil)),
-		slog.Any("raw", []byte("hi")),
-		slog.Any("lv", logValuer{}),
-		slog.Attr{},
-	}
-	envelope := map[string]bool{"time": true, "level": true, "msg": true, "ts": true}
-
-	var outputs []map[string]any
-	for _, build := range []func(ignitilog.Config) (slog.Handler, error){ignitilog.StdlibJSON, ignitizap.JSON} {
-		var buf bytes.Buffer
-		logger := newLogger(t, build, ignitilog.Config{}, &buf)
-		logger.LogAttrs(context.Background(), slog.LevelWarn, "cmp", attrs...)
-		m := lastJSONLine(t, &buf)
-		for k := range envelope {
-			delete(m, k)
+	logger := newLogger(t, ignitizerolog.JSON, ignitilog.Config{LevelVar: trace}, &buf)
+	for _, tt := range tests {
+		if !logger.Enabled(context.Background(), tt.level) {
+			t.Errorf("Enabled(%s) = false at trace threshold", tt.level)
+			continue
 		}
-		outputs = append(outputs, m)
-	}
-	if !reflect.DeepEqual(outputs[0], outputs[1]) {
-		t.Errorf("attr encoding differs from StdlibJSON:\n stdlib: %v\n zap:    %v", outputs[0], outputs[1])
+		buf.Reset()
+		logger.Log(context.Background(), tt.level, "m")
+		if got := lastJSONLine(t, &buf)["level"]; got != tt.want {
+			t.Errorf("slog level %s written as %v, want %q", tt.level, got, tt.want)
+		}
 	}
 }
 
 func TestConsoleLine(t *testing.T) {
-	// 时间用固定值：RFC3339Nano 保留纳秒精度但裁掉小数尾零，拿真实时钟断言固定位数并不可靠——
-	// Windows 时钟是 100ns 分辨率，纳秒末两位恒为 00，输出永远不足 9 位。
-	tests := []struct {
-		nanos int
-		want  string
-	}{
-		{123456789, "2026-12-27T19:00:00.123456789Z"},
-		{120000000, "2026-12-27T19:00:00.12Z"}, // 尾零裁掉，与 StdlibJSON 同一编码
-	}
-	for _, tt := range tests {
-		checkConsoleLine(t, tt.nanos, tt.want)
-	}
-}
-
-// checkConsoleLine 以固定的记录时间（2026-12-27T19:00:00 + nanos）写一条 console 记录并核对整行。
-func checkConsoleLine(t *testing.T, nanos int, want string) {
-	t.Helper()
 	var buf bytes.Buffer
-	h, _, err := ignitilog.NewHandler(ignitizap.Console, ignitilog.Config{Writer: &buf})
-	if err != nil {
-		t.Fatalf("NewHandler() error = %v", err)
-	}
-	r := slog.NewRecord(time.Date(2026, 12, 27, 19, 0, 0, nanos, time.UTC), slog.LevelWarn, "watch out", 0)
-	r.AddAttrs(slog.Int("count", 3), slog.Duration("took", 1500*time.Millisecond))
-	if err := h.Handle(context.Background(), r); err != nil {
-		t.Fatalf("Handle() error = %v", err)
-	}
+	logger := newLogger(t, ignitizerolog.Console, ignitilog.Config{}, &buf)
+	logger.Warn("watch-out", "count", 3, "took", 1500*time.Millisecond)
 
-	parts := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\t")
-	// 字段键跟 zap 开发预设：T（时间）\t L（大写级别）\t M（消息）\t 字段以 JSON 对象附在行尾。
-	if len(parts) != 4 {
-		t.Fatalf("console line %q split into %d tab-separated parts, want 4", buf.String(), len(parts))
+	line := strings.TrimSuffix(buf.String(), "\n")
+	// 时间（RFC3339）+ 三字母级别 + 消息 + key=value（字段按键名排序）；无 ANSI 颜色。
+	parts := strings.Split(line, " ")
+	if len(parts) != 5 {
+		t.Fatalf("console line %q split into %d space-separated parts, want 5", line, len(parts))
 	}
-	if parts[0] != want {
-		t.Errorf("console time = %q, want %q (RFC3339Nano: nanosecond precision, trailing zeros trimmed)", parts[0], want)
+	if _, err := time.Parse(time.RFC3339, parts[0]); err != nil {
+		t.Errorf("console time %q is not RFC3339: %v", parts[0], err)
 	}
-	if parts[1] != "WARN" || parts[2] != "watch out" {
-		t.Errorf("console line = %q, want time\\tWARN\\twatch out\\t…", buf.String())
+	if parts[1] != "WRN" || parts[2] != "watch-out" {
+		t.Errorf("console line = %q, want <time> WRN watch-out …", line)
 	}
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(parts[3]), &fields); err != nil {
-		t.Fatalf("console fields %q are not a JSON object: %v", parts[3], err)
+	if fields := strings.Join(parts[3:], " "); fields != "count=3 took=1500" {
+		t.Errorf("console fields = %q, want %q", fields, "count=3 took=1500")
 	}
-	// duration 按开发预设写成正文字符串（与 StdlibText 一致）。
-	if want := map[string]any{"count": float64(3), "took": "1.5s"}; !reflect.DeepEqual(fields, want) {
-		t.Errorf("console fields = %v, want %v", fields, want)
+	if strings.ContainsRune(line, '\x1b') {
+		t.Errorf("console line contains ANSI escape: %q", line)
 	}
 }
 
@@ -276,27 +236,18 @@ func TestLevelVarDrivesLevel(t *testing.T) {
 }
 
 func TestEnabledMapping(t *testing.T) {
-	// 门槛放到 Debug 以下时，更低的自定义级别（如拿 LevelDebug-4 当 trace 用）以 debug 写出。
-	var buf bytes.Buffer
-	trace := new(slog.LevelVar)
-	trace.Set(slog.LevelDebug - 4)
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{LevelVar: trace}, &buf)
-	logger.Log(context.Background(), slog.LevelDebug-4, "trace")
-	if got := lastJSONLine(t, &buf)["level"]; got != "debug" {
-		t.Errorf("LevelDebug-4 written as %v, want debug (zap has no trace level)", got)
-	}
-
 	tests := []struct {
 		at    slog.Level
 		level slog.Level
 		want  bool
 	}{
-		// 与标准库 handler 同语义：低于门槛的记录一律不记（zapslog 会把它折成 Debug 放行，由 gate 拦住）。
+		// 与标准库 handler 同语义：低于门槛的记录一律不记，哪怕它只比 Debug 低一点。
 		{slog.LevelDebug, slog.LevelDebug - 4, false},
-		{slog.LevelDebug - 4, slog.LevelDebug - 4, true}, // 门槛放到 trace：zap 没有 trace，以 debug 写出
+		{slog.LevelDebug, slog.LevelDebug - 1, false},
+		{slog.LevelDebug - 4, slog.LevelDebug - 4, true},
 		{slog.LevelDebug - 4, slog.LevelDebug, true},
 		{slog.LevelInfo, slog.LevelDebug, false},
-		{slog.LevelInfo, slog.LevelInfo - 1, false}, // 落在 Debug 与 Info 之间的级别按低一级算
+		{slog.LevelInfo, slog.LevelInfo - 1, false},
 		{slog.LevelInfo, slog.LevelInfo, true},
 		{slog.LevelWarn, slog.LevelInfo, false},
 		{slog.LevelWarn, slog.LevelWarn, true},
@@ -309,7 +260,7 @@ func TestEnabledMapping(t *testing.T) {
 		t.Run(fmt.Sprintf("at=%s level=%s", tt.at, tt.level), func(t *testing.T) {
 			lv := new(slog.LevelVar)
 			lv.Set(tt.at)
-			root, _, err := ignitilog.NewHandler(ignitizap.JSON, ignitilog.Config{LevelVar: lv, Writer: io.Discard})
+			root, _, err := ignitilog.NewHandler(ignitizerolog.JSON, ignitilog.Config{LevelVar: lv, Writer: io.Discard})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -327,7 +278,30 @@ func TestEnabledMapping(t *testing.T) {
 	}
 }
 
+func TestGlobalLevelStillApplies(t *testing.T) {
+	// zerolog 的事件构造绕不开它的全局级别；本包不读不写，但它变了这里照常生效。
+	prev := rszerolog.GlobalLevel()
+	t.Cleanup(func() { rszerolog.SetGlobalLevel(prev) })
+
+	var buf bytes.Buffer
+	logger := newLogger(t, ignitizerolog.JSON, ignitilog.Config{}, &buf)
+	rszerolog.SetGlobalLevel(rszerolog.Disabled)
+	if logger.Enabled(context.Background(), slog.LevelError) {
+		t.Error("Enabled(Error) = true under zerolog.SetGlobalLevel(Disabled)")
+	}
+	logger.Error("dropped")
+	if buf.Len() != 0 {
+		t.Errorf("record written under zerolog.SetGlobalLevel(Disabled): %q", buf.String())
+	}
+	rszerolog.SetGlobalLevel(rszerolog.TraceLevel)
+	logger.Error("kept")
+	if buf.Len() == 0 {
+		t.Error("record dropped after restoring zerolog global level")
+	}
+}
+
 func TestAddSource(t *testing.T) {
+	// AddSource 用 zerolog 自己的 CallerMarshalFunc 渲染记录的调用点：文件全路径:行号。
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			var with, without bytes.Buffer
@@ -344,33 +318,88 @@ func TestAddSource(t *testing.T) {
 			}
 			slog.New(h).Info("here")
 
-			// zap 的 ShortCallerEncoder：包目录/文件名:行号。
-			if want := "log-zap/" + filepath.Base(file) + ":" + strconv.Itoa(line+1); !strings.Contains(with.String(), want) {
-				t.Errorf("AddSource output %q does not contain %q", with.String(), want)
+			// JSON 输出 zerolog 惯例的完整路径；ConsoleWriter 自己把路径裁成文件名。
+			want := filepath.Base(file) + ":" + strconv.Itoa(line+1)
+			if !strings.Contains(with.String(), want) {
+				t.Errorf("AddSource output %q does not contain caller %q", with.String(), want)
 			}
-			if strings.Contains(without.String(), "zap_test.go") {
+			if b.name == "json" && !strings.Contains(with.String(), file+":"+strconv.Itoa(line+1)) {
+				t.Errorf("JSON AddSource output %q does not contain full caller path %q", with.String(), file)
+			}
+			if strings.Contains(without.String(), "zerolog_test.go") {
 				t.Errorf("output without AddSource carries caller: %q", without.String())
 			}
 		})
 	}
 }
 
+func TestAddSourceStaysTopLevelUnderGroup(t *testing.T) {
+	var buf bytes.Buffer
+	h, _, err := ignitilog.NewHandler(ignitizerolog.JSON, ignitilog.Config{AddSource: true, Writer: &buf})
+	if err != nil {
+		t.Fatalf("NewHandler() error = %v", err)
+	}
+	slog.New(h.WithGroup("g")).Info("here")
+	got := lastJSONLine(t, &buf)
+	if _, ok := got["caller"]; !ok {
+		t.Errorf("caller moved into group: %v", got)
+	}
+	if _, ok := got["g.caller"]; ok {
+		t.Errorf("caller nested under group: %v", got)
+	}
+}
+
+// 组语义遵守 slog 契约：WithGroup 之前 WithAttrs 的属性留在外层，之后的属性与记录自带的
+// 属性落在组内；全部展平成点号键（zerolog 惯例）。
 func TestWithAttrsAndGroup(t *testing.T) {
 	var buf bytes.Buffer
-	h, _, err := ignitilog.NewHandler(ignitizap.JSON, ignitilog.Config{Writer: &buf})
+	root, _, err := ignitilog.NewHandler(ignitizerolog.JSON, ignitilog.Config{Writer: &buf})
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
 
-	slog.New(h.WithAttrs([]slog.Attr{slog.String("a", "1")}).WithGroup("g")).Info("msg", slog.String("k", "v"))
-	if got := lastJSONLine(t, &buf); got["a"] != "1" || !reflect.DeepEqual(got["g"], map[string]any{"k": "v"}) {
-		t.Errorf("WithAttrs/WithGroup record = %v, want a=1 and g={k:v}", got)
+	// WithAttrs 在 WithGroup 之前：属性留在顶层（上游 SlogHandler 会错放进组里）。
+	slog.New(root.WithAttrs([]slog.Attr{slog.String("a", "1")}).WithGroup("g")).Info("msg", slog.String("k", "v"))
+	if got := lastJSONLine(t, &buf); got["a"] != "1" || got["g.k"] != "v" {
+		t.Errorf("WithAttrs before WithGroup: %v, want a=1 and g.k=v", got)
+	} else if _, ok := got["g.a"]; ok {
+		t.Errorf("WithAttrs before WithGroup nested into group: %v", got)
 	}
 
+	// 多层组：每层的属性落在自己那一层，记录属性落在最内层。
 	buf.Reset()
-	slog.New(h).Info("inline", slog.Group("", slog.String("x", "1")), slog.Attr{})
-	if got := lastJSONLine(t, &buf); got["x"] != "1" || len(got) != 4 {
-		t.Errorf("empty-key group should inline and empty Attr should vanish: %v", got)
+	deep := root.WithGroup("a").WithAttrs([]slog.Attr{slog.String("x", "1")}).WithGroup("b").WithAttrs([]slog.Attr{slog.String("y", "2")})
+	slog.New(deep).Info("msg", slog.String("k", "v"))
+	got := lastJSONLine(t, &buf)
+	want := map[string]any{"level": "info", "message": "msg", "a.x": "1", "a.b.y": "2", "a.b.k": "v"}
+	for k, v := range want {
+		if !reflect.DeepEqual(got[k], v) {
+			t.Errorf("field %q = %#v, want %#v (record: %v)", k, got[k], v, got)
+		}
+	}
+
+	// 父 handler 不受子 handler 的 WithAttrs 影响。
+	buf.Reset()
+	slog.New(root).Info("msg")
+	if got := lastJSONLine(t, &buf); len(got) != 3 {
+		t.Errorf("root handler picked up child attrs: %v", got)
+	}
+
+	// 没有任何属性的组整层省略；空组名返回原 handler。
+	buf.Reset()
+	slog.New(root.WithGroup("empty").WithGroup("nested")).Info("msg")
+	if got := lastJSONLine(t, &buf); len(got) != 3 {
+		t.Errorf("empty groups should be omitted: %v", got)
+	}
+	if !reflect.DeepEqual(root.WithGroup(""), root) {
+		t.Error(`WithGroup("") did not return the receiver`)
+	}
+
+	// 记录里的内联组与嵌套组照常展平。
+	buf.Reset()
+	slog.New(root).Info("nested", slog.Group("in", slog.Group("deep", slog.String("x", "1"))), slog.Group("", slog.String("top", "1")))
+	if got := lastJSONLine(t, &buf); got["in.deep.x"] != "1" || got["top"] != "1" {
+		t.Errorf("inline/nested groups = %v, want in.deep.x=1 and top=1", got)
 	}
 }
 
@@ -436,7 +465,8 @@ func TestStandaloneCall(t *testing.T) {
 }
 
 func TestConcurrentWrites(t *testing.T) {
-	// bytes.Buffer 不是并发安全的：Config.Writer 只承诺是 io.Writer，串行化是 handler 的责任。
+	// bytes.Buffer 不是并发安全的：Config.Writer 只承诺是 io.Writer，串行化是 handler 的责任
+	// （zerolog 自己不做）。
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			var buf bytes.Buffer

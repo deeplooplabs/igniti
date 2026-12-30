@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/registry-redis
+module github.com/deeplooplabs/igniti/contrib/registry/redis
 
 go 1.25
 

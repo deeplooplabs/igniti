@@ -130,7 +130,7 @@ go get github.com/deeplooplabs/igniti/contrib/web@latest
 ```bash
 go get github.com/deeplooplabs/igniti/contrib/config@latest
 go get github.com/deeplooplabs/igniti/contrib/messaging@latest
-go get github.com/deeplooplabs/igniti/contrib/messaging-kafka@latest
+go get github.com/deeplooplabs/igniti/contrib/messaging/kafka@latest
 go get github.com/deeplooplabs/igniti/contrib/grpc@latest
 go get github.com/deeplooplabs/igniti/contrib/sql@latest
 ```
@@ -252,7 +252,7 @@ curl http://127.0.0.1:8080/healthz/live
 
 运行期间，`/healthz/ready` 返回 `{"status":"ok","checks":{"self":"ok"}}`。一旦进入摘流，它立即返回 HTTP `503` 与 `{"status":"draining"}`；而只要进程还活着并能处理 HTTP，`/healthz/live` 就始终返回 `200`。
 
-**更换日志后端：** 来自 [`contrib/log-zap`](contrib/log-zap/) 的 `ignitizap.JSON` 或 [`contrib/log-zerolog`](contrib/log-zerolog/) 的 `ignitizerolog.JSON` 可以直接替换 `ignitilog.StdlibJSON`，作为第一个参数传给 `ignitilog.NewHandler`（也可以用各自的 `Console` 变体）。`Config.LevelVar` 与 `Flushable` 的处理方式保持不变。
+**更换日志后端：** 来自 [`contrib/log/zap`](contrib/log/zap/) 的 `ignitizap.JSON` 或 [`contrib/log/zerolog`](contrib/log/zerolog/) 的 `ignitizerolog.JSON` 可以直接替换 `ignitilog.StdlibJSON`，作为第一个参数传给 `ignitilog.NewHandler`（也可以用各自的 `Console` 变体）。`Config.LevelVar` 与 `Flushable` 的处理方式保持不变。
 
 更完整的微服务形态见 [`_examples/web`](_examples/web/)：额外演示了 `config.Load`（默认值 < YAML < 环境变量）、`POST /echo` 的严格 JSON 解码与 RFC 9457 `Problem` 错误响应，以及在私有 mux 上挂载 `/loglevel`、`/version` 和 `pprof` 的独立运维端口。
 
@@ -317,13 +317,13 @@ curl http://127.0.0.1:8080/healthz/live
 | `contrib/web` | `web` | 无 | 保持标准库形态的 HTTP 工具：`Chain` 与中间件（`RequestID`、`AccessLog`、`Recover`、`MaxBody`、`Timeout`）、严格 `Decode`、`JSON`、RFC 9457 `Problem`、支持 `ErrorMapper` 的 `Handle`、带安全默认值的 `NewServer`（`ReadHeaderTimeout` 10s、`IdleTimeout` 120s）与 `MountHealth`。零第三方依赖，可与任何 `net/http` 路由器或中间件混用。 |
 | `contrib/grpc` | `grpc`（`ignitigrpc`） | `google.golang.org/grpc` | `ignitigrpc.New(srv, ln)` 把 `*grpc.Server` 与已绑定的 listener 适配为 `Unit`：`Serve`、`GracefulStop`，以及关停预算耗尽时的强制 `Stop`。不 import 核心包。 |
 | `contrib/messaging`（含子包 `contrib/messaging/memory`） | `messaging` / `memory` | 无 | 驱动无关的消息模型，零第三方、不依赖核心包。固定逻辑/物理双名的 `Topic`、`Publishers`（`Closer`）与 `Subscriptions`（`Unit`）、单流 `Sender`/`Receiver` 泵 SPI、Ack 协议、`Retry`、`ErrorHandler`、`DLQErrorHandler`、强类型收发（`SubscribeTyped`、`HandleTyped`）、按 Key / 分区顺序并发与 `WithInflightTimeout`。`memory` 提供与 Kafka 组位点语义同构的内存 broker，便于测试与本地运行。 |
-| `contrib/messaging-kafka` | `kafka` | `segmentio/kafka-go` | 基于显式 `NewBroker(Config)` 的 Kafka 驱动，由 `Broker` 持有共享 `Transport`（提供 `Ping`、`Close`、`NewSender`、`NewReceiver`）。按连续已确认前缀同步提交位点，并在关闭前 Flush。消费者绝不主动创建 topic（通过 `Metadata` 探测就绪）；生产者自动建 topic 默认关闭。支持 TLS 与 SASL。 |
+| `contrib/messaging/kafka` | `kafka` | `segmentio/kafka-go` | 基于显式 `NewBroker(Config)` 的 Kafka 驱动，由 `Broker` 持有共享 `Transport`（提供 `Ping`、`Close`、`NewSender`、`NewReceiver`）。按连续已确认前缀同步提交位点，并在关闭前 Flush。消费者绝不主动创建 topic（通过 `Metadata` 探测就绪）；生产者自动建 topic 默认关闭。支持 TLS 与 SASL。 |
 | `contrib/schedule` | `schedule` | `robfig/cron/v3` | `Scheduler` 本身就是 `Unit`。支持 `Cron` 或 `Every` 注册任务、`WithExclusive`（进程内跳过重叠执行）、`WithImmediate`、`WithTaskTimeout` 与 `WithLock`（显式跨实例锁接缝）。任务 context 派生自 `Up` 并在关停时取消。时间源使用 `clock.Clock`，便于确定性测试。 |
 | `contrib/registry` | `registry` | 无（依赖 `contrib/builtin`） | `NewRegistrar` 返回 `Unit`，其幂等的 `Deregister(ctx)` 可直接作为 `WithDrain` 摘流动作（`Registrar` 协调 `Deregister` 与 `Down` 只执行一次）。还包含客户端 `Resolver`（watch 缓存、stale-while-revalidate 最大陈旧时长、轮询兜底、`Subscribe`）与负载均衡 `Picker`（`RandomPicker`、`RoundRobinPicker`、`RendezvousPicker`）。`NewMemory` 提供内存后端。 |
-| `contrib/registry-redis` | `registryredis` | `redis/go-redis/v9`（测试另用 `miniredis`） | `New(rdb, opts...)` 返回同时实现 `registry.Backend` 与 `registry.Discovery` 的 Redis `Client`：upsert 注册、心跳用 Lua 条件续期 TTL、幂等注销、Pub/Sub 变更通知 + 兜底轮询（覆盖键静默过期盲区）。`Close` 只停它管理的 watcher，绝不关闭调用方注入的 Redis 客户端。 |
+| `contrib/registry/redis` | `registryredis` | `redis/go-redis/v9`（测试另用 `miniredis`） | `New(rdb, opts...)` 返回同时实现 `registry.Backend` 与 `registry.Discovery` 的 Redis `Client`：upsert 注册、心跳用 Lua 条件续期 TTL、幂等注销、Pub/Sub 变更通知 + 兜底轮询（覆盖键静默过期盲区）。`Close` 只停它管理的 watcher，绝不关闭调用方注入的 Redis 客户端。 |
 | `contrib/cluster` | `cluster` | 无（依赖 `contrib/builtin`） | `NewSingleton(name, elector, term)` 是用于选主单活场景的 `Unit`。每次抢到租约都以全新函数调用执行 `term(termCtx)`，局部状态随调用栈新建；丢租约时先取消 `termCtx` **并等待本次 `term` 退出**，之后才再次竞选，从结构上杜绝跨任期重叠双跑。内置 `Elector`/`Lease` 接口与带 TTL、fencing 的 `NewMemoryElector`。 |
-| `contrib/log-zap` | `zap`（`ignitizap`） | `go.uber.org/zap`（官方 slog handler `zap/exp`） | `ignitizap.JSON` 和 `ignitizap.Console` 的签名与 `ignitilog.NewHandler` 的 build 参数一致，可直接替换 `StdlibJSON` / `StdlibText`。字段键沿用 Zap 预设，值的编码保持 `slog` 语义（duration 为纳秒整数、时间 RFC3339Nano）；级别由 `LevelVar` 把关，关闭默认的 Error 堆栈输出，并对非并发安全的 Writer 加锁。 |
-| `contrib/log-zerolog` | `zerolog`（`ignitizerolog`） | `rs/zerolog` | `ignitizerolog.JSON` 和 `ignitizerolog.Console` 通过 Zerolog 官方 slog handler 接入 `ignitilog.NewHandler`。输出格式遵循 Zerolog 惯例（`level`/`time`/`message` 键、duration 毫秒整数、组展平为点号键），由适配层保证 `LevelVar` 门槛与正确的 `slog` 组语义；永不映射到会退出进程的 fatal/panic 级别。 |
+| `contrib/log/zap` | `zap`（`ignitizap`） | `go.uber.org/zap`（官方 slog handler `zap/exp`） | `ignitizap.JSON` 和 `ignitizap.Console` 的签名与 `ignitilog.NewHandler` 的 build 参数一致，可直接替换 `StdlibJSON` / `StdlibText`。字段键沿用 Zap 预设，值的编码保持 `slog` 语义（duration 为纳秒整数、时间 RFC3339Nano）；级别由 `LevelVar` 把关，关闭默认的 Error 堆栈输出，并对非并发安全的 Writer 加锁。 |
+| `contrib/log/zerolog` | `zerolog`（`ignitizerolog`） | `rs/zerolog` | `ignitizerolog.JSON` 和 `ignitizerolog.Console` 通过 Zerolog 官方 slog handler 接入 `ignitilog.NewHandler`。输出格式遵循 Zerolog 惯例（`level`/`time`/`message` 键、duration 毫秒整数、组展平为点号键），由适配层保证 `LevelVar` 门槛与正确的 `slog` 组语义；永不映射到会退出进程的 fatal/panic 级别。 |
 | `contrib/sql` | `sql`（`ignitisql`） | 无 | database/sql 的常见接线：`ignitisql.Config`（driver + DSN + 连接池；零值表示未设置、负数由 `Validate` 报错），`ignitisql.Open(cfg, opts...)` 返回标准 `*sql.DB` 且不建立连接，`ignitisql.OpenConnector(cfg, opts...)` 暴露底层 connector 供手动装配（如叠 otelsql 这类外层包装）；另加驱动层中间件，形态与 web / messaging 一致——`WithHook` 把每次数据面调用（查询 / 执行 / 预编译 / 事务）送进 `func(next) next` 链（`QueryMiddleware` / `ExecMiddleware` / `PrepareMiddleware` / `BeginTxMiddleware` / `CommitMiddleware` / `RollbackMiddleware`，先传入者最外层），改写参数、拒绝、重试、包装 `driver.Rows` 都是普通函数调用；池管理面（`Ping`、`IsValid`、`ResetSession`）原样透传（就绪探针不刷屏），驱动的可选接口（`NamedValueChecker`、`ColumnConverter` 等）照常生效；`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开，对 `*pgx.Conn` 这类驱动特有类型的断言不受影响。内置 `Logging` 中间件：成功记 Debug、慢调用经 `WithSlowThreshold` 记 Warn、失败记 Error，参数默认不记（可能含敏感数据）；只实现了 legacy 接口的老驱动按与标准库一致的回退语义完全支持，`WrapConnector` 供自带 connector 的调用方接入 |
 
 全库通用约定：

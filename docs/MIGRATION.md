@@ -343,7 +343,7 @@ func (a *lynxServiceAdapter) Stop(ctx context.Context) error   { return a.u.Down
 
 | 旧 API（v0.1 `main` 或已废弃的 v0.2 分支） | 现行 API | 迁移要点 |
 |---|---|---|
-| `import "github.com/deeplooplabs/igniti/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/igniti/contrib/messaging-kafka"` | 目录与 module path 改为 `contrib/messaging-kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
+| `import "github.com/deeplooplabs/igniti/contrib/kafka"`（早期目录 `contrib/kafka`） | `import kafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"` | 目录与 module path 改为 `contrib/messaging/kafka`（与 lynx 及 `contrib/messaging` 对齐）；包名仍为 `kafka`，业务代码标识符不变，只改 import 路径 |
 | `messaging.New(driver)` → `*messaging.Bus`；`ignitikafka.New(kafka.Config{Brokers, Producer, Consumer})` → `*kafka.Driver` | `broker, _ := kafka.NewBroker(kafka.Config{Brokers, ...})`；`s, _ := broker.NewSender(kafka.ProducerConfig{Topic, ...})`；`r, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic, Group, ...})` | 连接与单 topic 句柄拆开：`Broker` 只管集群连接与认证（`yaml`/`json` tag 保留，可直接 `config.Load`）；每个 `Sender`/`Receiver` 绑定一个物理 topic |
 | `messaging.NewMemory()` → `*MemoryBroker`（根包内） | `memory.NewBroker(memory.WithCapacity(1024))`（返回 `(*Broker, error)`） → `b.NewSender(topic)` / `b.NewReceiver(topic, memory.ConsumerConfig{Group, StartFromLatest})` | 子包 `contrib/messaging/memory`（`package memory`）；默认无消费者发送也成功入日志，支持确认位点与重投 |
 | `messaging.Publish(ctx, bus, topic, v)` / `messaging.Subscribe(ctx, bus, ...)` / `Publisher[T]` | `pm.Get(logical)` 取 `*messaging.Publisher`（`p.Publish` / `p.MarshalAndPublish`）；`sm.Subscribe` / `messaging.SubscribeTyped` / `messaging.HandleTyped` | 业务只注入 `*Publisher` 或向 `Subscriptions` 注册；逻辑名到物理名映射写进 `messaging.NewTopic(logical, physical)` |
