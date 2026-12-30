@@ -9,7 +9,7 @@
 //     连接池字段零值 = 未设置（不调用对应 setter，保持 sql.DB 默认：MaxOpen 不限、
 //     MaxIdle 2、Lifetime / IdleTime 不限）；负数在 Validate / Open 构造期报错。
 //   - Open：按 Config 打开 *sql.DB。不建立任何连接（与 sql.Open 同语义）；
-//     启动期连通性检查由应用自己 db.PingContext(ctx)（探针注册 h.Add("postgres", db.PingContext)）。
+//     启动期连通性检查由应用自己 db.PingContext(ctx)（探针注册 h.Register("postgres", db.PingContext)）。
 //   - Hook：驱动层的中间件，形态与 web / messaging 一致（func(next) next，先传入者最外层）。
 //     Open 的 WithHook 把它接进驱动层，拦数据面的调用（查询 / 执行 / 预编译 / 事务）——
 //     改写入参、拒绝、重试、包装 driver.Rows 都是普通函数调用；
@@ -112,7 +112,7 @@ func WithHook(hooks ...Hook) Option {
 //	if err != nil { return err }
 //	defer db.Close()
 //	if err := db.PingContext(ctx); err != nil { return err }
-//	_ = h.Add("postgres", db.PingContext)
+//	_ = h.Register("postgres", db.PingContext)
 //
 // 有中间件时的探测性打开与 DSN 两次解析，见 OpenConnector 的文档注释。
 func Open(cfg Config, opts ...Option) (*stdsql.DB, error) {

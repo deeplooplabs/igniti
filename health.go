@@ -42,7 +42,7 @@ type healthCheck struct {
 // Health 是健康状态与检查注册表。
 //
 // 核心只管状态与检查，零策略：超时由调用方 ctx 决定，HTTP 呈现层在 contrib/builtin/health。
-// 不做接口断言自动收集 —— 要注册就显式 Add。
+// 不做接口断言自动收集 —— 要注册就显式 Register。
 type Health struct {
 	mu     sync.RWMutex
 	checks []healthCheck
@@ -53,9 +53,9 @@ type Health struct {
 // NewHealth 创建一个处于 StateStarting 的注册表。
 func NewHealth() *Health { return &Health{} }
 
-// Add 显式注册一个检查项。
+// Register 显式注册一个检查项。
 // name 为空、check 为 nil、或 name 与已有检查项重复时返回错误（不静默忽略、不重复注册）。
-func (h *Health) Add(name string, check func(ctx context.Context) error) error {
+func (h *Health) Register(name string, check func(ctx context.Context) error) error {
 	if name == "" {
 		return errors.New("igniti: health check name is empty")
 	}

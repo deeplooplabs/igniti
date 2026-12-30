@@ -14,9 +14,9 @@ import (
 
 func TestHealth_CheckJoinsErrors(t *testing.T) {
 	h := igniti.NewHealth()
-	h.Add("ok", func(ctx context.Context) error { return nil })
-	h.Add("bad", func(ctx context.Context) error { return errors.New("nope") })
-	h.Add("nil-ignored", nil)
+	h.Register("ok", func(ctx context.Context) error { return nil })
+	h.Register("bad", func(ctx context.Context) error { return errors.New("nope") })
+	h.Register("nil-ignored", nil)
 
 	err := h.Check(context.Background())
 	if err == nil {
@@ -32,7 +32,7 @@ func TestHealth_CheckJoinsErrors(t *testing.T) {
 
 func TestHealth_CheckRecoversPanic(t *testing.T) {
 	h := igniti.NewHealth()
-	h.Add("panicky", func(ctx context.Context) error { panic("boom") })
+	h.Register("panicky", func(ctx context.Context) error { panic("boom") })
 
 	err := h.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "panicky: check panicked") {
@@ -54,7 +54,7 @@ func TestHealth_CheckRunsConcurrently(t *testing.T) {
 
 	h := igniti.NewHealth()
 	for i := 0; i < n; i++ {
-		err := h.Add(fmt.Sprintf("c%d", i), func(ctx context.Context) error {
+		err := h.Register(fmt.Sprintf("c%d", i), func(ctx context.Context) error {
 			if arrived.Add(1) == n {
 				close(release) // 全部检查项都进来了才放行：串行执行会超时
 			}
@@ -68,7 +68,7 @@ func TestHealth_CheckRunsConcurrently(t *testing.T) {
 			}
 		})
 		if err != nil {
-			t.Fatalf("Add 失败：%v", err)
+			t.Fatalf("Register 失败：%v", err)
 		}
 	}
 
@@ -90,20 +90,20 @@ func TestStateString(t *testing.T) {
 	}
 }
 
-func TestHealth_AddValidation(t *testing.T) {
+func TestHealth_RegisterValidation(t *testing.T) {
 	h := igniti.NewHealth()
 	okFn := func(ctx context.Context) error { return nil }
 
-	if err := h.Add("", okFn); err == nil {
+	if err := h.Register("", okFn); err == nil {
 		t.Error("空 name 应报错")
 	}
-	if err := h.Add("nil-check", nil); err == nil {
+	if err := h.Register("nil-check", nil); err == nil {
 		t.Error("nil check 应报错")
 	}
-	if err := h.Add("db", okFn); err != nil {
+	if err := h.Register("db", okFn); err != nil {
 		t.Fatalf("首次注册 db 不应报错：%v", err)
 	}
-	if err := h.Add("db", okFn); err == nil {
+	if err := h.Register("db", okFn); err == nil {
 		t.Error("重名注册 db 应报错")
 	}
 
@@ -119,11 +119,11 @@ func TestHealth_CheckHonorsContextEvenWhenCheckIgnoresIt(t *testing.T) {
 	defer close(release) // 收尾故意卡死的坏检查 goroutine
 
 	h := igniti.NewHealth()
-	h.Add("stuck", func(ctx context.Context) error {
+	h.Register("stuck", func(ctx context.Context) error {
 		<-release // 完全无视传入的 ctx
 		return nil
 	})
-	h.Add("ok-fast", func(ctx context.Context) error { return nil })
+	h.Register("ok-fast", func(ctx context.Context) error { return nil })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
@@ -159,8 +159,8 @@ func TestHealth_ReportAllPassingAndEmpty(t *testing.T) {
 	if rep := h.Report(context.Background()); rep == nil || len(rep) != 0 {
 		t.Fatalf("空 Report 应为非 nil 空 map，实际 %#v", rep)
 	}
-	h.Add("a", func(ctx context.Context) error { return nil })
-	h.Add("b", func(ctx context.Context) error { return nil })
+	h.Register("a", func(ctx context.Context) error { return nil })
+	h.Register("b", func(ctx context.Context) error { return nil })
 	rep := h.Report(context.Background())
 	if len(rep) != 2 || rep["a"] != nil || rep["b"] != nil {
 		t.Fatalf("全通过 Report 每项应为 nil，实际 %v", rep)

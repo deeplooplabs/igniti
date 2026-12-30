@@ -54,7 +54,7 @@ func mustReadiness(t *testing.T, h *igniti.Health, opts ...health.Option) http.H
 
 func TestLivenessAlwaysOK(t *testing.T) {
 	h := igniti.NewHealth()
-	if err := h.Add("bad", func(ctx context.Context) error { return errors.New("nope") }); err != nil {
+	if err := h.Register("bad", func(ctx context.Context) error { return errors.New("nope") }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,13 +67,13 @@ func TestLivenessAlwaysOK(t *testing.T) {
 func TestReadinessStates(t *testing.T) {
 	h := igniti.NewHealth()
 	var fail atomic.Bool
-	h.Add("dep", func(ctx context.Context) error {
+	h.Register("dep", func(ctx context.Context) error {
 		if fail.Load() {
 			return errors.New("connection refused")
 		}
 		return nil
 	})
-	h.Add("always-ok", func(ctx context.Context) error { return nil })
+	h.Register("always-ok", func(ctx context.Context) error { return nil })
 
 	// starting
 	rec := do(mustReadiness(t, h))
@@ -133,7 +133,7 @@ func TestReadinessStates(t *testing.T) {
 
 func TestReadinessCheckTimeout(t *testing.T) {
 	h := igniti.NewHealth()
-	h.Add("slow", func(ctx context.Context) error {
+	h.Register("slow", func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	})
@@ -169,7 +169,7 @@ func TestReadinessCheckIgnoresContextStillBounded(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release) // 清理测试 goroutine
 	// 故意写一个完全无视 ctx 的坏检查项
-	h.Add("stuck-dep", func(ctx context.Context) error {
+	h.Register("stuck-dep", func(ctx context.Context) error {
 		<-release
 		return nil
 	})

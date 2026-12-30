@@ -41,11 +41,11 @@ func waitRunning(t *testing.T, h *igniti.Health) (cancel func(), wait func()) {
 // 卡死到 ctx 取消的检查项：预算生效时它会拖满预算（或立刻以 ctx 错误收场）。
 func stuckCheck(t *testing.T, h *igniti.Health) {
 	t.Helper()
-	if err := h.Add("stuck", func(ctx context.Context) error {
+	if err := h.Register("stuck", func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}); err != nil {
-		t.Fatalf("Health.Add() = %v", err)
+		t.Fatalf("Health.Register() = %v", err)
 	}
 }
 

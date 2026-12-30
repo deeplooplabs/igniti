@@ -92,7 +92,7 @@ func run(
 	defer func() { _ = ln.Close() }() // fallback for returns before Run takes over
 
 	health := igniti.NewHealth()
-	if err := health.Add("database", db.PingContext); err != nil {
+	if err := health.Register("database", db.PingContext); err != nil {
 		return err
 	}
 
@@ -133,7 +133,7 @@ func run(
 
 ### Health and probes
 
-Register checks explicitly with `Health.Add`, then pass the same registry through `igniti.WithHealth`. `Run` advances the registry from `Starting` to `Running`, then to `Draining` during shutdown. `web.MountHealth` exposes:
+Register checks explicitly with `Health.Register`, then pass the same registry through `igniti.WithHealth`. `Run` advances the registry from `Starting` to `Running`, then to `Draining` during shutdown. `web.MountHealth` exposes:
 
 - `GET /healthz/live`: liveness only; it does not run dependency checks.
 - `GET /healthz/ready`: ready only while running and all checks pass; returns `503` during startup, draining, check failure, or timeout.

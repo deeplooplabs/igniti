@@ -18,7 +18,7 @@
 
 - `*messaging.Subscriptions` 有 `Up(ctx) error` / `Down(ctx) error` → 直接放进 `[]igniti.Unit` 传给 `igniti.Run`。
 - `*messaging.Publishers`、`*kafka.Broker` 有 `Close(ctx) error` → 可直接传给 `igniti.WithClosers(...)`（也可 `defer`）。
-- `*kafka.Broker` 的 `Ping(ctx) error` 可显式注册到 `Health.Add("kafka", broker.Ping)`（框架不做接口断言自动挂载，守 R1）。
+- `*kafka.Broker` 的 `Ping(ctx) error` 可显式注册到 `Health.Register("kafka", broker.Ping)`（框架不做接口断言自动挂载，守 R1）。
 
 四层单向职责：
 

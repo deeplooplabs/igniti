@@ -46,7 +46,7 @@ const (
 type Health struct{ /* unexported */ }
 
 func NewHealth() *Health
-func (h *Health) Add(name string, check func(ctx context.Context) error) error // 显式注册；空名/nil/重名返回 error
+func (h *Health) Register(name string, check func(ctx context.Context) error) error // 显式注册；空名/nil/重名返回 error
 func (h *Health) State() State
 func (h *Health) Check(ctx context.Context) error // 并发执行全部 check，返回带名字前缀的 errors.Join；响应调用方 ctx 超时/取消
 func (h *Health) Report(ctx context.Context) map[string]error // 逐项结果（key 为检查名，通过项值为 nil）；与 Check 相同的 ctx 契约
@@ -304,10 +304,10 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 
 核心提供四件事，零策略：
 
-- `Add(name, check) error`：显式注册，无接口断言自动收集。`name` 为空、`check` 为 nil、或与已有检查项**重名**时返回 `error`（不静默忽略、不重复注册；失败调用不污染注册表）。返回 `error` 不妨碍旧式 `h.Add("x", fn)` 语句写法（Go 允许忽略返回值）。
+- `Register(name, check) error`：显式注册，无接口断言自动收集。`name` 为空、`check` 为 nil、或与已有检查项**重名**时返回 `error`（不静默忽略、不重复注册；失败调用不污染注册表）。返回 `error` 不妨碍旧式 `h.Register("x", fn)` 语句写法（Go 允许忽略返回值）。
 - `State()`：当前状态（`StateStarting` → `StateRunning` → `StateDraining`）。通过内部 CAS 单调递增推进（`advance(to)` 只在 `to > cur` 时生效），**任何并发交错或重复 `Run` 复用同一个 `Health` 都不会让状态从 `Draining` 回退到 `Running`**。
 - `Check(ctx) error`：并发执行全部 check（每个 check 独立 goroutine，`panic` 被 recover 为含堆栈的错误），按**注册顺序**把非 nil 错误包成 `"<name>: <err>"` 做 `errors.Join`（聚合顺序确定，不受 goroutine 完成先后影响）。
-- `Report(ctx) map[string]error`：与 `Check` 同一套并发执行逻辑，返回非 nil 的 `map[检查名]结果`（通过的项值为 `nil`；因为 `Add` 禁止重名，map key 不会互相覆盖）。供需要结构化逐项输出的调用方使用（如 `contrib/builtin/health` 的 `checks` 字段）。
+- `Report(ctx) map[string]error`：与 `Check` 同一套并发执行逻辑，返回非 nil 的 `map[检查名]结果`（通过的项值为 `nil`；因为 `Register` 禁止重名，map key 不会互相覆盖）。供需要结构化逐项输出的调用方使用（如 `contrib/builtin/health` 的 `checks` 字段）。
 
 **`Check` / `Report` 的共同 ctx 契约（防卡死兜底）**：核心不内置超时策略，但**严格响应调用方 `ctx` 的取消与超时**。所有检查 goroutine 把结果写入**容量为 `len(checks)` 的带缓冲 channel**；主流程在「全部收齐」与「`ctx.Done()`」之间 select，且命中 `ctx.Done()` 时会先非阻塞排空已到达的结果，再把**仍未返回的检查项**标记为 `"<name>: <ctx.Err()>"` 后立即返回。
 - 因此即使某个业务 check 函数**完全无视 `ctx` 死循环/死锁**，`Check`/`Report`/`contrib/builtin/health.ReadinessHandler` 也照样按预算返回，不会因为 `wg.Wait()` 裸等而永久挂起。
@@ -409,7 +409,7 @@ func (u *Unit) Down(ctx context.Context) error {
 | — | 入口签名 | `Run(ctx, units []Unit, opts ...Option)` —— 函数式选项能区分"未设置"与"显式 0"，避免 lynx `Timeout=0` 折叠成默认值的歧义 |
 | — | `Unit` 方法命名 | `Up` / `Down`（短且对称；`Up` 阻塞运行，`Down` 优雅关停；避免与包级 `igniti.Run` 及 `Closer.Close` 撞名） |
 | — | 预算模型 | 停止 `ShutdownTimeout`(10s) 与关资源 `CloseTimeout`(5s) 独立；drain 拆为 `DrainTimeout`（传播窗口，默认 0，仅优雅路径等待）+ `DrainFuncTimeout`（drain 函数预算，默认 3s），两者并行，阶段上界为 `max(...)`；核心的四个 timeout Option 显式 `0` 生效、负数忽略（contrib 的约定见 §15.2） |
-| — | `Health` | 状态 + check 注册表留核心（`Add` 返回 error 防重名/空值、`Check` + `Report` 均严格响应 ctx 超时、状态 CAS 单调不回退），`Liveness`/`Readiness` handler 移出到 `contrib/builtin/health`（输出逐项 `checks`） |
+| — | `Health` | 状态 + check 注册表留核心（`Register` 返回 error 防重名/空值、`Check` + `Report` 均严格响应 ctx 超时、状态 CAS 单调不回退），`Liveness`/`Readiness` handler 移出到 `contrib/builtin/health`（输出逐项 `checks`） |
 | — | `Unit.Down` 幂等 | **不要求幂等**：框架对每个传入元素恰好调用一次 `Down`（同一实例不要在 `units` 里重复传）；组件需处理与 `Up` 并发交错，收尾逻辑只写一处 |
 | — | 启动前 `ctx` 已取消 | `Run` 立即返回 `ctx.Err()`，不启动任何 unit、不改健康状态、不发事件 |
 | — | `HTTP` 适配器 | 移出核心 → `contrib/builtin/http`，`package http`，`New(srv, ln) *Unit`（见 §7 命名约定） |

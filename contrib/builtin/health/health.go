@@ -1,6 +1,6 @@
 // Package health 提供 igniti.Health 的 HTTP 呈现层。
 //
-// 核心只管状态与检查（Add / State / Check / Report），路径、响应体、状态码、超时策略
+// 核心只管状态与检查（Register / State / Check / Report），路径、响应体、状态码、超时策略
 // 都在这里，因此可以独立演进；不用这个包也完全可以，自己读 h.State() 与
 // h.Check(ctx) / h.Report(ctx) 就能接 gRPC health、Prometheus、Consul。
 package health

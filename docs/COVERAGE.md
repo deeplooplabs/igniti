@@ -19,7 +19,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `HookFunc` / `CleanupFunc` + `CleanupTimeout` | `run()` 栈帧 `defer` + `WithClosers` | 核心 | Wire cleanup 由 `contrib/builtin/wire` 承接，不桥接框架 hook |
 | `Drainer` 自动挂 `OnDrain` | `WithDrain(fn)` 显式注册 | 核心 | 无 `ErrDrainHooksRequireDrainTimeout` |
 | `Ready` + `resolveProbe` 三级探测 | 提前 `net.Listen` / 显式 barrier / `Health.State()` | 核心 + 应用 | 端口就绪在 Run 前同步解决 |
-| `Checker` / `HealthChecker` / `readinessChecker` | `Health.Add` + `Health.Check(ctx)` | 核心 | 显式注册，无类型断言收集 |
+| `Checker` / `HealthChecker` / `readinessChecker` | `Health.Register` + `Health.Check(ctx)` | 核心 | 显式注册，无类型断言收集 |
 | `drainChecker`（复用 Checker 表达摘流） | `Health` 的 `StateDraining` | 核心 | 摘流不再是某个 check 的错误 |
 | `OrderedServices`（顺序启动 + 等就绪 + 逆序停） | 构造期同步化 + **`contrib/builtin/ordered`** | 应用 / contrib | 已定做，见 §3.1 |
 | `Command` / `CommandFunc` / `CommandOptions` | `main` 里普通函数返回 error | 应用 | 一次性命令不进框架 |

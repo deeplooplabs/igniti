@@ -92,7 +92,7 @@ func run(
 	defer func() { _ = ln.Close() }() // Run 接管前提前返回时的兜底
 
 	health := igniti.NewHealth()
-	if err := health.Add("database", db.PingContext); err != nil {
+	if err := health.Register("database", db.PingContext); err != nil {
 		return err
 	}
 
@@ -133,7 +133,7 @@ func run(
 
 ### 健康检查与探针
 
-用 `Health.Add` 显式注册检查，再通过 `igniti.WithHealth` 把同一个注册表交给 `Run`。`Run` 会将状态从 `Starting` 推进为 `Running`，并在关停期间推进到 `Draining`。`web.MountHealth` 会挂载：
+用 `Health.Register` 显式注册检查，再通过 `igniti.WithHealth` 把同一个注册表交给 `Run`。`Run` 会将状态从 `Starting` 推进为 `Running`，并在关停期间推进到 `Draining`。`web.MountHealth` 会挂载：
 
 - `GET /healthz/live`：只表示进程存活，不执行依赖检查。
 - `GET /healthz/ready`：只有运行中且全部检查通过时才返回成功；启动中、摘流中、检查失败或超时均返回 `503`。

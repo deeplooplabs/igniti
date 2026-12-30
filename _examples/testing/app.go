@@ -43,7 +43,7 @@ func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...igniti.Option)
 		h = igniti.NewHealth()
 	}
 	if deps.Check != nil {
-		if err := h.Add("backend", deps.Check); err != nil {
+		if err := h.Register("backend", deps.Check); err != nil {
 			return err
 		}
 	}

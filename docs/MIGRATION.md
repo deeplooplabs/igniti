@@ -8,7 +8,7 @@
 **没有 `Plan` / `App` 这样的装配器对象。** 装配就是普通的 Go 代码：
 
 - **模块只贡献 `[]igniti.Unit`** —— 纯运行单元。
-- **跨切面的三件事集中在装配点显式列出**：健康检查（`WithHealth` + `h.Add`）、摘流动作（`WithDrain`）、资源关闭（`WithClosers` / `defer`）。
+- **跨切面的三件事集中在装配点显式列出**：健康检查（`WithHealth` + `h.Register`）、摘流动作（`WithDrain`）、资源关闭（`WithClosers` / `defer`）。
 
 这样做的理由和"不加胖 App"是同一条：**一个调用点就能看清这个进程跑什么、探针是什么、摘流做什么、关哪些资源**。把摘流和健康检查塞进各个模块里（无论通过 `Plan` 还是通过 lynx 的 `App`）都会让这件事变得不可推理。
 
@@ -137,7 +137,7 @@ func run(ctx context.Context) error {
 
 	// 5) 跨切面的东西集中在装配点：探针、路由、运行单元
 	h := igniti.NewHealth()
-	_ = h.Add("postgres", db.PingContext)
+	_ = h.Register("postgres", db.PingContext)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", handleIndex(cfg))
@@ -197,7 +197,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 - `srv.Ready()` / `AdvertiseAddr()` / `waitForEndpoints` 50ms 轮询消失 → `ln.Addr()` 在启动前就是已知字符串。
 - `OnPostStop(cleanup)` 消失 → `defer`（顺序由编译器保证）。
 - `Drainer` 自动挂 `OnDrain` 消失 → `WithDrain(reg.Deregister)` 显式一行。
-- `app.HealthCheckers()` 的类型断言收集消失 → `h.Add(name, fn)` 显式注册。
+- `app.HealthCheckers()` 的类型断言收集消失 → `h.Register(name, fn)` 显式注册。
 
 ## 3. lynx → igniti 逐项映射
 
@@ -213,7 +213,7 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `app.OnDrain(fn)` / `Drainer` 自动挂载 | `igniti.WithDrain(fn)` |
 | `app.OnPreStop` | unit 的 `Down` |
 | `app.OnPostStop(cleanup)` / Wire `cleanup` | `defer cleanup()` 或 `igniti.WithClosers(c)` |
-| `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Add(name, fn)` + `igniti.WithHealth(h)` |
+| `app.HealthCheckers()` / `Checker` 类型断言收集 | `h.Register(name, fn)` + `igniti.WithHealth(h)` |
 | `http.NewServer(...)`（`Init` 里取 `ctx.Bus()`/`ctx.Config()`） | `&http.Server{Handler: mux}` + `ignitihttp.New(srv, ln)`（`contrib/builtin/http` 包名 `http`，与标准库同文件使用时加别名） |
 | `server.Addr()` / `AdvertiseAddr()` / `Ready()` | `ln.Addr()`（`Up` 前已知） |
 | `eventbus.Default()` / `Topic.Publish(ctx, v)` | 业务显式注入 `*messaging.Publisher`（`p.MarshalAndPublish` / `p.Publish`），按逻辑名注册到 `Publishers` |
@@ -268,7 +268,7 @@ func run(ctx context.Context) error {
 	defer cleanup() // Wire 的 cleanup 顺序天然 LIFO，与 Closer 栈一致
 
 	h := igniti.NewHealth()
-	h.Add("postgres", db.PingContext) // 跨切面：探针、摘流、资源都在装配点，不进 Wire 图
+	h.Register("postgres", db.PingContext) // 跨切面：探针、摘流、资源都在装配点，不进 Wire 图
 
 	return igniti.Run(ctx, units,
 		igniti.WithLogger(logger),

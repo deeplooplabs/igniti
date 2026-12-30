@@ -143,7 +143,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 
 	st := &store{logger: logger}
 	h := igniti.NewHealth()
-	if err := h.Add("store", st.Ping); err != nil {
+	if err := h.Register("store", st.Ping); err != nil {
 		return err
 	}
 

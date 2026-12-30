@@ -104,8 +104,8 @@ func TestNewServer_NegativeTimeoutIsError(t *testing.T) {
 func TestMountHealth(t *testing.T) {
 	mux := http.NewServeMux()
 	h := igniti.NewHealth()
-	if err := h.Add("db", func(ctx context.Context) error { return nil }); err != nil {
-		t.Fatalf("Health.Add() = %v", err)
+	if err := h.Register("db", func(ctx context.Context) error { return nil }); err != nil {
+		t.Fatalf("Health.Register() = %v", err)
 	}
 	web.MountHealth(mux, h)
 
