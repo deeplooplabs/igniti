@@ -3,7 +3,7 @@ module github.com/deeplooplabs/igniti/contrib/log-zerolog
 go 1.25
 
 require (
-	github.com/deeplooplabs/igniti/contrib/builtin v0.2.1
+	github.com/deeplooplabs/igniti/contrib/builtin v0.4.0
 	github.com/rs/zerolog v1.35.1
 )
 

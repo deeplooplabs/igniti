@@ -137,7 +137,7 @@ go get github.com/deeplooplabs/igniti/contrib/sql@latest
 
 **多模块版本规则——锁定版本前请务必阅读：**
 
-- **每个模块独立打 tag。** 本仓库是多模块工作区：每个含 `go.mod` 的目录都是一个独立的 Go module。tag 遵循 Go 的子模块约定——例如根模块 `v0.2.0` 与子模块 `contrib/config/v0.2.0` 是两个不同的 tag。给子模块指定非最新版本时，不要直接套根模块的 tag；使用 `@latest`、该子模块自身的版本号，或用 `go list -m -versions <module-path>` 查询可用版本。
+- **每个模块独立打 tag。** 本仓库是多模块工作区：每个含 `go.mod` 的目录都是一个独立的 Go module。tag 遵循 Go 的子模块约定——例如根模块 `v0.4.0` 与子模块 `contrib/config/v0.4.0` 是两个不同的 tag。给子模块指定非最新版本时，不要直接套根模块的 tag；使用 `@latest`、该子模块自身的版本号，或用 `go list -m -versions <module-path>` 查询可用版本。
 - **包按模块分组归属。** `ignititest` 属于根模块。所有 `contrib/builtin/...` 下的包都属于同一个模块 `github.com/deeplooplabs/igniti/contrib/builtin`。`contrib/messaging/memory` 属于模块 `github.com/deeplooplabs/igniti/contrib/messaging`。其余列在[模块表](#modules)中的 `contrib/<name>` 目录均为独立模块。
 - **`go.mod` 不写 `replace`。** module path 严格等于目录路径。仓库中所有 `go.mod` 都不包含 `replace` 指令。根目录的 `go.work`（带版本号的 `replace`）只服务于本地多模块联调，对下游执行 `go get` 的用户完全无影响。
 

@@ -31,19 +31,18 @@ use (
 )
 
 replace (
-	github.com/deeplooplabs/igniti v0.1.0 => .
-	github.com/deeplooplabs/igniti v0.2.0 => .
-	github.com/deeplooplabs/igniti/contrib/registry v0.3.0 => ./contrib/registry
-	github.com/deeplooplabs/igniti/contrib/builtin v0.1.0 => ./contrib/builtin
-	github.com/deeplooplabs/igniti/contrib/builtin v0.2.0 => ./contrib/builtin
-	github.com/deeplooplabs/igniti/contrib/builtin v0.2.1 => ./contrib/builtin
-	github.com/deeplooplabs/igniti/contrib/cluster v0.1.0 => ./contrib/cluster
-	github.com/deeplooplabs/igniti/contrib/config v0.1.0 => ./contrib/config
-	github.com/deeplooplabs/igniti/contrib/grpc v0.1.0 => ./contrib/grpc
-	github.com/deeplooplabs/igniti/contrib/messaging v0.1.0 => ./contrib/messaging
-	github.com/deeplooplabs/igniti/contrib/messaging-kafka v0.1.0 => ./contrib/messaging-kafka
-	github.com/deeplooplabs/igniti/contrib/registry v0.1.0 => ./contrib/registry
-	github.com/deeplooplabs/igniti/contrib/registry-redis v0.1.0 => ./contrib/registry-redis
-	github.com/deeplooplabs/igniti/contrib/schedule v0.1.0 => ./contrib/schedule
-	github.com/deeplooplabs/igniti/contrib/web v0.1.0 => ./contrib/web
+	github.com/deeplooplabs/igniti v0.4.0 => .
+	github.com/deeplooplabs/igniti/contrib/builtin v0.4.0 => ./contrib/builtin
+	github.com/deeplooplabs/igniti/contrib/cluster v0.4.0 => ./contrib/cluster
+	github.com/deeplooplabs/igniti/contrib/config v0.4.0 => ./contrib/config
+	github.com/deeplooplabs/igniti/contrib/grpc v0.4.0 => ./contrib/grpc
+	github.com/deeplooplabs/igniti/contrib/log-zap v0.4.0 => ./contrib/log-zap
+	github.com/deeplooplabs/igniti/contrib/log-zerolog v0.4.0 => ./contrib/log-zerolog
+	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0 => ./contrib/messaging
+	github.com/deeplooplabs/igniti/contrib/messaging-kafka v0.4.0 => ./contrib/messaging-kafka
+	github.com/deeplooplabs/igniti/contrib/registry v0.4.0 => ./contrib/registry
+	github.com/deeplooplabs/igniti/contrib/registry-redis v0.4.0 => ./contrib/registry-redis
+	github.com/deeplooplabs/igniti/contrib/schedule v0.4.0 => ./contrib/schedule
+	github.com/deeplooplabs/igniti/contrib/sql v0.4.0 => ./contrib/sql
+	github.com/deeplooplabs/igniti/contrib/web v0.4.0 => ./contrib/web
 )
