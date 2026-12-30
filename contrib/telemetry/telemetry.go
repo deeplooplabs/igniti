@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 	"sync"
@@ -204,9 +205,7 @@ func cloneHeaders(headers map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	clone := make(map[string]string, len(headers))
-	for key, value := range headers {
-		clone[key] = value
-	}
+	maps.Copy(clone, headers)
 	return clone
 }
 

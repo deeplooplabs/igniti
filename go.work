@@ -12,6 +12,7 @@ use (
 	./_examples/web
 	./_examples/lifecycle
 	./_examples/messaging
+	./_examples/observability
 	./_examples/messaging-kafka
 	./_examples/schedule
 	./_examples/testing
@@ -19,16 +20,20 @@ use (
 	./contrib/cluster
 	./contrib/config
 	./contrib/grpc
+	./contrib/grpc/otel
 	./contrib/log/zerolog
 	./contrib/log/zap
 	./contrib/messaging
+	./contrib/messaging/otel
 	./contrib/messaging/kafka
 	./contrib/registry
 	./contrib/registry/redis
 	./contrib/schedule
 	./contrib/sql
+	./contrib/sql/otel
 	./contrib/telemetry
 	./contrib/web
+	./contrib/web/otel
 )
 
 replace (
@@ -37,13 +42,18 @@ replace (
 	github.com/deeplooplabs/igniti/contrib/cluster v0.4.0 => ./contrib/cluster
 	github.com/deeplooplabs/igniti/contrib/config v0.4.0 => ./contrib/config
 	github.com/deeplooplabs/igniti/contrib/grpc v0.4.0 => ./contrib/grpc
+	github.com/deeplooplabs/igniti/contrib/grpc/otel v0.4.0 => ./contrib/grpc/otel
 	github.com/deeplooplabs/igniti/contrib/log/zap v0.4.0 => ./contrib/log/zap
 	github.com/deeplooplabs/igniti/contrib/log/zerolog v0.4.0 => ./contrib/log/zerolog
 	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0 => ./contrib/messaging
+	github.com/deeplooplabs/igniti/contrib/messaging/otel v0.4.0 => ./contrib/messaging/otel
 	github.com/deeplooplabs/igniti/contrib/messaging/kafka v0.4.0 => ./contrib/messaging/kafka
+	github.com/deeplooplabs/igniti/contrib/telemetry v0.4.0 => ./contrib/telemetry
 	github.com/deeplooplabs/igniti/contrib/registry v0.4.0 => ./contrib/registry
 	github.com/deeplooplabs/igniti/contrib/registry/redis v0.4.0 => ./contrib/registry/redis
 	github.com/deeplooplabs/igniti/contrib/schedule v0.4.0 => ./contrib/schedule
 	github.com/deeplooplabs/igniti/contrib/sql v0.4.0 => ./contrib/sql
+	github.com/deeplooplabs/igniti/contrib/sql/otel v0.4.0 => ./contrib/sql/otel
 	github.com/deeplooplabs/igniti/contrib/web v0.4.0 => ./contrib/web
+	github.com/deeplooplabs/igniti/contrib/web/otel v0.4.0 => ./contrib/web/otel
 )

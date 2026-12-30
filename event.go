@@ -71,9 +71,9 @@ type UnitDownInvokedEvent struct {
 // Topic 是绑定到一个 Emitter 的强类型事件通道。
 // Topic 的身份由指针决定；两个同名 Topic 仍然是两条独立通道。
 type Topic[T any] struct {
-	kind      string
-	em        *Emitter
-	framework bool // 框架通道只许框架发布
+	kind           string
+	em             *Emitter
+	lifecycleTopic bool // 生命周期通道仅允许框架发布；外部仍可订阅
 }
 
 // NewTopic 在 em 上创建一条自定义事件通道。kind 是通道名，并作为日志属性 igniti.event；
@@ -124,7 +124,7 @@ func (t *Topic[T]) Publish(ctx context.Context, ev T) {
 	if t == nil || t.em == nil {
 		return
 	}
-	if t.framework {
+	if t.lifecycleTopic {
 		panic("igniti: publish to framework topic " + strconv.Quote(t.kind))
 	}
 	if ctx == nil {
@@ -163,20 +163,20 @@ type Emitter struct {
 func NewEmitter() *Emitter {
 	em := &Emitter{}
 	em.logger.Store(slog.Default())
-	em.topicAppStarting = newFrameworkTopic[AppStartingEvent](em, "app.starting")
-	em.topicUnitUpInvoking = newFrameworkTopic[UnitUpInvokingEvent](em, "unit.up_invoking")
-	em.topicUnitUpInvoked = newFrameworkTopic[UnitUpInvokedEvent](em, "unit.up_invoked")
-	em.topicAppDraining = newFrameworkTopic[AppDrainingEvent](em, "app.draining")
-	em.topicAppStopping = newFrameworkTopic[AppStoppingEvent](em, "app.stopping")
-	em.topicUnitDownInvoking = newFrameworkTopic[UnitDownInvokingEvent](em, "unit.down_invoking")
-	em.topicUnitDownInvoked = newFrameworkTopic[UnitDownInvokedEvent](em, "unit.down_invoked")
-	em.topicAppClosing = newFrameworkTopic[AppClosingEvent](em, "app.closing")
-	em.topicAppStopped = newFrameworkTopic[AppStoppedEvent](em, "app.stopped")
+	em.topicAppStarting = newLifecycleTopic[AppStartingEvent](em, "app.starting")
+	em.topicUnitUpInvoking = newLifecycleTopic[UnitUpInvokingEvent](em, "unit.up_invoking")
+	em.topicUnitUpInvoked = newLifecycleTopic[UnitUpInvokedEvent](em, "unit.up_invoked")
+	em.topicAppDraining = newLifecycleTopic[AppDrainingEvent](em, "app.draining")
+	em.topicAppStopping = newLifecycleTopic[AppStoppingEvent](em, "app.stopping")
+	em.topicUnitDownInvoking = newLifecycleTopic[UnitDownInvokingEvent](em, "unit.down_invoking")
+	em.topicUnitDownInvoked = newLifecycleTopic[UnitDownInvokedEvent](em, "unit.down_invoked")
+	em.topicAppClosing = newLifecycleTopic[AppClosingEvent](em, "app.closing")
+	em.topicAppStopped = newLifecycleTopic[AppStoppedEvent](em, "app.stopped")
 	return em
 }
 
-func newFrameworkTopic[T any](em *Emitter, kind string) *Topic[T] {
-	return &Topic[T]{kind: kind, em: em, framework: true}
+func newLifecycleTopic[T any](em *Emitter, kind string) *Topic[T] {
+	return &Topic[T]{kind: kind, em: em, lifecycleTopic: true}
 }
 
 // AppStarting 返回此 Emitter 的 app.starting 通道。
