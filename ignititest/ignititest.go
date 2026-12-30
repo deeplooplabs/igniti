@@ -104,15 +104,15 @@ func RecordLifecycle(em *igniti.Emitter) *Recorder {
 	if em == nil {
 		return r
 	}
-	Record(r, em.AppRunning())
-	Record(r, em.UnitStart())
-	Record(r, em.UnitExit())
+	Record(r, em.AppStarting())
+	Record(r, em.UnitUpInvoking())
+	Record(r, em.UnitUpInvoked())
 	Record(r, em.AppDraining())
 	Record(r, em.AppStopping())
-	Record(r, em.UnitShutdown())
-	Record(r, em.UnitShutdownDone())
+	Record(r, em.UnitDownInvoking())
+	Record(r, em.UnitDownInvoked())
 	Record(r, em.AppClosing())
-	Record(r, em.AppExited())
+	Record(r, em.AppStopped())
 	return r
 }
 

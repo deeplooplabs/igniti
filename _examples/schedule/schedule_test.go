@@ -228,7 +228,7 @@ func TestRunStopsGracefullyOnCancel(t *testing.T) {
 		}, igniti.WithSignals(), igniti.WithEmitter(em))
 	}()
 
-	rec.Wait(t, 2*time.Second, 1) // 等 app.running，确保已过“启动前已取消快速返回”检查
+	rec.Wait(t, 2*time.Second, 1) // 等 app.starting，确保已过“启动前已取消快速返回”检查
 	cancel()
 	select {
 	case err := <-done:

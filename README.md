@@ -56,7 +56,7 @@ main / run(): construct dependencies -> net.Listen -> build logger/config -> reg
                                       v
                          igniti.Run(ctx, units, opts...)
                          health: StateStarting -> StateRunning
-                         emit app.running + unit.start (slice order)
+                         emit app.starting + unit.up_invoking (slice order)
                          start every Unit.Up(workCtx) concurrently
                                       |
             +-------------------------+-------------------------+
@@ -73,7 +73,7 @@ main / run(): construct dependencies -> net.Listen -> build logger/config -> reg
    +-----------------------------------------------------------------+
                                       |
                                       v
-   Stop: cancel workCtx(cause); emit unit.shutdown events in slice order
+   Stop: cancel workCtx(cause); emit unit.down_invoking events in slice order
          call every Unit.Down(stopCtx) concurrently
          shared stop budget = ShutdownTimeout (default 10s)
                                       |
@@ -82,7 +82,7 @@ main / run(): construct dependencies -> net.Listen -> build logger/config -> reg
           shared close budget = CloseTimeout (default 5s)
                                       |
                                       v
-   Exit: publish `app.exited` last, seal the emitter and drain callbacks -> return errors.Join(...) or nil
+   Stopped: publish `app.stopped` last, seal the emitter and drain callbacks -> return errors.Join(...) or nil
 ```
 
 ### Shutdown triggers
@@ -267,7 +267,7 @@ For a fuller service, see [`_examples/web`](_examples/web/), which adds `config.
 | `Unit` | `Up(ctx) error`, `Down(ctx) error`; helpers `UnitFunc`, `NewUnit`, `Named` | `Up` blocks and its `ctx` is canceled by the framework at the stop stage. `Up` returning `nil` means natural completion (does not affect other units); non-nil error or panic triggers application shutdown. Every element's `Down` is called once with a budgeted context that is isolated from parent cancellation. Wrap the outermost unit passed to `igniti.Run` with `Named` to label logs and events. |
 | `Closer` | `Close(ctx) error`; helper `CloseFunc` | Passive resource closed after the stop stage, sequentially in reverse registration order (LIFO), sharing `CloseTimeout`. Use `defer` for ordinary resources; register a `Closer` when a resource must stay open while units run and drain (for example `Publishers`, shared transports, or DB pools). If the close budget runs out, remaining closers are skipped and reported in the returned error. |
 | `Health` | `NewHealth`, `Add(name, check)`, `State`, `Check(ctx)`, `Report(ctx)` | Monotonic state machine: `StateStarting → StateRunning → StateDraining` (moves to `Running` when `igniti.Run` starts and `Draining` on shutdown if passed via `WithHealth`). `Add` rejects empty names, `nil` checks, and duplicates. `Check` and `Report` run checks concurrently, recover panics, and return on caller context cancellation or deadline. HTTP rendering is in `contrib/builtin/health` or `web.MountHealth`. |
-| `Emitter` / `Topic[T]` | `NewEmitter`, `NewTopic[T](em, kind)`, `Topic.Subscribe(func(context.Context, T))`, `Topic.Publish(ctx, ev)`, `WithEmitter(em)` | Each emitter owns nine typed lifecycle topics and may host any number of custom topics. A topic binds to its emitter once; callbacks receive the exact publish context. Events share one FIFO, serial dispatcher; idle publishes finish callbacks before returning, while publishes during a callback enqueue and return. `AppExitedEvent` seals the emitter and `Run` waits for queued callbacks to drain. Lifecycle records with `igniti.event`, `unit`, and `err` are logged even when no topic is subscribed. |
+| `Emitter` / `Topic[T]` | `NewEmitter`, `NewTopic[T](em, kind)`, `Topic.Subscribe(func(context.Context, T))`, `Topic.Publish(ctx, ev)`, `WithEmitter(em)` | Each emitter owns nine typed lifecycle topics and may host any number of custom topics. A topic binds to its emitter once; callbacks receive the exact publish context. Events share one FIFO, serial dispatcher; idle publishes finish callbacks before returning, while publishes during a callback enqueue and return. `AppStoppedEvent` seals the emitter and `Run` waits for queued callbacks to drain. Lifecycle records with `igniti.event`, `unit`, and `err` are logged even when no topic is subscribed. |
 | `igniti.Run` | `Run(ctx, units, opts...) error` | The only entry point. Runs units concurrently and supervises until drain, stop, close, and result aggregation finish. Aggregates failures, shutdown errors, close errors, and timeouts with `errors.Join`; returns `nil` on clean signal or plain cancellation. Fails fast with `ErrNoUnits` for empty `units`, returns an error for a `nil` `ctx` or `nil` unit, and returns `ctx.Err()` immediately without starting units if `ctx` is already canceled. |
 
 ### `igniti.Run` options
@@ -392,7 +392,7 @@ For `kafka-it.sh`, set `KAFKA_IT_PORT` to change the host port (default `19092`)
 ### Principles
 
 1. **Local reasoning over fewer keystrokes.** Health checks, drain actions, closers, and event sinks are registered by explicit function calls. Nothing is auto-discovered by interface assertions or silently attached behind your back.
-2. **Names are promises.** Types and events only claim what the framework knows: `UnitStart` means `Up` is about to be called, not that a port is listening or a dependency is ready. Port readiness comes from pre-binding `net.Listen`; application readiness is expressed by `Health`.
+2. **Names are promises.** Types and events only claim what the framework knows: `unit.up_invoking` means `Up` is about to be called, and `unit.up_invoked` means only that `Up` has returned (check `Err`), not that a port is listening or a dependency is ready. Port readiness comes from pre-binding `net.Listen`; application readiness is expressed by `Health`.
 3. **Construction dependencies go in parameters or closures; per-call data goes in `context.Context`.** `Publisher`, database pools, config structs, and loggers do not belong in `ctx`.
 4. **The framework is a library, not a container.** The entry point is a plain function call (`igniti.Run(ctx, units, opts...)`). Control flow stays in `main` / `run()`, and there are no global instances.
 5. **Zero implicit environment reads in core and wiring packages.** The core never reads `os.Args`, searches the working directory for config files, calls `slog.SetDefault`, or sets a global OpenTelemetry provider. Configuration is loaded explicitly by `contrib/config` or by your own code.

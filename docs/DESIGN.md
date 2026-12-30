@@ -10,7 +10,7 @@
 ## 1. 五条硬规矩
 
 1. **局部可推理优先于少写代码。** 没有任何"怕你忘所以替你做"的自动报名：注册健康检查、注册摘流动作、注册资源关闭、注册事件监听，全部是显式函数调用。
-2. **命名即承诺。** 类型名不许诺没实现的能力（所以是 `Unit`，不是 `Actor` / `Service` / `Task`；生命周期通道叫 `unit.start`、载荷类型叫 `UnitStartEvent`，而不是 `started`，因为框架不知道 unit 是否就绪）。
+2. **命名即承诺。** 类型名不许诺没实现的能力（所以是 `Unit`，不是 `Actor` / `Service` / `Task`；事件名按调用边界命名：`-invoking` 表示发起前，`-invoked` 表示返回后；`unit.up_invoked` 只表示 `Up` 调用已返回，结果看 `Err`，不代表就绪）。
 3. **构造期依赖走参数/闭包，调用期数据走 `context.Context`。** `ctx` 里只放 request-scoped 数据（trace、request_id、deadline、身份），绝不放 Publishers / DB / Config 这类应用级单例。
 4. **框架是库，不是容器。** 入口是普通函数调用，控制权始终在 `main` / `run()` 手里；没有 `App` 对象，没有全局实例。
 5. **零隐式环境读取。** 内核不读 `os.Args`、不搜当前目录配置文件、不调 `slog.SetDefault`、不设全局 OTel provider。
@@ -52,15 +52,15 @@ func (h *Health) Check(ctx context.Context) error // 并发执行全部 check，
 func (h *Health) Report(ctx context.Context) map[string]error // 逐项结果（key 为检查名，通过项值为 nil）；与 Check 相同的 ctx 契约
 
 // —— 生命周期事件：每种都是独立值类型（见 §13）——
-type AppRunningEvent struct{ Time time.Time }
+type AppStartingEvent struct{ Time time.Time }
 type AppDrainingEvent struct{ Time time.Time }
 type AppStoppingEvent struct{ Time time.Time }
 type AppClosingEvent struct{ Time time.Time }
-type AppExitedEvent struct { Time time.Time; Err error }
-type UnitStartEvent struct { Time time.Time; Unit string }
-type UnitExitEvent struct { Time time.Time; Unit string; Err error }
-type UnitShutdownEvent struct { Time time.Time; Unit string }
-type UnitShutdownDoneEvent struct { Time time.Time; Unit string; Err error }
+type AppStoppedEvent struct { Time time.Time; Err error }
+type UnitUpInvokingEvent struct { Time time.Time; Unit string }
+type UnitUpInvokedEvent struct { Time time.Time; Unit string; Err error }
+type UnitDownInvokingEvent struct { Time time.Time; Unit string }
+type UnitDownInvokedEvent struct { Time time.Time; Unit string; Err error }
 
 // —— Emitter 与强类型 Topic[T] ——
 type Emitter struct{ /* unexported */ }
@@ -72,15 +72,15 @@ func (t *Topic[T]) Kind() string
 func (t *Topic[T]) Subscribe(h func(context.Context, T))
 func (t *Topic[T]) Publish(ctx context.Context, ev T)
 
-func (em *Emitter) AppRunning() *Topic[AppRunningEvent]
-func (em *Emitter) UnitStart() *Topic[UnitStartEvent]
-func (em *Emitter) UnitExit() *Topic[UnitExitEvent]
+func (em *Emitter) AppStarting() *Topic[AppStartingEvent]
+func (em *Emitter) UnitUpInvoking() *Topic[UnitUpInvokingEvent]
+func (em *Emitter) UnitUpInvoked() *Topic[UnitUpInvokedEvent]
 func (em *Emitter) AppDraining() *Topic[AppDrainingEvent]
 func (em *Emitter) AppStopping() *Topic[AppStoppingEvent]
-func (em *Emitter) UnitShutdown() *Topic[UnitShutdownEvent]
-func (em *Emitter) UnitShutdownDone() *Topic[UnitShutdownDoneEvent]
+func (em *Emitter) UnitDownInvoking() *Topic[UnitDownInvokingEvent]
+func (em *Emitter) UnitDownInvoked() *Topic[UnitDownInvokedEvent]
 func (em *Emitter) AppClosing() *Topic[AppClosingEvent]
-func (em *Emitter) AppExited() *Topic[AppExitedEvent]
+func (em *Emitter) AppStopped() *Topic[AppStoppedEvent]
 
 // —— 唯一入口 ——
 func Run(ctx context.Context, units []Unit, opts ...Option) error
@@ -171,12 +171,12 @@ func WithSignals(sigs ...os.Signal) Option   // 默认 SIGINT/SIGTERM；显式�
 
 | 阶段 | 优雅（信号 / 父 ctx 取消） | 异常失败（unit 非 nil / panic） | 自然完成（全 unit 返回 nil） | 预算与上界 / 事件 |
 |---|---|---|---|---|
-| 0 启动 | 并发启动全部 unit | 同左 | 同左 | 无超时；`app.running` → 按序发全部 `unit.start` |
+| 0 启动 | 并发启动全部 unit | 同左 | 同左 | 无超时；`app.starting` → 按序发全部 `unit.up_invoking` |
 | 1 摘流 | `health.setDraining()`（readiness 503）；`workCtx` **不动** | 同左 | 同左 | —；`app.draining` |
 | 2 drain | 并发跑 `WithDrain` 函数 **且** 等 `DrainTimeout` 传播窗口（并行，不串行相加） | **整个跳过**（不跑 drain 函数、不等窗口） | 跑 `WithDrain` 函数，但**不等传播窗口** | drain 函数预算 `DrainFuncTimeout`（默认 3s）。阶段上界：优雅 `max(DrainTimeout, DrainFuncTimeout)`（无 drain 函数时为 `DrainTimeout`）；自然完成 `DrainFuncTimeout`（无 drain 函数为 0）；异常 `0` |
-| 3 停止 | `cancelWork(cause)` + 并发 `Down(sctx)` + 有界等所有 `Up` 返回 | 同左 | 同左 | `ShutdownTimeout`（默认 10s）；`app.stopping` → 按序发全部 `unit.shutdown` → 并发 `unit.exit` / `unit.shutdown_done` |
+| 3 停止 | `cancelWork(cause)` + 并发 `Down(sctx)` + 有界等所有 `Up` 返回 | 同左 | 同左 | `ShutdownTimeout`（默认 10s）；`app.stopping` → 按序发全部 `unit.down_invoking` → 并发转入 `unit.up_invoked`（此前未返回的 `Up`）与 `unit.down_invoked`（`Down` 返回） |
 | 4 关资源 | 串行 LIFO `Close(closeCtx)` | 同左 | 同左 | 共享 `CloseTimeout`（默认 5s），过期后剩余 closer 记跳过错误；`app.closing` |
-| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | —；`app.exited`（最后发布，随后封口并排空） |
+| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | —；`app.stopped`（最后发布，随后封口并排空） |
 
 **drain 的三个角色分开，各管一件事、零隐式联动报错**：
 - `WithDrain(fns...)` 函数 = "把注销动作做完"（失败、超时或 panic **只写 `slog` 日志、绝不计入 `Run` 返回值**）。
@@ -211,16 +211,16 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	labels := precomputeLabels(units) // Named 名字或 "#i"
 
 	if o.health != nil { o.health.setRunning() } // CAS 单调推进，不会回退
-	em.appRunning(eventCtx) // app.running
+	em.appStarting(eventCtx) // app.starting
 
-	// 阶段 0：先发完全部 unit.start，再起 goroutine
+	// 阶段 0：先发完全部 unit.up_invoking，再起 goroutine
 	results := make(chan outcome, len(units)) // 带缓冲：卡死 unit 迟到退出也不会卡发送
-	for i := range units { em.unitStartEvent(eventCtx, labels[i]) }
+	for i := range units { em.unitUpInvoking(eventCtx, labels[i]) }
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeUp(u, workCtx, labels[i]) // recover panic（含堆栈），包装 "unit <label>: %w"
 			canceled := workCtx.Err() != nil      // 采样：Up 返回时 workCtx 是否已被框架取消
-			em.unitExitEvent(eventCtx, labels[i], err)
+			em.unitUpInvoked(eventCtx, labels[i], err)
 			results <- outcome{i, err, canceled}
 		}(i, u)
 	}
@@ -244,9 +244,9 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	defer cancelStop()
 	em.appStopping(eventCtx) // app.stopping
 	cancelWork(selectCause(trigger, triggerErr, sigCtx)) // 失败传 triggerErr；优雅传 context.Cause(sigCtx)
-	for i := range units { em.unitShutdown(eventCtx, labels[i]) } // 先按序发完，再起 Down goroutine
+	for i := range units { em.unitDownInvoking(eventCtx, labels[i]) } // 先按序发完，再起 Down goroutine
 	shutdownDone := make(chan shutdownOutcome, len(units))               // 有缓冲投递 {idx, err}，迟到发送也绝不阻塞
-	// 并发启动各 Down：safeDown(u, stopCtx, label) → publish unit.shutdown_done → shutdownDone <- {idx, err}
+	// 并发启动各 Down：safeDown(u, stopCtx, label) → publish unit.down_invoked → shutdownDone <- {idx, err}
 	// shutdownErrs 只由主 goroutine 在下方收集循环（含到期非阻塞排空）里写入，与 runErrs 机制一致 ——
 	// 超时后被放弃等待的迟到 Down 绝不写共享切片（否则与 buildResult 读取 shutdownErrs 产生数据竞争）。
 
@@ -262,16 +262,16 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	// 逆序遍历非 nil closers：若 closeCtx.Err() != nil → 记 skipped 错误不再调用；
 	// 否则 closeBounded（goroutine 内 recover 带堆栈调 Close，select errCh 或 closeCtx.Done()）
 
-	// 阶段 5：聚合返回；app.exited 最后发布、封口 emitter，并等待队列排空。
+	// 阶段 5：聚合返回；app.stopped 最后发布、封口 emitter，并等待队列排空。
 	err := buildResult(...) // errors.Join(...)
-	em.appExited(eventCtx, err)
+	em.appStopped(eventCtx, err)
 	return err
 }
 ```
 
 辅助语义：
 
-- **为什么先在主 goroutine 发完 `unit.start` / `unit.shutdown` 再起 goroutine**：保证 `unit.start` 严格按 `units` 顺序且全部位于 `app.draining` 之前；`unit.shutdown` 严格按 `units` 顺序、位于 `app.stopping` 之后且先于任何实际的 `Down` 调用。
+- **为什么先在主 goroutine 发完 `unit.up_invoking` / `unit.down_invoking` 再起 goroutine**：保证 `unit.up_invoking` 严格按 `units` 顺序且全部位于 `app.draining` 之前；`unit.down_invoking` 严格按 `units` 顺序、位于 `app.stopping` 之后且先于任何实际的 `Down` 调用。
 - **超时放弃的 goroutine 可能仍在后台运行**：任何 Go 框架都无法强杀一个无视 ctx 的 goroutine。igniti 的取舍是：保证 `Run` 在预算内返回（上界见下），用带缓冲 channel 保证迟到的结果写入不阻塞，用 emitter 封口保证迟到事件不再调用用户 sink 或写日志。因此组件作者**仍必须让 `Up` 和 `Down` 尊重预算**。
 - **返回时间上界**（自阶段 1 摘流起算，设 `W = DrainTimeout`，`F = 有非 nil drain 函数时的 DrainFuncTimeout 否则 0`）：优雅路径 `max(W, F) + ShutdownTimeout + CloseTimeout`；自然完成 `F + ShutdownTimeout + CloseTimeout`；异常失败 `ShutdownTimeout + CloseTimeout`。默认参数下（有注销函数、优雅退出）典型上界为 `max(0, 3s) + 10s + 5s = 18s`，且**与 unit 数量无关** —— 这正是与 lynx `Σ StopTimeout` 随服务数线性膨胀的关键区别。
 
@@ -283,7 +283,7 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 | `Up` 返回非 nil（等待阶段） | 真失败 → 异常路径 |
 | `Up` 返回非 nil，且返回时 `workCtx` **已被框架取消**，且 `errors.Is(err, context.Canceled)` | 归一化为正常退出（不计入错误；支持 `fmt.Errorf("worker: %w", ctx.Err())` 包装形式） |
 | `Up` 返回非 nil，且返回时 `workCtx` **尚未被框架取消**（例如 drain 窗口内自己因内部原因返回包装过的 `context.Canceled`） | **计入聚合**（属于业务自身的真实失败，不因为错误链含 `Canceled` 而被误吞） |
-| `Up` panic | recover → 带堆栈的 error → 异常路径（`unit.exit` 的 `UnitExitEvent` 带该 error） |
+| `Up` panic | recover → 带堆栈的 error → 异常路径（`unit.up_invoked` 的 `UnitUpInvokedEvent` 带该 error） |
 | 停止预算内完成的 `Down` 返回 error（含 `DeadlineExceeded`）或 panic（带堆栈） | 计入聚合（预算耗尽是必须被看见的关停失败）；超时放弃等待后才返回的迟到结果忽略（由下文的超时数量错误体现） |
 | `WithDrain` 函数失败、超时或 panic（带堆栈） | **只写 `slog` 日志，不计入 `Run` 返回值、不阻塞关停** |
 | `Closer.Close` 返回 error、超时或 panic（带堆栈） | 计入聚合 |
@@ -399,7 +399,7 @@ func (u *Unit) Down(ctx context.Context) error {
 - 不做 actor / mailbox / supervision 自动重启。
 - 不改 `slog.Default()`、不设全局 OTel provider。
 - 核心不 import `net` / `net/http` / `encoding/json`，根包零第三方依赖。
-- 不在 `Run` 返回后发布事件或调用事件回调（`app.exited` 后 emitter 封口并排空）。
+- 不在 `Run` 返回后发布事件或调用事件回调（`app.stopped` 后 emitter 封口并排空）。
 
 ## 10. 决议记录（全部已定）
 
@@ -563,25 +563,32 @@ taskExecuted.Publish(ctx, TaskExecutedEvent{TaskID: "task-42"})
 err = igniti.Run(ctx, units, igniti.WithEmitter(em))
 ```
 
-`em.AppRunning()`、`em.UnitExit()` 等访问器返回对应的 `*Topic[AppRunningEvent]`、`*Topic[UnitExitEvent]`；载荷是独立值类型，各自直接暴露自己的字段，不需要类型断言或 `Kind` 分支。自定义 Topic 应由 module/app 实例创建并复用，不要把已绑定 Emitter 的 Topic 放进包级全局。Topic 名是日志标签，不要求唯一也不做格式校验；同名 Topic 的身份仍由指针区分。`NewTopic(nil, kind)` 返回错误。外部可订阅框架 Topic，但调用其 `Publish` 会 panic。
+`em.AppStarting()`、`em.UnitUpInvoked()` 等访问器返回对应的 `*Topic[AppStartingEvent]`、`*Topic[UnitUpInvokedEvent]`；载荷是独立值类型，各自直接暴露自己的字段，不需要类型断言或 `Kind` 分支。自定义 Topic 应由 module/app 实例创建并复用，不要把已绑定 Emitter 的 Topic 放进包级全局。Topic 名是日志标签，不要求唯一也不做格式校验；同名 Topic 的身份仍由指针区分。`NewTopic(nil, kind)` 返回错误。外部可订阅框架 Topic，但调用其 `Publish` 会 panic。
 
 **投递契约**：
 
 1. 同一 Emitter 的所有 Topic 共用一个 FIFO 队列和一个活跃投递者；每次发布时取得订阅者快照，回调按订阅顺序串行执行。执行回调时不持 Emitter 锁，因此回调可以再次订阅或发布。
 2. Emitter 空闲时 `Publish` 同步执行该事件回调及由回调链式发布的排队事件，再返回。已有回调运行时（包括在回调内部再次调用 `Publish`），发布只入队并立即返回；当前投递者按队列顺序继续。回调不应做慢 I/O，否则会拖住同一 Emitter 上所有事件与 Run 的收尾。
 3. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
-4. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller 取消后 drain/close 回调仍可执行 I/O。`Run` 发布并封口 `app.exited` 后等待队列排空，随后才取消该 ctx 并返回。
+4. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller 取消后 drain/close 回调仍可执行 I/O。`Run` 发布并封口 `app.stopped` 后等待队列排空，随后才取消该 ctx 并返回。
 5. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`。
-6. `app.exited` 入队时 emitter 封口，是最后一个生命周期事件。此前入队的事件仍会有序排空；超时放弃的 unit 之后即使返回，其迟到的事件会被丢弃，不会在 `Run` 返回后再触碰用户回调或 logger。
+6. `app.stopped` 入队时 emitter 封口，是最后一个生命周期事件。此前入队的事件仍会有序排空；超时放弃的 unit 之后即使返回，其迟到的事件会被丢弃，不会在 `Run` 返回后再触碰用户回调或 logger。
 
 **生命周期顺序保证（确定性部分）**：
-- 启动与摘流：`app.running` → 按 `units` 顺序的全部 `unit.start`（主 goroutine 同步发完才启动 goroutine）→ 各 unit 的 `unit.exit`（自然完成路径下全部位于 `app.draining` 前；异常路径下触发者位于 `app.draining` 前，其余并发进行）→ `app.draining`。
-- 停止：`app.stopping` → 按 `units` 顺序的全部 `unit.shutdown`（主 goroutine 同步发完才起 Down goroutine）→ 并发推进的 `unit.exit`（此前未退出的 unit）与 `unit.shutdown_done`（顺序取决于完成先后）→ `app.closing` → `app.exited`。
-- **刻意不承诺 `unit.exit` 与 `unit.shutdown_done` 的先后**：停止阶段 `Up` 和 `Down` 并发执行，例如 `http.Server` 的 `Serve`（`Up`）在监听关闭后立即返回，而 `Down` 还在等在途请求；若组件在 `Up` 的取消分支里收尾较慢，则相反。这两条轨道分别由 `UnitStartEvent`→`UnitExitEvent`（运行轨道）和 `UnitShutdownEvent`→`UnitShutdownDoneEvent`（关停轨道）表达。
+- 启动与摘流：`app.starting` → 按 `units` 顺序的全部 `unit.up_invoking`（主 goroutine 同步发完才启动 goroutine）→ 各 unit 的 `unit.up_invoked`（自然完成路径下全部位于 `app.draining` 前；异常路径下触发者位于 `app.draining` 前，其余并发进行）→ `app.draining`。
+- 停止：`app.stopping` → 按 `units` 顺序的全部 `unit.down_invoking`（主 goroutine 同步发完才起 Down goroutine）→ 并发推进的 `unit.up_invoked`（此前未返回的 `Up`）与 `unit.down_invoked`（`Down` 返回，顺序取决于完成先后）→ `app.closing` → `app.stopped`。
+- **刻意不承诺 `unit.up_invoked` 与 `unit.down_invoked` 的先后**：停止阶段 `Up` 和 `Down` 并发执行，例如 `http.Server` 的 `Serve`（`Up`）在监听关闭后立即返回，而 `Down` 还在等在途请求；若组件在 `Up` 的取消分支里收尾较慢，则相反。这两条轨道分别由 `UnitUpInvokingEvent`→`UnitUpInvokedEvent`（运行轨道）和 `UnitDownInvokingEvent`→`UnitDownInvokedEvent`（关停轨道）表达。
 
-### 13.3 刻意不叫 `started`
+### 13.3 `-invoking` 发起前 / `-invoked` 返回后：`unit.up_invoked` 只陈述调用已返回
 
-lynx 的 `service.started` 承诺了"已就绪"，但它发在 `Start` 之前。igniti 也不知道 unit 是否就绪：端口在 `Up` 之前就 `Listen` 了，应用层就绪由 `Health` check 表达。所以 `unit.start` / `unit.exit` 只陈述**框架动作**：`UnitStartEvent` 表示"我开始调用 `Up` 了"，`UnitExitEvent` 表示"`Up` 返回了"。**框架不许诺就绪。**
+Unit 事件按框架实际观察到的调用边界命名，并直接带上方法名（`Up` / `Down`）：`-invoking` 在调用发起前发出，`-invoked` 在调用返回后发出（`Err` 为返回值）。
+
+- `UnitUpInvokingEvent` / `unit.up_invoking`：框架即将调用该 unit 的 `Up`（`Up` 尚未执行）。
+- `UnitUpInvokedEvent` / `unit.up_invoked`：`Up` 已返回，`Err` 为其返回值。**`invoked` 只陈述调用已结束，不代表 unit 已就绪或启动成功**：端口在 `Up` 之前就 `Listen` 了，应用层就绪由 `Health` check 表达；失败就是带上非 nil 的 `Err`。
+- `UnitDownInvokingEvent` / `unit.down_invoking`：框架即将调用该 unit 的 `Down`（`Down` 尚未执行）。
+- `UnitDownInvokedEvent` / `unit.down_invoked`：`Down` 已返回，`Err` 为其返回值。
+
+`app.stopping`（进入停止阶段）与 `app.stopped`（应用级终态，位于 `app.closing` 之后）同理：`stopped` 只陈述收尾完成，不承诺正常退出，结果看 `Err`。**框架只报告观察到的调用边界与阶段事实，不许诺就绪或成功。**
 
 ### 13.4 默认免费的那一层：结构化日志
 
@@ -589,7 +596,7 @@ lynx 的 `service.started` 承诺了"已就绪"，但它发在 `Start` 之前。
 
 ### 13.5 为什么在核心而不是 contrib
 
-unit 级事件（`UnitStartEvent` / `UnitExitEvent` / `UnitShutdownEvent` / `UnitShutdownDoneEvent`）只有内核知道时序。放 contrib 只能靠包装 `Up` 去猜时序，那正是黑魔法。
+unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokingEvent` / `UnitDownInvokedEvent`）只有内核知道时序。放 contrib 只能靠包装 `Up` 去猜时序，那正是黑魔法。
 
 ## 14. contrib 关键包形态速览
 
@@ -670,7 +677,7 @@ unit 级事件（`UnitStartEvent` / `UnitExitEvent` / `UnitShutdownEvent` / `Uni
 | 摘流 | §4.2 阶段 1：把进程从负载均衡摘掉 | — |
 | drain | §4.2 阶段 2：取消 `workCtx` **之前**的窗口，跑 `WithDrain` 动作、等 LB 传播（`WithDrainTimeout`）。这个词只属于核心 | 排水 |
 | 排空 / inflight | 取消**之后**等在途工作收尾；预算叫 `InflightTimeout`（`schedule` / `messaging`），或由 `Down` 收到的 ctx 给出 | drain（指 contrib 的在途预算时） |
-| `Down` | `Unit` 的收尾方法，带 deadline 的 ctx，框架恰好调用一次 | `Shutdown` 作方法名（阶段、事件 `unit.shutdown`、`WithShutdownTimeout` 等框架词汇仍保留 shutdown） |
+| `Down` | `Unit` 的收尾方法，带 deadline 的 ctx，框架恰好调用一次 | `Shutdown` 作方法名（`WithShutdownTimeout` 等框架预算词汇仍保留 shutdown；事件为 `unit.down_invoking` / `unit.down_invoked`） |
 | `Close` | 资源的收尾方法（`Closer`、`Publishers`、`Sender`、`Receiver`、`Broker`） | — |
 | 位点 | 消息在分区日志里的位置 | 位移 |
 | 驱动 | 实现 `Sender` / `Receiver` SPI 的包（`messaging-kafka`、`messaging/memory`） | 引擎 |

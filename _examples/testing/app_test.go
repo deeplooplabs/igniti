@@ -94,7 +94,7 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 		}, igniti.WithSignals(), igniti.WithEmitter(em))
 	})
 
-	// 框架在发 app.running 之前已把 Health 置为 StateRunning，因此等到事件后状态是确定的。
+	// 框架在发 app.starting 之前已把 Health 置为 StateRunning，因此等到事件后状态是确定的。
 	rec.Wait(t, 2*time.Second, 1)
 	assertProbe(t, readiness, http.StatusOK, "ok", "backend")
 
@@ -133,7 +133,7 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 		}, igniti.WithSignals(), igniti.WithEmitter(em))
 	}()
 
-	// 必须等 app.running 之后再取消：igniti.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
+	// 必须等 app.starting 之后再取消：igniti.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
 	evRec.Wait(t, 2*time.Second, 1)
 	cancel()
 	select {
@@ -154,8 +154,8 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	}
 
 	kinds := evRec.Kinds()
-	if len(kinds) == 0 || kinds[len(kinds)-1] != em.AppExited().Kind() {
-		t.Fatalf("last event must be app.exited, got kinds: %v", kinds)
+	if len(kinds) == 0 || kinds[len(kinds)-1] != em.AppStopped().Kind() {
+		t.Fatalf("last event must be app.stopped, got kinds: %v", kinds)
 	}
 }
 

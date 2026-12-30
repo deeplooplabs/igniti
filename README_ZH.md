@@ -56,7 +56,7 @@ main / run()：构造依赖 -> 提前 net.Listen -> 初始化 logger / config ->
                                       v
                          igniti.Run(ctx, units, opts...)
                          健康状态：StateStarting -> StateRunning
-                         按切片顺序发出 app.running 与 unit.start 事件
+                         按切片顺序发出 app.starting 与 unit.up_invoking 事件
                          并发启动每个 unit 的 Up(workCtx)
                                       |
             +-------------------------+-------------------------+
@@ -72,7 +72,7 @@ main / run()：构造依赖 -> 提前 net.Listen -> 初始化 logger / config ->
      - DrainTimeout 传播窗口：仅优雅路径等待，与 drain 函数并行（阶段上界 max(W, F)）
                                       |
                                       v
-   停止（Stop）：以 cause 取消 workCtx；按切片顺序发出 unit.shutdown 事件
+   停止（Stop）：以 cause 取消 workCtx；按切片顺序发出 unit.down_invoking 事件
                  并发调用每个 unit 的 Down(stopCtx)
                  共享停止预算 = ShutdownTimeout（默认 10s）
                                       |
@@ -81,7 +81,7 @@ main / run()：构造依赖 -> 提前 net.Listen -> 初始化 logger / config ->
                     共享关闭预算 = CloseTimeout（默认 5s）
                                       |
                                       v
-   退出（Exit）：最后发布 app.exited，封口 emitter 并排空回调 -> 返回 errors.Join(...) 或 nil
+   已停止（Stopped）：最后发布 app.stopped，封口 emitter 并排空回调 -> 返回 errors.Join(...) 或 nil
 ```
 
 ### 关停触发源
@@ -266,7 +266,7 @@ curl http://127.0.0.1:8080/healthz/live
 | `Unit` | `Up(ctx) error`、`Down(ctx) error`；便捷构造 `UnitFunc`、`NewUnit`、`Named` | `Up` 阻塞运行，其 `ctx` 在停止阶段由框架取消。`Up` 返回 `nil` 表示自然完成（不影响其他 unit）；返回非 nil 错误或 panic 触发全应用关停。传给 `igniti.Run` 的每个元素的 `Down` 都会被恰好调用一次，拿到与父取消隔离、只受阶段预算约束的 context。对直接传给 `igniti.Run` 的最外层 unit 使用 `Named` 包装，可设置日志与事件中的归属名。 |
 | `Closer` | `Close(ctx) error`；适配函数 `CloseFunc` | 被动资源，在停止阶段结束后按注册逆序（LIFO）串行关闭，共享 `CloseTimeout` 预算。普通资源直接用 `defer`；只有当资源必须在 unit 运行与排空期间保持可用时（例如 `Publishers`、共享 Transport、DB 连接池），才注册为 `Closer`。若关闭预算耗尽，剩余 closer 会被跳过并作为错误写入返回值。 |
 | `Health` | `NewHealth`、`Add(name, check)`、`State`、`Check(ctx)`、`Report(ctx)` | 单调状态机：`StateStarting → StateRunning → StateDraining`（通过 `WithHealth` 注入后，由 `igniti.Run` 在开始与摘流时推进）。`Add` 拒绝空名字、`nil` 检查函数和重名项。`Check` 与 `Report` 并发执行全部检查、recover panic，并严格响应调用方 context 的取消或超时。HTTP 呈现层位于 `contrib/builtin/health` 或 `web.MountHealth`。 |
-| `Emitter` / `Topic[T]` | `NewEmitter`、`NewTopic[T](em, kind)`、`Topic.Subscribe(func(context.Context, T))`、`Topic.Publish(ctx, ev)`、`WithEmitter(em)` | 每个 emitter 自带 9 条强类型生命周期 Topic，也可承载任意自定义 Topic。Topic 创建时绑定 emitter；回调收到发布时传入的原始 ctx。所有事件共用 FIFO 串行投递器：空闲时 Publish 执行完回调再返回，回调执行中再次 Publish 则入队并立即返回。`AppExitedEvent` 封口，`Run` 返回前等待队列排空。即使无人订阅生命周期 Topic，仍输出带 `igniti.event`、`unit`、`err` 属性的结构化 `slog` 日志。 |
+| `Emitter` / `Topic[T]` | `NewEmitter`、`NewTopic[T](em, kind)`、`Topic.Subscribe(func(context.Context, T))`、`Topic.Publish(ctx, ev)`、`WithEmitter(em)` | 每个 emitter 自带 9 条强类型生命周期 Topic，也可承载任意自定义 Topic。Topic 创建时绑定 emitter；回调收到发布时传入的原始 ctx。所有事件共用 FIFO 串行投递器：空闲时 Publish 执行完回调再返回，回调执行中再次 Publish 则入队并立即返回。`AppStoppedEvent` 封口，`Run` 返回前等待队列排空。即使无人订阅生命周期 Topic，仍输出带 `igniti.event`、`unit`、`err` 属性的结构化 `slog` 日志。 |
 | `igniti.Run` | `Run(ctx, units, opts...) error` | 唯一入口。并发运行所有 unit 并监督，直到摘流、停止、关资源与结果聚合全部完成。用 `errors.Join` 聚合失败、关停错误、关闭错误与超时；信号或普通取消导致的干净退出返回 `nil`。`units` 为空返回 `ErrNoUnits`，`ctx` 或任一 unit 为 `nil` 返回错误；若 `ctx` 在启动前已取消，立即返回 `ctx.Err()`，不启动任何 unit。 |
 
 ### `igniti.Run` 选项
@@ -391,7 +391,7 @@ bash scripts/kafka-it.sh -race
 ### 设计原则
 
 1. **局部可推理优先于少写代码。** 健康检查、摘流动作、closer 和事件 sink 都通过显式函数调用注册。没有靠接口断言自动发现、悄悄替你挂上的"黑魔法"。
-2. **命名即承诺。** 类型和事件只陈述框架确实知道的事实：`UnitStart` 表示框架即将调用该 unit 的 `Up`，不代表端口已监听或依赖已就绪。端口就绪靠提前 `net.Listen`，业务就绪由 `Health` 表达。
+2. **命名即承诺。** 类型和事件只陈述框架确实知道的事实：`unit.up_invoking` 表示框架即将调用该 unit 的 `Up`；`unit.up_invoked` 只表示 `Up` 已返回（结果看 `Err`），不代表端口已监听或依赖已就绪。端口就绪靠提前 `net.Listen`，业务就绪由 `Health` 表达。
 3. **构造期依赖走参数或闭包，调用期数据走 `context.Context`。** `Publisher`、DB 连接池、配置结构体和 logger 都不该塞进 `ctx`。
 4. **框架是库，不是容器。** 入口是普通函数调用（`igniti.Run(ctx, units, opts...)`）。控制权始终留在 `main` / `run()` 手里，没有全局实例。
 5. **核心与接线包零隐式环境读取。** 核心不读 `os.Args`、不搜当前目录配置文件、不调用 `slog.SetDefault`、不设置全局 OpenTelemetry provider。配置由 `contrib/config` 显式加载，或由你自己的代码解析。

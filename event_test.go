@@ -304,17 +304,17 @@ func TestTopicConstructorNilContextAndEmitterAdoption(t *testing.T) {
 func TestFrameworkTopicsRejectExternalPublish(t *testing.T) {
 	em := quietEmitter()
 	called := false
-	em.UnitExit().Subscribe(func(context.Context, UnitExitEvent) { called = true })
+	em.UnitUpInvoked().Subscribe(func(context.Context, UnitUpInvokedEvent) { called = true })
 	defer func() {
 		r := recover()
-		if r == nil || !strings.Contains(r.(string), `"unit.exit"`) {
+		if r == nil || !strings.Contains(r.(string), `"unit.up_invoked"`) {
 			t.Fatalf("framework Topic.Publish should panic with topic name, got %v", r)
 		}
 		if called {
 			t.Fatal("external publish must not call framework handler")
 		}
 	}()
-	em.UnitExit().Publish(context.Background(), UnitExitEvent{Unit: "db"})
+	em.UnitUpInvoked().Publish(context.Background(), UnitUpInvokedEvent{Unit: "db"})
 }
 
 func TestTopicsAreIsolatedByEmitter(t *testing.T) {
@@ -345,45 +345,45 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 	em := NewEmitter()
 	em.logger.Store(slog.New(slog.NewTextHandler(&buf, nil)))
 	var kinds []string
-	recordKind(em.AppRunning(), &kinds)
-	recordKind(em.UnitStart(), &kinds)
-	recordKind(em.UnitExit(), &kinds)
+	recordKind(em.AppStarting(), &kinds)
+	recordKind(em.UnitUpInvoking(), &kinds)
+	recordKind(em.UnitUpInvoked(), &kinds)
 	recordKind(em.AppDraining(), &kinds)
 	recordKind(em.AppStopping(), &kinds)
-	recordKind(em.UnitShutdown(), &kinds)
-	recordKind(em.UnitShutdownDone(), &kinds)
+	recordKind(em.UnitDownInvoking(), &kinds)
+	recordKind(em.UnitDownInvoked(), &kinds)
 	recordKind(em.AppClosing(), &kinds)
-	recordKind(em.AppExited(), &kinds)
+	recordKind(em.AppStopped(), &kinds)
 	custom, err := NewTopic[ping](em, "test.custom")
 	if err != nil {
 		t.Fatal(err)
 	}
 	recordKind(custom, &kinds)
 
-	var exit UnitExitEvent
-	em.UnitExit().Subscribe(func(_ context.Context, e UnitExitEvent) { exit = e })
+	var upInvoked UnitUpInvokedEvent
+	em.UnitUpInvoked().Subscribe(func(_ context.Context, e UnitUpInvokedEvent) { upInvoked = e })
 	ctx := context.Background()
-	em.appRunning(ctx)
-	em.unitStartEvent(ctx, "db")
-	em.unitExitEvent(ctx, "db", nil)
+	em.appStarting(ctx)
+	em.unitUpInvoking(ctx, "db")
+	em.unitUpInvoked(ctx, "db", nil)
 	custom.Publish(ctx, ping{N: 7})
 	em.appDraining(ctx)
 	em.appStopping(ctx)
-	em.unitShutdown(ctx, "db")
-	em.unitShutdownDone(ctx, "db", errors.New("shutdown failed"))
+	em.unitDownInvoking(ctx, "db")
+	em.unitDownInvoked(ctx, "db", errors.New("shutdown failed"))
 	em.appClosing(ctx)
-	em.appExited(ctx, nil)
+	em.appStopped(ctx, nil)
 
-	want := []string{"app.running", "unit.start", "unit.exit", "test.custom", "app.draining", "app.stopping",
-		"unit.shutdown", "unit.shutdown_done", "app.closing", "app.exited"}
+	want := []string{"app.starting", "unit.up_invoking", "unit.up_invoked", "test.custom", "app.draining", "app.stopping",
+		"unit.down_invoking", "unit.down_invoked", "app.closing", "app.stopped"}
 	if strings.Join(kinds, ",") != strings.Join(want, ",") {
 		t.Fatalf("kinds=%v", kinds)
 	}
-	if exit.Unit != "db" || exit.Err != nil {
-		t.Fatalf("typed payload = %+v", exit)
+	if upInvoked.Unit != "db" || upInvoked.Err != nil {
+		t.Fatalf("typed payload = %+v", upInvoked)
 	}
-	logWant := []string{"app.running", "unit.start", "unit.exit", "app.draining", "app.stopping",
-		"unit.shutdown", "unit.shutdown_done", "app.closing", "app.exited"}
+	logWant := []string{"app.starting", "unit.up_invoking", "unit.up_invoked", "app.draining", "app.stopping",
+		"unit.down_invoking", "unit.down_invoked", "app.closing", "app.stopped"}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != len(logWant) {
 		t.Fatalf("got %d lifecycle logs, want %d: %q", len(lines), len(logWant), buf.String())

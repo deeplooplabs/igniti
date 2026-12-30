@@ -12,9 +12,10 @@ import (
 
 // —— 生命周期事件：每种一个纯值类型，没有公共基类与 Kind 枚举 ——
 
-// AppRunningEvent 表示 Run 已开始，unit 即将并发启动。
+// AppStartingEvent 表示 Run 已进入生命周期运行轨道：Health 已置 Running，
+// 即将按 units 顺序发出 unit.up_invoking 并并发调用各 unit 的 Up。
 // Time 是事件进入 Emitter 的时间，与事件投递顺序一致。
-type AppRunningEvent struct{ Time time.Time }
+type AppStartingEvent struct{ Time time.Time }
 
 // AppDrainingEvent 表示摘流开始：readiness 已置失败（Draining），workCtx 尚未取消。
 type AppDrainingEvent struct{ Time time.Time }
@@ -25,38 +26,41 @@ type AppStoppingEvent struct{ Time time.Time }
 // AppClosingEvent 表示停止阶段已结束，开始按 LIFO 关闭资源。
 type AppClosingEvent struct{ Time time.Time }
 
-// AppExitedEvent 表示 Run 即将返回。Err 是聚合结果，与 Run 的返回值相同。
+// AppStoppedEvent 表示应用收尾全部完成、Run 即将返回：所有 unit 的 Down 已结束等待
+// （返回或预算到期被放弃），Closer 已按 LIFO 处理完，Err 是聚合结果，与 Run 的返回值相同。
+// 它只表示框架已到达终态，不承诺正常退出（启动失败等异常路径同样会走到这里）。
 // 这是能收到的最后一个事件；它入队后 Emitter 封口，之后的发布一律丢弃。
-type AppExitedEvent struct {
+type AppStoppedEvent struct {
 	Time time.Time
 	Err  error
 }
 
-// UnitStartEvent 表示框架即将调用该 unit 的 Up（按 units 顺序同步发出）。
-type UnitStartEvent struct {
+// UnitUpInvokingEvent 表示框架即将调用该 unit 的 Up（按 units 顺序同步发出，Up 尚未执行）。
+type UnitUpInvokingEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
 }
 
-// UnitExitEvent 表示该 unit 的 Up 已返回。
-type UnitExitEvent struct {
+// UnitUpInvokedEvent 表示该 unit 的 Up 调用已返回（`-invoked` 在调用返回后发出，而非调用发起时）。
+// 它只陈述调用已结束，不代表就绪或成功；成功与否看 Err。
+type UnitUpInvokedEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
-	// Err 非 nil 即失败，且该错误会计入 Run 的返回值；nil 表示正常退出。
+	// Err 为 Up 的返回值（带 `unit <label>: ` 包装）；非 nil 会计入 Run 的返回值，nil 表示正常退出。
 	Err error
 }
 
-// UnitShutdownEvent 表示框架即将调用该 unit 的 Down（按 units 顺序同步发出）。
-type UnitShutdownEvent struct {
+// UnitDownInvokingEvent 表示框架即将调用该 unit 的 Down（按 units 顺序同步发出，Down 尚未执行）。
+type UnitDownInvokingEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
 }
 
-// UnitShutdownDoneEvent 表示该 unit 的 Down 已返回。
-type UnitShutdownDoneEvent struct {
+// UnitDownInvokedEvent 表示该 unit 的 Down 调用已返回；Err 为其返回值。
+type UnitDownInvokedEvent struct {
 	Time time.Time
 	// Unit 是 Named 包装的名字；未包装时为 "#序号"（如 "#0"）。
 	Unit string
@@ -135,21 +139,21 @@ type Emitter struct {
 	logger atomic.Pointer[slog.Logger]
 
 	// 生命周期 Topic 只读地通过同名访问方法暴露。
-	topicAppRunning   *Topic[AppRunningEvent]
-	unitStart         *Topic[UnitStartEvent]
-	unitExit          *Topic[UnitExitEvent]
-	topicAppDraining  *Topic[AppDrainingEvent]
-	topicAppStopping  *Topic[AppStoppingEvent]
-	topicUnitShutdown *Topic[UnitShutdownEvent]
-	topicShutdownDone *Topic[UnitShutdownDoneEvent]
-	topicAppClosing   *Topic[AppClosingEvent]
-	topicAppExited    *Topic[AppExitedEvent]
+	topicAppStarting      *Topic[AppStartingEvent]
+	topicUnitUpInvoking   *Topic[UnitUpInvokingEvent]
+	topicUnitUpInvoked    *Topic[UnitUpInvokedEvent]
+	topicAppDraining      *Topic[AppDrainingEvent]
+	topicAppStopping      *Topic[AppStoppingEvent]
+	topicUnitDownInvoking *Topic[UnitDownInvokingEvent]
+	topicUnitDownInvoked  *Topic[UnitDownInvokedEvent]
+	topicAppClosing       *Topic[AppClosingEvent]
+	topicAppStopped       *Topic[AppStoppedEvent]
 
 	mu         sync.Mutex // 只保护下面的状态；执行回调时不持有
 	subs       map[any][]any
 	queue      []pending     // 已发布、尚未投递的事件（FIFO）
 	delivering bool          // 此刻有 goroutine 正在执行回调
-	closed     bool          // AppExited 入队后封口
+	closed     bool          // AppStopped 入队后封口
 	idle       chan struct{} // 有等待者时才创建；投递停止时关闭
 	used       bool          // 已被某次 Run 接手
 }
@@ -159,15 +163,15 @@ type Emitter struct {
 func NewEmitter() *Emitter {
 	em := &Emitter{}
 	em.logger.Store(slog.Default())
-	em.topicAppRunning = newFrameworkTopic[AppRunningEvent](em, "app.running")
-	em.unitStart = newFrameworkTopic[UnitStartEvent](em, "unit.start")
-	em.unitExit = newFrameworkTopic[UnitExitEvent](em, "unit.exit")
+	em.topicAppStarting = newFrameworkTopic[AppStartingEvent](em, "app.starting")
+	em.topicUnitUpInvoking = newFrameworkTopic[UnitUpInvokingEvent](em, "unit.up_invoking")
+	em.topicUnitUpInvoked = newFrameworkTopic[UnitUpInvokedEvent](em, "unit.up_invoked")
 	em.topicAppDraining = newFrameworkTopic[AppDrainingEvent](em, "app.draining")
 	em.topicAppStopping = newFrameworkTopic[AppStoppingEvent](em, "app.stopping")
-	em.topicUnitShutdown = newFrameworkTopic[UnitShutdownEvent](em, "unit.shutdown")
-	em.topicShutdownDone = newFrameworkTopic[UnitShutdownDoneEvent](em, "unit.shutdown_done")
+	em.topicUnitDownInvoking = newFrameworkTopic[UnitDownInvokingEvent](em, "unit.down_invoking")
+	em.topicUnitDownInvoked = newFrameworkTopic[UnitDownInvokedEvent](em, "unit.down_invoked")
 	em.topicAppClosing = newFrameworkTopic[AppClosingEvent](em, "app.closing")
-	em.topicAppExited = newFrameworkTopic[AppExitedEvent](em, "app.exited")
+	em.topicAppStopped = newFrameworkTopic[AppStoppedEvent](em, "app.stopped")
 	return em
 }
 
@@ -175,14 +179,14 @@ func newFrameworkTopic[T any](em *Emitter, kind string) *Topic[T] {
 	return &Topic[T]{kind: kind, em: em, framework: true}
 }
 
-// AppRunning 返回此 Emitter 的 app.running 通道。
-func (em *Emitter) AppRunning() *Topic[AppRunningEvent] { return em.topicAppRunning }
+// AppStarting 返回此 Emitter 的 app.starting 通道。
+func (em *Emitter) AppStarting() *Topic[AppStartingEvent] { return em.topicAppStarting }
 
-// UnitStart 返回此 Emitter 的 unit.start 通道。
-func (em *Emitter) UnitStart() *Topic[UnitStartEvent] { return em.unitStart }
+// UnitUpInvoking 返回此 Emitter 的 unit.up_invoking 通道。
+func (em *Emitter) UnitUpInvoking() *Topic[UnitUpInvokingEvent] { return em.topicUnitUpInvoking }
 
-// UnitExit 返回此 Emitter 的 unit.exit 通道。
-func (em *Emitter) UnitExit() *Topic[UnitExitEvent] { return em.unitExit }
+// UnitUpInvoked 返回此 Emitter 的 unit.up_invoked 通道。
+func (em *Emitter) UnitUpInvoked() *Topic[UnitUpInvokedEvent] { return em.topicUnitUpInvoked }
 
 // AppDraining 返回此 Emitter 的 app.draining 通道。
 func (em *Emitter) AppDraining() *Topic[AppDrainingEvent] { return em.topicAppDraining }
@@ -190,17 +194,17 @@ func (em *Emitter) AppDraining() *Topic[AppDrainingEvent] { return em.topicAppDr
 // AppStopping 返回此 Emitter 的 app.stopping 通道。
 func (em *Emitter) AppStopping() *Topic[AppStoppingEvent] { return em.topicAppStopping }
 
-// UnitShutdown 返回此 Emitter 的 unit.shutdown 通道。
-func (em *Emitter) UnitShutdown() *Topic[UnitShutdownEvent] { return em.topicUnitShutdown }
+// UnitDownInvoking 返回此 Emitter 的 unit.down_invoking 通道。
+func (em *Emitter) UnitDownInvoking() *Topic[UnitDownInvokingEvent] { return em.topicUnitDownInvoking }
 
-// UnitShutdownDone 返回此 Emitter 的 unit.shutdown_done 通道。
-func (em *Emitter) UnitShutdownDone() *Topic[UnitShutdownDoneEvent] { return em.topicShutdownDone }
+// UnitDownInvoked 返回此 Emitter 的 unit.down_invoked 通道。
+func (em *Emitter) UnitDownInvoked() *Topic[UnitDownInvokedEvent] { return em.topicUnitDownInvoked }
 
 // AppClosing 返回此 Emitter 的 app.closing 通道。
 func (em *Emitter) AppClosing() *Topic[AppClosingEvent] { return em.topicAppClosing }
 
-// AppExited 返回此 Emitter 的 app.exited 通道。
-func (em *Emitter) AppExited() *Topic[AppExitedEvent] { return em.topicAppExited }
+// AppStopped 返回此 Emitter 的 app.stopped 通道。
+func (em *Emitter) AppStopped() *Topic[AppStoppedEvent] { return em.topicAppStopped }
 
 // adopt 让 Run 接手 Emitter、更新日志出口。同一个 Emitter 只能被 Run 接手一次。
 func (em *Emitter) adopt(logger *slog.Logger) error {
@@ -313,7 +317,7 @@ func (em *Emitter) finishLocked() {
 	}
 }
 
-// settle 等到队列排空且没有回调在执行。AppExited 封口后调用，保证 Run 返回后无回调运行。
+// settle 等到队列排空且没有回调在执行。AppStopped 封口后调用，保证 Run 返回后无回调运行。
 func (em *Emitter) settle() {
 	for {
 		em.mu.Lock()
@@ -354,19 +358,19 @@ func (em *Emitter) out() *slog.Logger {
 
 // —— 框架生命周期发布：Run 是唯一调用方，所有事件都传同一个 run-scoped eventCtx ——
 
-func (em *Emitter) appRunning(ctx context.Context) {
-	publish(em, em.topicAppRunning, func() { em.log(em.topicAppRunning.kind, "", nil) }, false, ctx,
-		func(at time.Time) AppRunningEvent { return AppRunningEvent{Time: at} })
+func (em *Emitter) appStarting(ctx context.Context) {
+	publish(em, em.topicAppStarting, func() { em.log(em.topicAppStarting.kind, "", nil) }, false, ctx,
+		func(at time.Time) AppStartingEvent { return AppStartingEvent{Time: at} })
 }
 
-func (em *Emitter) unitStartEvent(ctx context.Context, unit string) {
-	publish(em, em.unitStart, func() { em.log(em.unitStart.kind, unit, nil) }, false, ctx,
-		func(at time.Time) UnitStartEvent { return UnitStartEvent{Time: at, Unit: unit} })
+func (em *Emitter) unitUpInvoking(ctx context.Context, unit string) {
+	publish(em, em.topicUnitUpInvoking, func() { em.log(em.topicUnitUpInvoking.kind, unit, nil) }, false, ctx,
+		func(at time.Time) UnitUpInvokingEvent { return UnitUpInvokingEvent{Time: at, Unit: unit} })
 }
 
-func (em *Emitter) unitExitEvent(ctx context.Context, unit string, err error) {
-	publish(em, em.unitExit, func() { em.log(em.unitExit.kind, unit, err) }, false, ctx,
-		func(at time.Time) UnitExitEvent { return UnitExitEvent{Time: at, Unit: unit, Err: err} })
+func (em *Emitter) unitUpInvoked(ctx context.Context, unit string, err error) {
+	publish(em, em.topicUnitUpInvoked, func() { em.log(em.topicUnitUpInvoked.kind, unit, err) }, false, ctx,
+		func(at time.Time) UnitUpInvokedEvent { return UnitUpInvokedEvent{Time: at, Unit: unit, Err: err} })
 }
 
 func (em *Emitter) appDraining(ctx context.Context) {
@@ -379,15 +383,15 @@ func (em *Emitter) appStopping(ctx context.Context) {
 		func(at time.Time) AppStoppingEvent { return AppStoppingEvent{Time: at} })
 }
 
-func (em *Emitter) unitShutdown(ctx context.Context, unit string) {
-	publish(em, em.topicUnitShutdown, func() { em.log(em.topicUnitShutdown.kind, unit, nil) }, false, ctx,
-		func(at time.Time) UnitShutdownEvent { return UnitShutdownEvent{Time: at, Unit: unit} })
+func (em *Emitter) unitDownInvoking(ctx context.Context, unit string) {
+	publish(em, em.topicUnitDownInvoking, func() { em.log(em.topicUnitDownInvoking.kind, unit, nil) }, false, ctx,
+		func(at time.Time) UnitDownInvokingEvent { return UnitDownInvokingEvent{Time: at, Unit: unit} })
 }
 
-func (em *Emitter) unitShutdownDone(ctx context.Context, unit string, err error) {
-	publish(em, em.topicShutdownDone, func() { em.log(em.topicShutdownDone.kind, unit, err) }, false, ctx,
-		func(at time.Time) UnitShutdownDoneEvent {
-			return UnitShutdownDoneEvent{Time: at, Unit: unit, Err: err}
+func (em *Emitter) unitDownInvoked(ctx context.Context, unit string, err error) {
+	publish(em, em.topicUnitDownInvoked, func() { em.log(em.topicUnitDownInvoked.kind, unit, err) }, false, ctx,
+		func(at time.Time) UnitDownInvokedEvent {
+			return UnitDownInvokedEvent{Time: at, Unit: unit, Err: err}
 		})
 }
 
@@ -396,9 +400,9 @@ func (em *Emitter) appClosing(ctx context.Context) {
 		func(at time.Time) AppClosingEvent { return AppClosingEvent{Time: at} })
 }
 
-func (em *Emitter) appExited(ctx context.Context, err error) {
-	publish(em, em.topicAppExited, func() { em.log(em.topicAppExited.kind, "", err) }, true, ctx,
-		func(at time.Time) AppExitedEvent { return AppExitedEvent{Time: at, Err: err} })
+func (em *Emitter) appStopped(ctx context.Context, err error) {
+	publish(em, em.topicAppStopped, func() { em.log(em.topicAppStopped.kind, "", err) }, true, ctx,
+		func(at time.Time) AppStoppedEvent { return AppStoppedEvent{Time: at, Err: err} })
 	em.settle()
 }
 

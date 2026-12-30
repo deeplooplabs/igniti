@@ -97,19 +97,19 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	if o.health != nil {
 		o.health.setRunning()
 	}
-	em.appRunning(eventCtx)
+	em.appStarting(eventCtx)
 
-	// —— 阶段 0：并发启动全部 unit（UnitStart 在主 goroutine 按序同步发出）——
+	// —— 阶段 0：并发启动全部 unit（unit.up_invoking 在主 goroutine 按序同步发出）——
 	results := make(chan outcome, len(units))
 	for i := range units {
-		em.unitStartEvent(eventCtx, labels[i])
+		em.unitUpInvoking(eventCtx, labels[i])
 	}
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeUp(u, workCtx, labels[i])
 			// 在 Up 刚返回时采样 workCtx 是否已被框架取消，用于后续精确归一化。
 			canceled := workCtx.Err() != nil
-			em.unitExitEvent(eventCtx, labels[i], err)
+			em.unitUpInvoked(eventCtx, labels[i], err)
 			results <- outcome{idx: i, err: err, ctxCanceled: canceled}
 		}(i, u)
 	}
@@ -174,9 +174,9 @@ wait:
 	}
 	cancelWork(cause)
 
-	// UnitShutdown 在主 goroutine 按序同步发出，保证先于任何实际 Down 调用。
+	// unit.down_invoking 在主 goroutine 按序同步发出，保证先于任何实际 Down 调用。
 	for i := range units {
-		em.unitShutdown(eventCtx, labels[i])
+		em.unitDownInvoking(eventCtx, labels[i])
 	}
 	// Down 结果统一经带缓冲 channel 交主 goroutine 写 shutdownErrs（与 runErrs 机制一致）：
 	// 预算到期被放弃等待的迟到 Down goroutine 只向有缓冲 channel 发送（容量 len(units) 保证绝不阻塞），
@@ -190,7 +190,7 @@ wait:
 	for i, u := range units {
 		go func(i int, u Unit) {
 			err := safeDown(u, stopCtx, labels[i])
-			em.unitShutdownDone(eventCtx, labels[i], err)
+			em.unitDownInvoked(eventCtx, labels[i], err)
 			shutdownDone <- shutdownOutcome{idx: i, err: err}
 		}(i, u)
 	}
@@ -248,7 +248,7 @@ collect:
 	// —— 阶段 5：归一化 + 聚合 ——
 	err := buildResult(trigger, triggerIdx, triggerErr, runErrs, runCanceled, shutdownErrs, closeErrs,
 		pending, len(units)-shutdownFinished, sigCtx)
-	em.appExited(eventCtx, err)
+	em.appStopped(eventCtx, err)
 	return err
 }
 

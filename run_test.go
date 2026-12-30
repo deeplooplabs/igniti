@@ -457,11 +457,11 @@ func TestRun_EventsSequence(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("没有收到任何事件")
 	}
-	if kinds[0] != em.AppRunning().Kind() {
-		t.Errorf("首个事件 = %v, want app.running", kinds[0])
+	if kinds[0] != em.AppStarting().Kind() {
+		t.Errorf("首个事件 = %v, want app.starting", kinds[0])
 	}
-	if last := kinds[len(kinds)-1]; last != em.AppExited().Kind() {
-		t.Errorf("末个事件 = %v, want app.exited", last)
+	if last := kinds[len(kinds)-1]; last != em.AppStopped().Kind() {
+		t.Errorf("末个事件 = %v, want app.stopped", last)
 	}
 
 	idx := func(k string) int {
@@ -472,29 +472,29 @@ func TestRun_EventsSequence(t *testing.T) {
 		}
 		return -1
 	}
-	draining, stopping, closing, exited := idx(em.AppDraining().Kind()), idx(em.AppStopping().Kind()), idx(em.AppClosing().Kind()), idx(em.AppExited().Kind())
-	if draining < 0 || stopping < 0 || closing < 0 || exited < 0 {
+	draining, stopping, closing, stopped := idx(em.AppDraining().Kind()), idx(em.AppStopping().Kind()), idx(em.AppClosing().Kind()), idx(em.AppStopped().Kind())
+	if draining < 0 || stopping < 0 || closing < 0 || stopped < 0 {
 		t.Fatalf("缺少应用级事件：%v", kinds)
 	}
-	if !(draining < stopping && stopping < closing && closing < exited) {
-		t.Errorf("应用级事件顺序错误：draining=%d stopping=%d closing=%d exited=%d", draining, stopping, closing, exited)
+	if !(draining < stopping && stopping < closing && closing < stopped) {
+		t.Errorf("应用级事件顺序错误：draining=%d stopping=%d closing=%d stopped=%d", draining, stopping, closing, stopped)
 	}
 
-	starts := len(ignititest.Of(rec, em.UnitStart()))
-	exits := len(ignititest.Of(rec, em.UnitExit()))
-	shutdowns := len(ignititest.Of(rec, em.UnitShutdown()))
-	shutdownDone := len(ignititest.Of(rec, em.UnitShutdownDone()))
-	if starts != 2 || exits != 2 || shutdowns != 2 || shutdownDone != 2 {
-		t.Errorf("unit 级事件计数 start=%d exit=%d shutdown=%d shutdown_done=%d, want 各 2", starts, exits, shutdowns, shutdownDone)
+	nUpInvoking := len(ignititest.Of(rec, em.UnitUpInvoking()))
+	nUpInvoked := len(ignititest.Of(rec, em.UnitUpInvoked()))
+	nDownInvoking := len(ignititest.Of(rec, em.UnitDownInvoking()))
+	nDownInvoked := len(ignititest.Of(rec, em.UnitDownInvoked()))
+	if nUpInvoking != 2 || nUpInvoked != 2 || nDownInvoking != 2 || nDownInvoked != 2 {
+		t.Errorf("unit 级事件计数 up_invoking=%d up_invoked=%d down_invoking=%d down_invoked=%d, want 各 2", nUpInvoking, nUpInvoked, nDownInvoking, nDownInvoked)
 	}
 
-	// 顺序保证：所有 UnitStart 在 AppDraining 之前；所有 UnitShutdown 在 AppStopping 之后、AppClosing 之前。
+	// 顺序保证：所有 UnitUpInvoking 在 AppDraining 之前；所有 UnitDownInvoking 在 AppStopping 之后、AppClosing 之前。
 	for i, kind := range kinds {
-		if kind == em.UnitStart().Kind() && i > draining {
-			t.Errorf("UnitStart 出现在 AppDraining 之后")
+		if kind == em.UnitUpInvoking().Kind() && i > draining {
+			t.Errorf("UnitUpInvoking 出现在 AppDraining 之后")
 		}
-		if kind == em.UnitShutdown().Kind() && (i < stopping || i > closing) {
-			t.Errorf("UnitShutdown 出现在 [%d, %d] 区间之外：i=%d", stopping, closing, i)
+		if kind == em.UnitDownInvoking().Kind() && (i < stopping || i > closing) {
+			t.Errorf("UnitDownInvoking 出现在 [%d, %d] 区间之外：i=%d", stopping, closing, i)
 		}
 	}
 }
@@ -802,7 +802,7 @@ func TestRun_BudgetBoundaryNoFalseTimeout(t *testing.T) {
 	}
 }
 
-func TestRun_NoEventsAfterExited(t *testing.T) {
+func TestRun_NoEventsAfterStopped(t *testing.T) {
 	release := make(chan struct{})
 	runReturned := make(chan struct{})
 	u := igniti.UnitFunc(func(ctx context.Context) error {
@@ -832,18 +832,18 @@ func TestRun_NoEventsAfterExited(t *testing.T) {
 	}
 	all := rec.All()
 	kinds := rec.Kinds()
-	if len(all) == 0 || kinds[len(kinds)-1] != em.AppExited().Kind() {
-		t.Fatalf("Run 返回时最后一个事件应为 AppExited，实际 %v", kinds)
+	if len(all) == 0 || kinds[len(kinds)-1] != em.AppStopped().Kind() {
+		t.Fatalf("Run 返回时最后一个事件应为 AppStopped，实际 %v", kinds)
 	}
 	n := len(all)
 
-	close(release) // 释放卡死的 unit，它随后退出并尝试 emit UnitExit（应被封口丢弃）
+	close(release) // 释放卡死的 unit，它随后退出并尝试 emit UnitUpInvoked（应被封口丢弃）
 	<-runReturned
 	time.Sleep(50 * time.Millisecond)
 
 	after := rec.All()
 	afterKinds := rec.Kinds()
-	if len(after) != n || afterKinds[len(afterKinds)-1] != em.AppExited().Kind() {
+	if len(after) != n || afterKinds[len(afterKinds)-1] != em.AppStopped().Kind() {
 		t.Fatalf("Run 返回后 sink 不应再收到迟到事件：之前 %d 个，之后 %d 个，Kinds=%v", n, len(after), afterKinds)
 	}
 }
@@ -860,17 +860,21 @@ func TestRun_EmitterCallbacksSerializedAndGroupedOrder(t *testing.T) {
 		time.Sleep(10 * time.Microsecond) // 拉长回调占用时间，放大并发调用的可观测性
 		events = append(events, observedEvent{kind: kind, unit: unit})
 	}
-	em.AppRunning().Subscribe(func(context.Context, igniti.AppRunningEvent) { appendEvent(em.AppRunning().Kind(), "") })
-	em.UnitStart().Subscribe(func(_ context.Context, ev igniti.UnitStartEvent) { appendEvent(em.UnitStart().Kind(), ev.Unit) })
-	em.UnitExit().Subscribe(func(_ context.Context, ev igniti.UnitExitEvent) { appendEvent(em.UnitExit().Kind(), ev.Unit) })
+	em.AppStarting().Subscribe(func(context.Context, igniti.AppStartingEvent) { appendEvent(em.AppStarting().Kind(), "") })
+	em.UnitUpInvoking().Subscribe(func(_ context.Context, ev igniti.UnitUpInvokingEvent) {
+		appendEvent(em.UnitUpInvoking().Kind(), ev.Unit)
+	})
+	em.UnitUpInvoked().Subscribe(func(_ context.Context, ev igniti.UnitUpInvokedEvent) { appendEvent(em.UnitUpInvoked().Kind(), ev.Unit) })
 	em.AppDraining().Subscribe(func(context.Context, igniti.AppDrainingEvent) { appendEvent(em.AppDraining().Kind(), "") })
 	em.AppStopping().Subscribe(func(context.Context, igniti.AppStoppingEvent) { appendEvent(em.AppStopping().Kind(), "") })
-	em.UnitShutdown().Subscribe(func(_ context.Context, ev igniti.UnitShutdownEvent) { appendEvent(em.UnitShutdown().Kind(), ev.Unit) })
-	em.UnitShutdownDone().Subscribe(func(_ context.Context, ev igniti.UnitShutdownDoneEvent) {
-		appendEvent(em.UnitShutdownDone().Kind(), ev.Unit)
+	em.UnitDownInvoking().Subscribe(func(_ context.Context, ev igniti.UnitDownInvokingEvent) {
+		appendEvent(em.UnitDownInvoking().Kind(), ev.Unit)
+	})
+	em.UnitDownInvoked().Subscribe(func(_ context.Context, ev igniti.UnitDownInvokedEvent) {
+		appendEvent(em.UnitDownInvoked().Kind(), ev.Unit)
 	})
 	em.AppClosing().Subscribe(func(context.Context, igniti.AppClosingEvent) { appendEvent(em.AppClosing().Kind(), "") })
-	em.AppExited().Subscribe(func(context.Context, igniti.AppExitedEvent) { appendEvent(em.AppExited().Kind(), "") })
+	em.AppStopped().Subscribe(func(context.Context, igniti.AppStoppedEvent) { appendEvent(em.AppStopped().Kind(), "") })
 
 	units := make([]igniti.Unit, n)
 	for i := range units {
@@ -888,9 +892,9 @@ func TestRun_EmitterCallbacksSerializedAndGroupedOrder(t *testing.T) {
 		}
 		return out
 	}
-	// 全部自然完成时的分组顺序完全确定（组内并行的 UnitExit / UnitShutdownDone 彼此顺序不限）。
-	// 结构：AppRunning(1) + UnitStart(n) + UnitExit(n) + AppDraining(1) + AppStopping(1)
-	//      + UnitShutdown(n) + UnitShutdownDone(n) + AppClosing(1) + AppExited(1)  → 共 4n+5 个
+	// 全部自然完成时的分组顺序完全确定（组内并行的 UnitUpInvoked / UnitDownInvoked 彼此顺序不限）。
+	// 结构：AppStarting(1) + UnitUpInvoking(n) + UnitUpInvoked(n) + AppDraining(1) + AppStopping(1)
+	//      + UnitDownInvoking(n) + UnitDownInvoked(n) + AppClosing(1) + AppStopped(1)  → 共 4n+5 个
 	wantLen := 4*n + 5
 	if len(events) != wantLen {
 		t.Fatalf("事件总数 = %d, want %d", len(events), wantLen)
@@ -901,25 +905,25 @@ func TestRun_EmitterCallbacksSerializedAndGroupedOrder(t *testing.T) {
 			t.Fatalf("events[%d].kind = %v, want %v（序列：%v）", i, events[i].kind, want, kinds())
 		}
 	}
-	assertKind(0, em.AppRunning().Kind())
+	assertKind(0, em.AppStarting().Kind())
 	for i := 0; i < n; i++ {
-		assertKind(1+i, em.UnitStart().Kind())
+		assertKind(1+i, em.UnitUpInvoking().Kind())
 		if got, want := events[1+i].unit, fmt.Sprintf("u%02d", i); got != want {
-			t.Fatalf("UnitStart 顺序错：got %q, want %q", got, want)
+			t.Fatalf("UnitUpInvoking 顺序错：got %q, want %q", got, want)
 		}
-		assertKind(1+n+i, em.UnitExit().Kind())
+		assertKind(1+n+i, em.UnitUpInvoked().Kind())
 	}
 	assertKind(1+2*n, em.AppDraining().Kind())
 	assertKind(2+2*n, em.AppStopping().Kind())
 	for i := 0; i < n; i++ {
-		assertKind(3+2*n+i, em.UnitShutdown().Kind())
+		assertKind(3+2*n+i, em.UnitDownInvoking().Kind())
 		if got, want := events[3+2*n+i].unit, fmt.Sprintf("u%02d", i); got != want {
-			t.Fatalf("UnitShutdown 顺序错：got %q, want %q", got, want)
+			t.Fatalf("UnitDownInvoking 顺序错：got %q, want %q", got, want)
 		}
-		assertKind(3+3*n+i, em.UnitShutdownDone().Kind())
+		assertKind(3+3*n+i, em.UnitDownInvoked().Kind())
 	}
 	assertKind(3+4*n, em.AppClosing().Kind())
-	assertKind(4+4*n, em.AppExited().Kind())
+	assertKind(4+4*n, em.AppStopped().Kind())
 }
 func TestRun_NaturalCompletionRunsDrainFnsWithoutWindow(t *testing.T) {
 	var o order

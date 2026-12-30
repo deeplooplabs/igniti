@@ -204,21 +204,21 @@ func TestEventsWithIgnititest(t *testing.T) {
 		)
 	})
 
-	// 契约保证：app.running 第一个发出，随后主 goroutine 按 units 切片顺序同步发 unit.start。
+	// 契约保证：app.starting 第一个发出，随后主 goroutine 按 units 切片顺序同步发 unit.up_invoking。
 	// 订阅回调串行执行；Wait 到 3 条即可确定性断言。
 	rec.Wait(t, 2*time.Second, 3)
 	kinds := rec.Kinds()
-	if kinds[0] != em.AppRunning().Kind() {
-		t.Fatalf("first event kind = %v, want %s", kinds[0], em.AppRunning().Kind())
+	if kinds[0] != em.AppStarting().Kind() {
+		t.Fatalf("first event kind = %v, want %s", kinds[0], em.AppStarting().Kind())
 	}
-	starts := ignititest.Of(rec, em.UnitStart())
+	starts := ignititest.Of(rec, em.UnitUpInvoking())
 	if len(starts) < 2 {
-		t.Fatalf("unit.start events = %d, want at least 2", len(starts))
+		t.Fatalf("unit.up_invoking events = %d, want at least 2", len(starts))
 	}
 	if starts[0].Unit != "migrate" {
-		t.Fatalf("first unit.start = %+v, want migrate", starts[0])
+		t.Fatalf("first unit.up_invoking = %+v, want migrate", starts[0])
 	}
 	if starts[1].Unit != "worker" {
-		t.Fatalf("second unit.start = %+v, want worker", starts[1])
+		t.Fatalf("second unit.up_invoking = %+v, want worker", starts[1])
 	}
 }

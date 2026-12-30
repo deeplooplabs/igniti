@@ -62,11 +62,11 @@ func subscribeLifecycleLogs(em *igniti.Emitter, logger *slog.Logger) {
 	log := func(ctx context.Context, kind, unit string, err error) {
 		logger.DebugContext(ctx, "lifecycle", "kind", kind, "unit", unit, "err", err)
 	}
-	em.AppRunning().Subscribe(func(ctx context.Context, _ igniti.AppRunningEvent) {
-		log(ctx, em.AppRunning().Kind(), "", nil)
+	em.AppStarting().Subscribe(func(ctx context.Context, _ igniti.AppStartingEvent) {
+		log(ctx, em.AppStarting().Kind(), "", nil)
 	})
-	em.UnitStart().Subscribe(func(ctx context.Context, ev igniti.UnitStartEvent) {
-		log(ctx, em.UnitStart().Kind(), ev.Unit, nil)
+	em.UnitUpInvoking().Subscribe(func(ctx context.Context, ev igniti.UnitUpInvokingEvent) {
+		log(ctx, em.UnitUpInvoking().Kind(), ev.Unit, nil)
 	})
 	em.AppDraining().Subscribe(func(ctx context.Context, _ igniti.AppDrainingEvent) {
 		log(ctx, em.AppDraining().Kind(), "", nil)
@@ -74,17 +74,17 @@ func subscribeLifecycleLogs(em *igniti.Emitter, logger *slog.Logger) {
 	em.AppStopping().Subscribe(func(ctx context.Context, _ igniti.AppStoppingEvent) {
 		log(ctx, em.AppStopping().Kind(), "", nil)
 	})
-	em.UnitShutdown().Subscribe(func(ctx context.Context, ev igniti.UnitShutdownEvent) {
-		log(ctx, em.UnitShutdown().Kind(), ev.Unit, nil)
+	em.UnitDownInvoking().Subscribe(func(ctx context.Context, ev igniti.UnitDownInvokingEvent) {
+		log(ctx, em.UnitDownInvoking().Kind(), ev.Unit, nil)
 	})
-	em.UnitShutdownDone().Subscribe(func(ctx context.Context, ev igniti.UnitShutdownDoneEvent) {
-		log(ctx, em.UnitShutdownDone().Kind(), ev.Unit, ev.Err)
+	em.UnitDownInvoked().Subscribe(func(ctx context.Context, ev igniti.UnitDownInvokedEvent) {
+		log(ctx, em.UnitDownInvoked().Kind(), ev.Unit, ev.Err)
 	})
 	em.AppClosing().Subscribe(func(ctx context.Context, _ igniti.AppClosingEvent) {
 		log(ctx, em.AppClosing().Kind(), "", nil)
 	})
-	em.AppExited().Subscribe(func(ctx context.Context, ev igniti.AppExitedEvent) {
-		log(ctx, em.AppExited().Kind(), "", ev.Err)
+	em.AppStopped().Subscribe(func(ctx context.Context, ev igniti.AppStoppedEvent) {
+		log(ctx, em.AppStopped().Kind(), "", ev.Err)
 	})
 }
 
