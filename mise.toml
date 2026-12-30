@@ -20,3 +20,7 @@ run = "bash scripts/kafka-it.sh"
 [tasks.kafka-it-race]
 description = "Run Kafka integration tests with the race detector"
 run = "bash scripts/kafka-it.sh -race"
+
+[tasks.tag-modules]
+description = "Create and push one version tag for every release module"
+run = "bash scripts/tag-modules.sh"

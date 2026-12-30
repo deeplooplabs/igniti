@@ -106,6 +106,8 @@ mise run doc-check
 
 各模块分别发布版本。新增或调整对仓库其他模块的依赖时，可能还需要更新 workspace 中的本地替换规则以便联调。详见 [README.md 的安装说明](README.md#install)。
 
+核心与 contrib 可发布模块的统一 tag 使用 `mise run tag-modules -- X.Y.Z`；请在干净提交推送到对应 upstream 后运行。追加 `--dry-run` 可预览标签。`_examples/` 下的独立演示模块不打发行 tag。
+
 ## 提交变更
 
 发起 Pull Request 前：

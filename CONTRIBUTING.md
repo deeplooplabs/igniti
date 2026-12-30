@@ -106,6 +106,8 @@ Every directory containing a `go.mod` is an independent Go module, and module pa
 
 Modules are released independently. A change that adds or changes a dependency on another repository module may also require updating workspace replacements for local testing. See the installation notes in [README.md](README.md#install).
 
+Create and atomically push the core and contrib release tags from a clean, pushed commit with `mise run tag-modules -- X.Y.Z`; append `--dry-run` to preview them. Standalone demo modules under `_examples/` are intentionally not release-tagged.
+
 ## Submitting a change
 
 Before opening a pull request:
