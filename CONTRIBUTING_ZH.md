@@ -14,7 +14,7 @@
 
 所需工具：
 
-- Go 1.25 或更高版本。
+- mise：安装 `mise.toml` 固定的 Go 版本，并提供项目常用任务。
 - Bash。Windows 用户可使用 Git Bash 或 WSL。
 - 仅运行真实 Kafka 集成测试时需要 Docker。
 
@@ -23,9 +23,10 @@
 ```bash
 git clone https://github.com/deeplooplabs/igniti.git
 cd igniti
+mise install
 ```
 
-根目录的 `go.work` 用于本地联调仓库内模块，不会改变下游用户的模块依赖要求。
+`mise install` 会为本仓库安装 Go 1.25.0。根目录的 `go.work` 用于本地联调仓库内模块，不会改变下游用户的模块依赖要求。
 
 ## 仓库结构
 
@@ -41,18 +42,18 @@ cd igniti
 
 ## 构建与测试
 
-在仓库根目录运行全库测试脚本：
+在仓库根目录运行全库测试任务：
 
 ```bash
-bash scripts/test.sh
+mise run test
 ```
 
-脚本会发现所有含 `go.mod` 的目录，检查它们是否列在根 workspace 中，在每个模块内运行 `go test ./...`，并对可脱离本地未发布模块构建的模块执行 `GOWORK=off go build`。某个模块失败不会中断整轮测试，脚本会在最后汇总结果。
+该任务会调用 `scripts/test.sh`：发现所有含 `go.mod` 的目录，检查它们是否列在根 workspace 中，在每个模块内运行 `go test ./...`，并对可脱离本地未发布模块构建的模块执行 `GOWORK=off go build`。某个模块失败不会中断整轮测试，脚本会在最后汇总结果。
 
 在条件允许时，尤其是涉及并发或生命周期的改动，请同时运行竞态检测：
 
 ```bash
-bash scripts/test.sh -race
+mise run test-race
 ```
 
 只在仓库根目录执行 `go test ./...` 不能替代该脚本：Go 不会跨越嵌套 module 边界，也会忽略名称以下划线开头的目录。
@@ -62,8 +63,10 @@ bash scripts/test.sh -race
 真实 Kafka 集成测试需要 Docker。辅助脚本会在需要时启动单节点 Apache Kafka 3.8.1 KRaft 容器，等待端口就绪，运行集成测试，并在退出时删除由脚本创建的容器：
 
 ```bash
-bash scripts/kafka-it.sh -race
+mise run kafka-it-race
 ```
+
+不运行竞态检测时，使用 `mise run kafka-it`。
 
 可通过 `KAFKA_IT_PORT` 修改宿主机端口（默认 `19092`）。设置 `KAFKA_IT_KEEP=1` 可在测试结束后保留脚本创建的容器。如果脚本预期名称的容器已在运行，则会复用它。
 
@@ -72,7 +75,7 @@ bash scripts/kafka-it.sh -race
 修改包含 API 引用的 Markdown 后，运行文档符号检查：
 
 ```bash
-bash scripts/doc-check.sh "$PWD/README.md" "$PWD/README_ZH.md" "$PWD/CONTRIBUTING.md" "$PWD/CONTRIBUTING_ZH.md"
+mise run doc-check
 ```
 
 脚本还会检查默认文档集合。它验证部分反引号中的项目符号引用，但不会检查 Markdown 链接、正文事实或代码示例；这些内容仍需单独复核。

@@ -1,0 +1,22 @@
+[tools]
+go = "1.25.0"
+
+[tasks.test]
+description = "Test every Go module and run standalone build checks"
+run = "bash scripts/test.sh"
+
+[tasks.test-race]
+description = "Run the full test suite with the race detector"
+run = "bash scripts/test.sh -race"
+
+[tasks.doc-check]
+description = "Check documented references to exported project symbols"
+run = "bash scripts/doc-check.sh"
+
+[tasks.kafka-it]
+description = "Run Kafka integration tests with Docker"
+run = "bash scripts/kafka-it.sh"
+
+[tasks.kafka-it-race]
+description = "Run Kafka integration tests with the race detector"
+run = "bash scripts/kafka-it.sh -race"

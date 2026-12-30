@@ -127,11 +127,12 @@ Some in-depth design documents are currently maintained in Chinese.
 
 ## Test
 
-This is a multi-module repository. A root-level `go test ./...` does not cover nested modules or the examples. From the repository root, use:
+This is a multi-module repository. A root-level `go test ./...` does not cover nested modules or the examples. The `mise.toml` pins Go 1.25.0 and provides these root-level tasks:
 
 ```bash
-bash scripts/test.sh
-bash scripts/test.sh -race
+mise install
+mise run test
+mise run test-race
 ```
 
 For the Docker-backed Kafka integration tests, see [`CONTRIBUTING.md`](CONTRIBUTING.md#kafka-integration-tests). Windows users can run these Bash scripts through Git Bash or WSL.

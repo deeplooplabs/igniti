@@ -127,11 +127,12 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 
 ## 测试
 
-这是一个多模块仓库。在根目录执行 `go test ./...` 不会覆盖嵌套模块和示例。请在仓库根目录运行：
+这是一个多模块仓库。在根目录执行 `go test ./...` 不会覆盖嵌套模块和示例。`mise.toml` 固定 Go 1.25.0，并提供以下根目录任务：
 
 ```bash
-bash scripts/test.sh
-bash scripts/test.sh -race
+mise install
+mise run test
+mise run test-race
 ```
 
 Docker 支持的 Kafka 集成测试见 [`CONTRIBUTING_ZH.md`](CONTRIBUTING_ZH.md#kafka-集成测试)。Windows 用户可通过 Git Bash 或 WSL 运行这些 Bash 脚本。

@@ -14,7 +14,7 @@ Thank you for considering a contribution. Bug reports, code, tests, and document
 
 Prerequisites:
 
-- Go 1.25 or later.
+- mise, which installs the Go version pinned in `mise.toml` and provides common project tasks.
 - Bash. On Windows, use Git Bash or WSL.
 - Docker only when running the real Kafka integration tests.
 
@@ -23,9 +23,10 @@ Clone the repository and work from its root or from an individual module directo
 ```bash
 git clone https://github.com/deeplooplabs/igniti.git
 cd igniti
+mise install
 ```
 
-The root `go.work` connects the repository's modules for local development. It does not change module requirements for downstream users.
+`mise install` installs Go 1.25.0 for this repository. The root `go.work` connects the repository's modules for local development. It does not change module requirements for downstream users.
 
 ## Repository layout
 
@@ -41,18 +42,18 @@ The root `go.work` connects the repository's modules for local development. It d
 
 ## Build and test
 
-Run the repository test script from the root:
+Run the repository test task from the root:
 
 ```bash
-bash scripts/test.sh
+mise run test
 ```
 
-The script discovers directories containing `go.mod`, verifies that each is listed in the root workspace, runs `go test ./...` in every module, and runs `GOWORK=off go build` for modules that can be built independently of local unpublished modules. It continues after a module failure and reports a summary at the end.
+The task invokes `scripts/test.sh`, which discovers directories containing `go.mod`, verifies that each is listed in the root workspace, runs `go test ./...` in every module, and runs `GOWORK=off go build` for modules that can be built independently of local unpublished modules. It continues after a module failure and reports a summary at the end.
 
 Run the same suite with the race detector when practical, especially for concurrency or lifecycle changes:
 
 ```bash
-bash scripts/test.sh -race
+mise run test-race
 ```
 
 A root-level `go test ./...` is not a substitute: Go does not cross nested module boundaries, and it ignores directories whose names begin with `_`.
@@ -62,8 +63,10 @@ A root-level `go test ./...` is not a substitute: Go does not cross nested modul
 Kafka integration tests require Docker. The helper starts a single-node Apache Kafka 3.8.1 KRaft container when needed, waits for its port, runs the integration tests, and removes a container it created when the script exits:
 
 ```bash
-bash scripts/kafka-it.sh -race
+mise run kafka-it-race
 ```
+
+Use `mise run kafka-it` to run the same integration tests without the race detector.
 
 Use `KAFKA_IT_PORT` to change the host port (default `19092`). Set `KAFKA_IT_KEEP=1` to keep a container created by the script after the test run. A running container with the helper's expected name is reused.
 
@@ -72,7 +75,7 @@ Use `KAFKA_IT_PORT` to change the host port (default `19092`). Set `KAFKA_IT_KEE
 Run the documentation symbol check after changing Markdown that contains API references:
 
 ```bash
-bash scripts/doc-check.sh "$PWD/README.md" "$PWD/README_ZH.md" "$PWD/CONTRIBUTING.md" "$PWD/CONTRIBUTING_ZH.md"
+mise run doc-check
 ```
 
 The script also checks its default documentation set. It verifies selected backticked references to project symbols; it does not validate Markdown links, prose accuracy, or code examples. Review those separately.
