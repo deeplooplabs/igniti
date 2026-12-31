@@ -3,7 +3,7 @@ module github.com/deeplooplabs/orbit/contrib/telemetry
 go 1.25.0
 
 require (
-	github.com/deeplooplabs/orbit v0.4.0
+	github.com/deeplooplabs/orbit v0.5.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.20.1
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.22.0

@@ -3,7 +3,7 @@ module github.com/deeplooplabs/orbit/contrib/web/otel
 go 1.25.0
 
 require (
-	github.com/deeplooplabs/orbit/contrib/web v0.4.0
+	github.com/deeplooplabs/orbit/contrib/web v0.5.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.71.0
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/metric v1.46.0
@@ -14,8 +14,8 @@ require (
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/deeplooplabs/orbit v0.4.0 // indirect
-	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0 // indirect
+	github.com/deeplooplabs/orbit v0.5.0 // indirect
+	github.com/deeplooplabs/orbit/contrib/builtin v0.5.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

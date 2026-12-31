@@ -3,13 +3,13 @@ module github.com/deeplooplabs/orbit/_examples/production
 go 1.25
 
 require (
-	github.com/deeplooplabs/orbit v0.4.0
-	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0
-	github.com/deeplooplabs/orbit/contrib/config v0.4.0
-	github.com/deeplooplabs/orbit/contrib/messaging v0.4.0
-	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.4.1
-	github.com/deeplooplabs/orbit/contrib/sql v0.4.0
-	github.com/deeplooplabs/orbit/contrib/web v0.4.0
+	github.com/deeplooplabs/orbit v0.5.0
+	github.com/deeplooplabs/orbit/contrib/builtin v0.5.0
+	github.com/deeplooplabs/orbit/contrib/config v0.5.0
+	github.com/deeplooplabs/orbit/contrib/messaging v0.5.0
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.5.0
+	github.com/deeplooplabs/orbit/contrib/sql v0.5.0
+	github.com/deeplooplabs/orbit/contrib/web v0.5.0
 	github.com/google/wire v0.7.0
 	github.com/jackc/pgx/v5 v5.7.5
 )

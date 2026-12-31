@@ -39,25 +39,24 @@ use (
 )
 
 replace (
-	github.com/deeplooplabs/orbit v0.4.0 => .
-	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0 => ./contrib/builtin
-	github.com/deeplooplabs/orbit/contrib/cluster v0.4.0 => ./contrib/cluster
-	github.com/deeplooplabs/orbit/contrib/config v0.4.0 => ./contrib/config
-	github.com/deeplooplabs/orbit/contrib/grpc v0.4.0 => ./contrib/grpc
-	github.com/deeplooplabs/orbit/contrib/grpc/otel v0.4.0 => ./contrib/grpc/otel
-	github.com/deeplooplabs/orbit/contrib/log/zap v0.4.0 => ./contrib/log/zap
-	github.com/deeplooplabs/orbit/contrib/log/zerolog v0.4.0 => ./contrib/log/zerolog
-	github.com/deeplooplabs/orbit/contrib/messaging v0.4.0 => ./contrib/messaging
-	github.com/deeplooplabs/orbit/contrib/messaging/otel v0.4.0 => ./contrib/messaging/otel
-	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.4.0 => ./contrib/messaging/kafka
-	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.4.1 => ./contrib/messaging/kafka
-	github.com/deeplooplabs/orbit/contrib/messaging/topicbridge v0.4.0 => ./contrib/messaging/topicbridge
-	github.com/deeplooplabs/orbit/contrib/telemetry v0.4.0 => ./contrib/telemetry
-	github.com/deeplooplabs/orbit/contrib/registry v0.4.0 => ./contrib/registry
-	github.com/deeplooplabs/orbit/contrib/registry/redis v0.4.0 => ./contrib/registry/redis
-	github.com/deeplooplabs/orbit/contrib/schedule v0.4.0 => ./contrib/schedule
-	github.com/deeplooplabs/orbit/contrib/sql v0.4.0 => ./contrib/sql
-	github.com/deeplooplabs/orbit/contrib/sql/otel v0.4.0 => ./contrib/sql/otel
-	github.com/deeplooplabs/orbit/contrib/web v0.4.0 => ./contrib/web
-	github.com/deeplooplabs/orbit/contrib/web/otel v0.4.0 => ./contrib/web/otel
+	github.com/deeplooplabs/orbit v0.5.0 => .
+	github.com/deeplooplabs/orbit/contrib/builtin v0.5.0 => ./contrib/builtin
+	github.com/deeplooplabs/orbit/contrib/cluster v0.5.0 => ./contrib/cluster
+	github.com/deeplooplabs/orbit/contrib/config v0.5.0 => ./contrib/config
+	github.com/deeplooplabs/orbit/contrib/grpc v0.5.0 => ./contrib/grpc
+	github.com/deeplooplabs/orbit/contrib/grpc/otel v0.5.0 => ./contrib/grpc/otel
+	github.com/deeplooplabs/orbit/contrib/log/zap v0.5.0 => ./contrib/log/zap
+	github.com/deeplooplabs/orbit/contrib/log/zerolog v0.5.0 => ./contrib/log/zerolog
+	github.com/deeplooplabs/orbit/contrib/messaging v0.5.0 => ./contrib/messaging
+	github.com/deeplooplabs/orbit/contrib/messaging/otel v0.5.0 => ./contrib/messaging/otel
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.5.0 => ./contrib/messaging/kafka
+	github.com/deeplooplabs/orbit/contrib/messaging/topicbridge v0.5.0 => ./contrib/messaging/topicbridge
+	github.com/deeplooplabs/orbit/contrib/telemetry v0.5.0 => ./contrib/telemetry
+	github.com/deeplooplabs/orbit/contrib/registry v0.5.0 => ./contrib/registry
+	github.com/deeplooplabs/orbit/contrib/registry/redis v0.5.0 => ./contrib/registry/redis
+	github.com/deeplooplabs/orbit/contrib/schedule v0.5.0 => ./contrib/schedule
+	github.com/deeplooplabs/orbit/contrib/sql v0.5.0 => ./contrib/sql
+	github.com/deeplooplabs/orbit/contrib/sql/otel v0.5.0 => ./contrib/sql/otel
+	github.com/deeplooplabs/orbit/contrib/web v0.5.0 => ./contrib/web
+	github.com/deeplooplabs/orbit/contrib/web/otel v0.5.0 => ./contrib/web/otel
 )
