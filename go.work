@@ -14,7 +14,7 @@ use (
 	./_examples/messaging
 	./_examples/observability
 	./_examples/messaging-kafka
-	./_examples/production
+	./_examples/clean-arch
 	./_examples/schedule
 	./_examples/testing
 	./contrib/builtin

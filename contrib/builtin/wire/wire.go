@@ -32,7 +32,7 @@
 //		return nil, nil, nil
 //	}
 //
-// 完整的可运行示例见仓库的 _examples/production（DDD/Clean 分层 + Wire 装配）。
+// 完整的可运行示例见仓库的 _examples/clean-arch（DDD/Clean 分层 + Wire 装配）。
 package wire
 
 import (

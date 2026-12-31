@@ -468,7 +468,7 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
 ├─ scripts/            test.sh：逐 module 跑测试（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）；
 │                      kafka-it.sh：真实 Kafka 集成测试；doc-check.sh：文档标识符核对
 ├─ _examples/          常见场景示例：web/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/
-│                      observability/ production/ testing/（10 个；每个子目录各自独立 go.mod，
+│                      observability/ clean-arch/ testing/（10 个；每个子目录各自独立 go.mod，
 │                      module path == 目录路径，只 require 自己用到的模块；
 │                      _ 前缀使根 module ./... 天然忽略它们，scripts/test.sh 自动发现并逐模块测试）
 └─ contrib/

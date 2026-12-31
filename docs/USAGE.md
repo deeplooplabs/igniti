@@ -131,7 +131,7 @@ func run(
 
 `web.Chain` applies the first middleware as the outermost layer. Do not wrap streaming, SSE, or WebSocket handlers with `web.Timeout`; that helper buffers the response. The `defer` on the listener is only a fallback for early returns; during normal operation the HTTP unit shuts the server down.
 
-This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`production` example](../_examples/production/README.md) shows that layout end to end: [Wire](https://github.com/google/wire) builds the dependency graph, while the units, checks, and closers are still listed explicitly at the composition point.
+This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`clean-arch` example](../_examples/clean-arch/README.md) shows that layout end to end: [Wire](https://github.com/google/wire) builds the dependency graph, while the units, checks, and closers are still listed explicitly at the composition point.
 
 ### Health and probes
 
@@ -225,5 +225,5 @@ Use `orbittest.Logger(t)` for test-scoped logs and `orbittest.RecordLifecycle(em
 - Read [core design](DESIGN.md) for precise lifecycle and cancellation contracts.
 - Read [configuration](CONFIG.md) for `contrib/config`.
 - Read [messaging](MESSAGING.md) for publisher, subscription, retry, and Kafka patterns.
-- See the [production example](../_examples/production/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka with Wire-generated wiring.
+- See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka with Wire-generated wiring.
 - Read [contributing and development](../CONTRIBUTING.md) before changing this repository.

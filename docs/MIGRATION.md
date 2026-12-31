@@ -300,7 +300,7 @@ func run(ctx context.Context) error {
 - wire 以 `tool` 指令声明在示例的 `go.mod` 里，用 `go tool wire ./...` 重新生成，生成物要提交。不要用 `go generate`：Wire 写进生成物的指令带 `-mod=mod`，在 go.work 下会报错。
 - 只有一个 `func()` cleanup、又想让它进关停阶段的资源，用 `contrib/builtin/wire` 的 `NewCleanup` 包成幂等 closer；资源本身就是带 ctx 的 `Closer` 时直接登记它。
 
-完整可运行的版本（DDD/Clean 分层 + Wire 装配 + PostgreSQL outbox + Kafka）见 [`_examples/production`](../_examples/production/README.md)。
+完整可运行的版本（DDD/Clean 分层 + Wire 装配 + PostgreSQL outbox + Kafka）见 [`_examples/clean-arch`](../_examples/clean-arch/README.md)。
 
 **为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。orbit 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。
 

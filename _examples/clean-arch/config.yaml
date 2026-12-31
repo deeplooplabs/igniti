@@ -1,0 +1,49 @@
+# 生产形态示例的配置样例，与 config.go 里的 Default() 逐项一致（config_test.go 保证两者不漂移）。
+#
+#   CONFIG_FILE=config.yaml go run .
+#
+# 合并顺序：Default() < 本文件 < 环境变量（带 env tag 的键：HTTP_ADDR、SHUTDOWN_TIMEOUT）。
+# 未知的键会报错，拼错 key 不会静默失效。
+
+http:
+  addr: "127.0.0.1:18090"
+
+postgres:
+  driver: pgx
+  dsn: "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable"
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime: 30m
+
+# 每个端点以逻辑 topic 名（领域事件名）为键：代码、outbox 行、订阅里用的都是这个名字。
+# brokers 相同的端点共享一个集群连接。producer / consumer 按需至少配其一，块内字段就是
+# orbit 的 kafka 驱动自己的配置项，零值取驱动默认值。
+# 物理 topic 由运维预建（本目录见 docker-compose.yaml 的 init-topics），程序不会自己建。
+kafka:
+  order.created:
+    brokers: ["127.0.0.1:19093"]
+    client_id: orbit-example-clean-arch
+    topic: orders-v1
+    producer: {}
+    consumer:
+      group: order-worker
+  order.created.DLT:
+    brokers: ["127.0.0.1:19093"]
+    client_id: orbit-example-clean-arch
+    topic: orders-dlt-v1
+    producer: {}
+    consumer:
+      group: dlq-inspector
+
+outbox:
+  interval: 200ms
+  batch: 100
+
+consumer:
+  retry_attempts: 3
+  retry_delay: 50ms
+  concurrency: 4
+  inflight_timeout: 5s     # 关停时等在途消息处理完的排空窗口
+
+# 停机预算公式：inflight_timeout 5s + 关 Receiver 并提交位点 10s（messaging 默认）≤ 20s
+shutdown_timeout: 20s
