@@ -2,6 +2,7 @@ package otel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -119,6 +120,40 @@ func TestClientTransportInstrumentsRequests(t *testing.T) {
 		t.Fatalf("client span leaked query value: %s", serialized)
 	}
 }
+
+func TestClientTransportCloseIdleConnectionsPassesThrough(t *testing.T) {
+	ctx := context.Background()
+	tracerProvider := sdktrace.NewTracerProvider()
+	meterProvider := sdkmetric.NewMeterProvider()
+	t.Cleanup(func() {
+		_ = meterProvider.Shutdown(ctx)
+		_ = tracerProvider.Shutdown(ctx)
+	})
+	base := &closeCountingTransport{}
+	transport, err := NewTransport(Config{
+		TracerProvider: tracerProvider,
+		MeterProvider:  meterProvider,
+		Propagator:     propagation.TraceContext{},
+	}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closer, ok := transport.(interface{ CloseIdleConnections() })
+	if !ok {
+		t.Fatal("NewTransport result does not forward CloseIdleConnections")
+	}
+	closer.CloseIdleConnections()
+	if base.closeCalls != 1 {
+		t.Fatalf("base CloseIdleConnections calls = %d, want 1", base.closeCalls)
+	}
+}
+
+type closeCountingTransport struct{ closeCalls int }
+
+func (*closeCountingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unused")
+}
+func (t *closeCountingTransport) CloseIdleConnections() { t.closeCalls++ }
 
 func TestConstructorsRequireExplicitDependencies(t *testing.T) {
 	if _, err := NewServerMiddleware(Config{}); err == nil {

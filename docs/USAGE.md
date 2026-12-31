@@ -140,7 +140,32 @@ Register checks explicitly with `Health.Register`, then pass the same registry t
 
 Keep liveness independent of downstream dependencies so a dependency outage does not cause a restart loop. If not using `net/http`, call `Health.State`, `Health.Check`, or `Health.Report` from the transport-specific probe.
 
-## 5. Coordinate graceful shutdown and resource cleanup
+## 5. Call downstream services with standard clients
+
+The client packages keep standard library shapes: `contrib/web/client` returns a plain `*http.Client`, and `contrib/grpc/client` provides a unary interceptor for `grpc.NewClient`. Neither owns connection lifecycles — close idle HTTP connections or the `*grpc.ClientConn` yourself (a unit-owned client can `defer` inside `Up`; long-lived handles can be registered with `igniti.WithClosers`).
+
+Resilience is opt-in and needs two switches: a configured policy and a per-call `RetrySafe` marker in which the caller asserts that replaying this operation is safe.
+
+```go
+import webclient "github.com/deeplooplabs/igniti/contrib/web/client"
+
+// The base client is left untouched; only the returned clone gets the wrapped transport.
+httpClient, err := webclient.New(baseClient,
+	webclient.WithRetry(webclient.RetryPolicy{MaxAttempts: 3}),
+	webclient.WithCircuitBreaker(webclient.CircuitBreakerPolicy{
+		FailureThreshold: 5,
+		OpenDuration:     30 * time.Second,
+	}),
+)
+
+// Retry applies only to requests marked retry-safe: read-only calls, or writes
+// whose server side provides idempotency keys or deduplication.
+req = req.WithContext(webclient.RetrySafe(req.Context()))
+```
+
+Defaults: no retry, no circuit breaker. HTTP retries cover network errors and 502/503/504 (override with `RetryableStatusCodes`), replay request bodies only when `GetBody` can rebuild them, honor `Retry-After`, and never outlive the request context's deadline. gRPC retries cover `codes.Unavailable` for unary calls only — streams are never retried, and the interceptor should not be combined with a gRPC service-config retry policy for the same calls. Invalid policies fail at construction time instead of being clamped. See `contrib/web/client/README.md` and `contrib/grpc/client/README.md`; runnable wiring lives in the [grpc example](../_examples/grpc/README.md).
+
+## 6. Coordinate graceful shutdown and resource cleanup
 
 Shutdown has separate drain, stop, and close stages:
 
@@ -156,13 +181,13 @@ The `Up` context carries parent values but is detached from the parent's cancell
 
 `Run` returns `nil` after clean signal or ordinary parent cancellation. Unit failures and errors from `Down` or `Close` are aggregated. If the application owns signal handling, pass `igniti.WithSignals()` with no arguments to disable igniti's signal listener.
 
-## 6. Add observability only when needed
+## 7. Add observability only when needed
 
 Lifecycle events are logged through the configured logger by default. To subscribe to lifecycle events or add typed application events, create an `igniti.Emitter`, subscribe before `Run`, and pass it with `igniti.WithEmitter`. An emitter belongs to one `Run` and can be adopted only once.
 
 For OpenTelemetry, install `contrib/telemetry` and only the adapters the service uses. Configure providers explicitly, connect them to instrumentation, and close the providers after `Run` returns so lifecycle event handlers have finished before provider shutdown. See the [telemetry guide](../contrib/telemetry/README.md) and [observability example](../_examples/observability/README.md).
 
-## 7. Test a service without real signals or sleeps
+## 8. Test a service without real signals or sleeps
 
 Use `ignititest.Run` to run a service in a test and automatically cancel its parent context and wait for it during cleanup. Disable OS signal handling in tests with `igniti.WithSignals()`.
 

@@ -140,7 +140,31 @@ func run(
 
 存活探针应与下游依赖状态解耦，避免依赖故障触发重启风暴。如果不使用 `net/http`，可以在相应传输层探针中调用 `Health.State`、`Health.Check` 或 `Health.Report`。
 
-## 5. 协调优雅关停与资源清理
+## 5. 用标准客户端调用下游服务
+
+客户端包保持标准库形状：`contrib/web/client` 返回普通的 `*http.Client`，`contrib/grpc/client` 提供给 `grpc.NewClient` 使用的 unary interceptor。两者都不接管连接生命周期——HTTP 的空闲连接或 `*grpc.ClientConn` 由调用方关闭（Unit 独占的客户端可在 `Up` 内 `defer`；长生命周期句柄可经 `igniti.WithClosers` 注册）。
+
+韧性是显式 opt-in，且需要两个开关：配置策略 + 逐调用 `RetrySafe` 标记（由调用方声明这次操作可以安全重放）。
+
+```go
+import webclient "github.com/deeplooplabs/igniti/contrib/web/client"
+
+// base client 不被修改；只有返回的克隆装上了包装后的 transport。
+httpClient, err := webclient.New(baseClient,
+	webclient.WithRetry(webclient.RetryPolicy{MaxAttempts: 3}),
+	webclient.WithCircuitBreaker(webclient.CircuitBreakerPolicy{
+		FailureThreshold: 5,
+		OpenDuration:     30 * time.Second,
+	}),
+)
+
+// 重试只作用于被标记为 retry-safe 的请求：只读调用，或服务端有幂等键/去重保障的写操作。
+req = req.WithContext(webclient.RetrySafe(req.Context()))
+```
+
+默认不重试、不熔断。HTTP 重试覆盖网络错误与 502/503/504（可用 `RetryableStatusCodes` 覆盖），请求体只有在 `GetBody` 能重建时才会重放，遵循 `Retry-After`，且整个重试循环不越过请求 context 的 deadline。gRPC 重试只覆盖 unary 调用的 `codes.Unavailable`——流式永不重试，且不要与 gRPC service-config 的重试策略叠加在同一批调用上。非法策略在构造期报错，而不是静默钳制。详见 `contrib/web/client/README.md` 与 `contrib/grpc/client/README.md`；可运行接线见 [grpc 示例](../_examples/grpc/README.md)。
+
+## 6. 协调优雅关停与资源清理
 
 关停分为摘流、停止和关闭三个阶段：
 
@@ -156,13 +180,13 @@ func run(
 
 收到干净信号或普通父 context 取消时，`Run` 返回 `nil`。Unit 失败以及 `Down` 或 `Close` 的错误会聚合返回。如果应用自行管理 OS 信号，可传入不带参数的 `igniti.WithSignals()` 关闭框架的信号监听。
 
-## 6. 按需接入可观测性
+## 7. 按需接入可观测性
 
 生命周期事件默认通过配置的 logger 输出。若要订阅生命周期事件或发布带类型的应用事件，先创建 `igniti.Emitter` 并完成订阅，再通过 `igniti.WithEmitter` 交给 `Run`。一个 emitter 属于一次 `Run`，只能被接管一次。
 
 若使用 OpenTelemetry，安装 `contrib/telemetry` 以及应用实际需要的 adapter。显式配置 providers 并将其传给埋点组件；`Run` 返回后再关闭 providers，确保生命周期事件 handlers 已完成后再关闭 provider。详见 [telemetry 指南](../contrib/telemetry/README.md)和[可观测性示例](../_examples/observability/README.md)。
 
-## 7. 测试服务，避免真实信号和时间等待
+## 8. 测试服务，避免真实信号和时间等待
 
 用 `ignititest.Run` 在测试中运行服务；测试清理阶段会取消父 context 并等待服务退出。在测试中通过 `igniti.WithSignals()` 禁用 OS 信号监听。
 

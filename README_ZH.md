@@ -89,11 +89,13 @@ func main() {
 | 范围 | 模块与包 |
 |---|---|
 | 核心 | `igniti`、`ignititest` |
-| 标准库优先的扩展 | `contrib/builtin`、`contrib/web`、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
-| 可选集成 | `contrib/config`、`contrib/grpc`、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
+| 标准库优先的扩展 | `contrib/builtin`、`contrib/web`（含 `web/client`：opt-in 重试/熔断的 HTTP 客户端）、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
+| 可选集成 | `contrib/config`、`contrib/grpc`（含 `grpc/client`：opt-in 的 unary 重试/熔断 interceptor）、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
 | OpenTelemetry | `contrib/telemetry`、`contrib/web/otel`、`contrib/grpc/otel`、`contrib/sql/otel`、`contrib/messaging/otel`；`contrib/telemetry/slog` 是 telemetry 模块中的包 |
 
 Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 OpenTelemetry 全局 provider，也不会从环境变量读取 exporter 设置。详见[可观测性示例](_examples/observability/README.md)和[telemetry 包说明](contrib/telemetry/README.md)。
+
+客户端韧性严格 opt-in：不配置策略就不重试、不熔断；HTTP 请求与 unary RPC 还必须由调用方用 `client.RetrySafe` 显式标记可安全重放。两个包都返回或包装标准库类型（`*http.Client`、`grpc.NewClient` + interceptor），不接管连接生命周期。
 
 ## 示例
 
@@ -107,7 +109,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka 生产消费与位点处理 |
 | [`schedule`](_examples/schedule/) | 定时任务与基于可控时钟的确定性测试 |
 | [`ha`](_examples/ha/) | 服务注册与 leader election 模式 |
-| [`grpc`](_examples/grpc/) | gRPC 服务生命周期与优雅停止 |
+| [`grpc`](_examples/grpc/) | gRPC 服务生命周期、优雅停止与 opt-in 客户端韧性 |
 | [`observability`](_examples/observability/) | OpenTelemetry provider、生命周期事件与埋点适配器 |
 | [`testing`](_examples/testing/) | 生命周期测试辅助工具与测试模式 |
 

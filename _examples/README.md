@@ -12,7 +12,7 @@
 | [`messaging-kafka/`](./messaging-kafka/) | 真实 Kafka 生产消费、位点提交 | Docker（自带 `docker-compose.yaml`） | 显式 `kafka.Broker` 共享 Transport 与 `Ping`、`WithClosers(broker, pubs)` LIFO、topic 预建（驱动绝不主动建 topic）、连续前缀位点与停机 Flush（附真实 broker 集成测试） |
 | [`schedule/`](./schedule/) | 定时任务调度 | 无 | `Scheduler` 即 Unit、`Every` 与 `Cron`（5 段标准 cron / `@every`）、`WithExclusive` 防本机重入、`WithTaskTimeout`、`WithLock` 跨实例锁接缝、`clock.Fake` 确定性测试 |
 | [`ha/`](./ha/) | 高可用：服务注册摘流 + Leader 选举单活 | 无（内存后端演示接缝） | `registry.Registrar` + `WithDrain(reg.Deregister)` 先注销停心跳再传播、`cluster.Singleton` 任期退出后才换主不双跑、每任期新建 `Scheduler`、多 `igniti.Run` 共进程时统一管信号 |
-| [`grpc/`](./grpc/) | gRPC 服务与优雅关停 | 无 | `contrib/grpc`（`ignitigrpc.New`）、免 protoc 手写 `ServiceDesc` + codec、提前 `Listen` 与 Serve 前注册、`GracefulStop` 与预算耗尽强制 `Stop` 的两层契约 |
+| [`grpc/`](./grpc/) | gRPC 服务与优雅关停、客户端韧性 | 无 | `contrib/grpc`（`ignitigrpc.New`）、免 protoc 手写 `ServiceDesc` + codec、提前 `Listen` 与 Serve 前注册、`GracefulStop` 与预算耗尽强制 `Stop` 的两层契约、`contrib/grpc/client` 的显式 opt-in 重试/熔断 unary interceptor 与 `RetrySafe` 标记 |
 | [`observability/`](./observability/) | OpenTelemetry traces / metrics / logs | OTLP/HTTP collector | 显式 providers 与 propagator、HTTP server spans、slog trace/span 关联、Igniti lifecycle 观测、独立的 gRPC / SQL / messaging 适配器 |
 | [`testing/`](./testing/) | 测试范式专题 | 无 | `ignititest.Run` / `Logger` / `Events` 各自适用边界、`clock.Fake` 无 sleep 测试定时器、`httptest` 测探针、预期失败不用 `ignititest.Run`、`t.Parallel()` 无全局负担 |
 

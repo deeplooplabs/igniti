@@ -8,7 +8,7 @@
 go run .
 ```
 
-默认监听 `127.0.0.1:19095`，并内置一个每 600ms 调一次 `SayHello` 的演示客户端 Unit（`demo-client`）。按 `Ctrl+C` 观察优雅退出（客户端停发 → 服务端 `GracefulStop`）。
+默认监听 `127.0.0.1:19095`，并内置一个每 600ms 调一次 `SayHello` 的演示客户端 Unit（`demo-client`）。客户端经 `contrib/grpc/client` 的 `NewUnaryInterceptor` 挂上**显式 opt-in** 的重试/熔断（unary interceptor，breaker 在外层按一次逻辑调用计数；`SayHello` 只读幂等，才用 `RetrySafe` 标记可重放——写操作必须先有幂等键再标记）。按 `Ctrl+C` 观察优雅退出（客户端停发 → 服务端 `GracefulStop`）。
 
 ## 关于本示例为什么不需要 protoc
 

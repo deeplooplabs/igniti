@@ -46,7 +46,7 @@ func NewTransport(cfg Config, base http.RoundTripper) (http.RoundTripper, error)
 		return nil, err
 	}
 	instrumented := otelhttp.NewTransport(queryRestoringRoundTripper{next: base}, opts...)
-	return querySanitizingRoundTripper{next: instrumented}, nil
+	return querySanitizingRoundTripper{next: instrumented, idleCloser: base}, nil
 }
 
 type requestQueryKey struct{}
@@ -57,7 +57,14 @@ type requestQuery struct {
 }
 
 type querySanitizingRoundTripper struct {
-	next http.RoundTripper
+	next       http.RoundTripper
+	idleCloser http.RoundTripper
+}
+
+func (t querySanitizingRoundTripper) CloseIdleConnections() {
+	if closer, ok := t.idleCloser.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func (t querySanitizingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {

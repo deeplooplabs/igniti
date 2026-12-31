@@ -63,7 +63,7 @@ t2 := messaging.NewTopicMapping("order.created", "order-created-v1")  // 逻辑�
 - **每个逻辑 topic 在一个 `Subscriptions` 里只允许一条订阅**：重复 `Subscribe` 同一逻辑名报 `ErrDuplicateSubscription`；想换 handler 组合逻辑（例如一个入口分发多种处理）写在 handler 或中间件里，或由框架层外的普通函数组合。
 - **不同 Group 各自全量；同 Group 跨进程/跨实例竞争分担分区**（消费组原生语义，不在进程内发明一套"伪广播"）。
 - 广播/多份独立进度：用**不同 `Group`** 构造不同 `Receiver`，注册为不同逻辑 `TopicMapping`（如 `NewTopicMapping("order.billing", "order-created")` 与 `NewTopicMapping("order.audit", "order-created")`）。
-- **Kafka 的 `Group` 必须非空**：`client.NewReceiver` 在构造时直接报 `ErrGroupRequired`（`kafka-go` 空 `GroupID` 会走非消费组模式只读分区 0 静默漏其余分区，绝不拖到运行期才暴露）。memory 允许 `""` 作为普通组名，但跨驱动代码应始终显式使用非空 Group。
+- **Kafka 的 `Group` 必须非空**：`Broker.NewReceiver` 在构造时直接报 `ErrGroupRequired`（`kafka-go` 空 `GroupID` 会走非消费组模式只读分区 0 静默漏其余分区，绝不拖到运行期才暴露）。memory 允许 `""` 作为普通组名，但跨驱动代码应始终显式使用非空 Group。
 - **不支持运行中动态 `Subscribe` / 退订**：`Up` 后调用 `Subscribe` 返回 running 状态错误，`Down` 后返回包装 `ErrClosed` 的错误。配置在启动装配期一次固定（局部可推理）。
 
 ---
@@ -368,7 +368,7 @@ err = sm.Subscribe("order.protobuf", messaging.HandleTyped(protoMarshaler, handl
 |---|---|---|
 | `*kafka.Broker`（底层共享 `Transport` / `Dialer`） | **用户**在组装代码里创建 | 传给 `igniti.WithClosers(broker)`（或 `defer broker.Close(...)`）。`Broker.Close` 会兜底关掉所有还没关的派生句柄并释放 Transport 空闲连接 |
 | `Sender` 句柄（由 `broker.NewSender` 创建） | 交给 `Publishers` 后归 **`Publishers`** 所有 | `pm.Close(ctx)` 关闭全部 Sender（幂等并发安全；`WithClosers` 直接传 `pm` 即可）；**构造 `pm` 失败时 `NewPublishers` 已代关全部非 nil Sender，调用方不要再关** |
-| `Receiver` 句柄（由 `client.NewReceiver` 或 `broker.NewReceiver` 创建） | 交给 `Subscriptions` 后归 **`Subscriptions`** 所有 | 由 runner 在排空后逐条关闭（未 `Subscribe` 的也归 `Subscriptions` 关）。**不要再把这些 Receiver 单独注册进 `WithClosers`**（虽然句柄内部也做了幂等保护，但排空后关闭必须由 runner 控制时机） |
+| `Receiver` 句柄（由 `broker.NewReceiver` 创建，kafka 与 memory 驱动同形） | 交给 `Subscriptions` 后归 **`Subscriptions`** 所有 | 由 runner 在排空后逐条关闭（未 `Subscribe` 的也归 `Subscriptions` 关）。**不要再把这些 Receiver 单独注册进 `WithClosers`**（虽然句柄内部也做了幂等保护，但排空后关闭必须由 runner 控制时机） |
 | `memory.Broker` | **用户**在组装代码里创建 | `defer broker.Close(ctx)` 或 `igniti.WithClosers(broker)` |
 
 **`WithClosers` 顺序提醒（LIFO）**：把 `broker` 写在前面、`pm` 写在后面 → `igniti.WithClosers(broker, pm)`。LIFO 会先执行 `pm.Close`（先关 Sender/Writer），再执行 `broker.Close`（后关共享 Transport）——顺序刚好正确！（其实 `Sender.Close` 本身不关共享 Transport，但保持这个习惯更清晰。）

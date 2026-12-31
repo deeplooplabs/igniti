@@ -13,6 +13,7 @@ import (
 
 	"github.com/deeplooplabs/igniti"
 	ignitigrpc "github.com/deeplooplabs/igniti/contrib/grpc"
+	grpcclient "github.com/deeplooplabs/igniti/contrib/grpc/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -69,12 +70,30 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 	units := []igniti.Unit{grpcUnit}
 
 	// 3) 内置演示客户端也是一个普通 Unit（UnitFunc）：用 Up 内 defer 关闭 ClientConn（收尾只在 Up 内一处）。
+	// 韧性（重试/熔断）来自 contrib/grpc/client 的 unary interceptor，全部显式 opt-in：
+	// 不配置 policy 就是原生 gRPC 行为；SayHello 是只读幂等调用，才敢显式标记 RetrySafe
+	//（写操作必须先有幂等键/去重保障再标记，见 contrib/grpc/client 的 README）。
 	if cfg.SelfClient {
 		target := ln.Addr().String()
+		resilience, err := grpcclient.NewUnaryInterceptor(grpcclient.Config{
+			Retry: &grpcclient.RetryPolicy{
+				MaxAttempts:    3,
+				InitialBackoff: 100 * time.Millisecond,
+				MaxBackoff:     time.Second,
+			},
+			CircuitBreaker: &grpcclient.CircuitBreakerPolicy{
+				FailureThreshold: 5,
+				OpenDuration:     10 * time.Second,
+			},
+		})
+		if err != nil {
+			return err
+		}
 		units = append(units, igniti.Named("demo-client", igniti.UnitFunc(func(cctx context.Context) error {
 			conn, err := grpc.NewClient(target,
 				grpc.WithTransportCredentials(insecure.NewCredentials()),
 				grpc.WithDefaultCallOptions(grpc.ForceCodec(jsonCodec{})),
+				grpc.WithChainUnaryInterceptor(resilience),
 			)
 			if err != nil {
 				return err
@@ -88,7 +107,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, hooks Hooks, extr
 				case <-cctx.Done():
 					return nil
 				case <-ticker.C:
-					rctx, cancel := context.WithTimeout(cctx, 2*time.Second)
+					// RetrySafe 只标记“这次调用可安全重放”，不提供幂等性本身。
+					rctx, cancel := context.WithTimeout(grpcclient.RetrySafe(cctx), 2*time.Second)
 					var reply HelloReply
 					err := conn.Invoke(rctx, "/demo.Greeter/SayHello", &HelloRequest{Name: "igniti"}, &reply)
 					cancel()
