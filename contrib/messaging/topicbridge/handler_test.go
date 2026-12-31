@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
-	"github.com/deeplooplabs/igniti/contrib/messaging/topicbridge"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging/memory"
+	"github.com/deeplooplabs/orbit/contrib/messaging/topicbridge"
 )
 
 type failingMarshaler struct{ err error }
@@ -24,8 +24,8 @@ func (m failingMarshaler) Unmarshal([]byte, any) error { return m.err }
 func TestHandlerDecodesAndPublishes(t *testing.T) {
 	type ctxKey struct{}
 
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
@@ -68,8 +68,8 @@ func TestHandlerDecodesAndPublishes(t *testing.T) {
 }
 
 func TestHandlerDecodeFailuresReturnErrorWithoutPublish(t *testing.T) {
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
@@ -96,8 +96,8 @@ func TestHandlerDecodeFailuresReturnErrorWithoutPublish(t *testing.T) {
 
 func TestHandlerOptionsAndCustomMarshaler(t *testing.T) {
 	t.Run("WithMarshaler supports raw payloads", func(t *testing.T) {
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[string](em, "audit.local")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[string](em, "audit.local")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -118,8 +118,8 @@ func TestHandlerOptionsAndCustomMarshaler(t *testing.T) {
 
 	t.Run("custom unmarshal error is wrapped and returned", func(t *testing.T) {
 		decodeErr := errors.New("decode exploded")
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -134,8 +134,8 @@ func TestHandlerOptionsAndCustomMarshaler(t *testing.T) {
 	})
 
 	t.Run("nil option and nil marshaler restore default JSON", func(t *testing.T) {
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[int](em, "counts.local")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[int](em, "counts.local")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -157,7 +157,7 @@ func TestHandlerOptionsAndCustomMarshaler(t *testing.T) {
 }
 
 func TestHandlerNilTopic(t *testing.T) {
-	var topic *igniti.Topic[orderEvent]
+	var topic *orbit.Topic[orderEvent]
 	handler, err := topicbridge.Handler(topic)
 	if err == nil {
 		t.Fatal("Handler(nil topic) must return an error")
@@ -181,8 +181,8 @@ func TestHandlerWithSubscriptionsErrorHandler(t *testing.T) {
 	sender := broker.NewSender(tm.Physical())
 	recv := broker.NewReceiver(tm.Physical(), memory.ConsumerConfig{Group: "bridge-test"})
 
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}

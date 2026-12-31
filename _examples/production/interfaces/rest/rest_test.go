@@ -12,21 +12,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/ordermem"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/rest"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	"github.com/deeplooplabs/igniti/contrib/web"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/ordermem"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/rest"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	"github.com/deeplooplabs/orbit/contrib/web"
 )
 
 // newServer 用真实的用例服务起一个 HTTP 测试服务；探针挂在一个尚未运行的 Health 上
-// （把 Health 推到 running 的是 igniti.Run，那条路径由根包的端到端测试覆盖）。
+// （把 Health 推到 running 的是 orbit.Run，那条路径由根包的端到端测试覆盖）。
 func newServer(t *testing.T, repo order.Repository) (*httptest.Server, *testutil.LogRecorder) {
 	t.Helper()
 	logs := testutil.NewLogRecorder()
-	srv := httptest.NewServer(rest.Handler(orderapp.NewService(repo), igniti.NewHealth(), logs.Logger()))
+	srv := httptest.NewServer(rest.Handler(orderapp.NewService(repo), orbit.NewHealth(), logs.Logger()))
 	t.Cleanup(srv.Close)
 	return srv, logs
 }
@@ -167,7 +167,7 @@ func TestProbes(t *testing.T) {
 
 // 5xx 不泄漏内部错误，但原始错误要记到注入的 logger 里（不是 slog.Default()）。
 func TestInternalErrorsDoNotLeak(t *testing.T) {
-	secret := errors.New(`pq: password authentication failed for user "igniti"`)
+	secret := errors.New(`pq: password authentication failed for user "orbit"`)
 	srv, logs := newServer(t, failingRepo{err: secret})
 
 	res, body := do(t, http.MethodPost, srv.URL+"/orders", `{"amount":1}`)

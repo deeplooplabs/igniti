@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/grpc/otel
+module github.com/deeplooplabs/orbit/contrib/grpc/otel
 
 go 1.25.0
 

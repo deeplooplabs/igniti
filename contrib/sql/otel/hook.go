@@ -1,4 +1,4 @@
-// Package otel provides OpenTelemetry instrumentation for Igniti's SQL hooks.
+// Package otel provides OpenTelemetry instrumentation for Orbit's SQL hooks.
 package otel
 
 import (
@@ -6,12 +6,12 @@ import (
 	"database/sql/driver"
 	"errors"
 
-	ignitisql "github.com/deeplooplabs/igniti/contrib/sql"
+	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
-const instrumentationName = "github.com/deeplooplabs/igniti/contrib/sql/otel"
+const instrumentationName = "github.com/deeplooplabs/orbit/contrib/sql/otel"
 
 // NewHook returns a driver-level SQL Hook that creates one client span for
 // each prepare, query, exec, begin, commit, and rollback call. The original
@@ -22,14 +22,14 @@ const instrumentationName = "github.com/deeplooplabs/igniti/contrib/sql/otel"
 // through row iteration or Rows.Close. Commit and rollback hooks have no
 // context in database/sql's driver API, so those spans are roots rather than
 // children of the transaction's request span.
-func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
+func NewHook(provider trace.TracerProvider) (orbitsql.Hook, error) {
 	if provider == nil {
-		return ignitisql.Hook{}, errors.New("sql/otel: nil tracer provider")
+		return orbitsql.Hook{}, errors.New("sql/otel: nil tracer provider")
 	}
 
 	tracer := provider.Tracer(instrumentationName)
-	return ignitisql.Hook{
-		Prepare: func(next ignitisql.PrepareFunc) ignitisql.PrepareFunc {
+	return orbitsql.Hook{
+		Prepare: func(next orbitsql.PrepareFunc) orbitsql.PrepareFunc {
 			return func(ctx context.Context, query string) (driver.Stmt, error) {
 				ctx, span := tracer.Start(ctx, "sql.prepare", trace.WithSpanKind(trace.SpanKindClient))
 				stmt, err := next(ctx, query)
@@ -37,7 +37,7 @@ func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
 				return stmt, err
 			}
 		},
-		Query: func(next ignitisql.QueryFunc) ignitisql.QueryFunc {
+		Query: func(next orbitsql.QueryFunc) orbitsql.QueryFunc {
 			return func(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 				ctx, span := tracer.Start(ctx, "sql.query", trace.WithSpanKind(trace.SpanKindClient))
 				rows, err := next(ctx, query, args)
@@ -45,7 +45,7 @@ func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
 				return rows, err
 			}
 		},
-		Exec: func(next ignitisql.ExecFunc) ignitisql.ExecFunc {
+		Exec: func(next orbitsql.ExecFunc) orbitsql.ExecFunc {
 			return func(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 				ctx, span := tracer.Start(ctx, "sql.exec", trace.WithSpanKind(trace.SpanKindClient))
 				result, err := next(ctx, query, args)
@@ -53,7 +53,7 @@ func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
 				return result, err
 			}
 		},
-		BeginTx: func(next ignitisql.BeginTxFunc) ignitisql.BeginTxFunc {
+		BeginTx: func(next orbitsql.BeginTxFunc) orbitsql.BeginTxFunc {
 			return func(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 				ctx, span := tracer.Start(ctx, "sql.begin_tx", trace.WithSpanKind(trace.SpanKindClient))
 				tx, err := next(ctx, opts)
@@ -61,7 +61,7 @@ func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
 				return tx, err
 			}
 		},
-		Commit: func(next ignitisql.CommitFunc) ignitisql.CommitFunc {
+		Commit: func(next orbitsql.CommitFunc) orbitsql.CommitFunc {
 			return func() error {
 				_, span := tracer.Start(context.Background(), "sql.commit", trace.WithSpanKind(trace.SpanKindClient))
 				err := next()
@@ -69,7 +69,7 @@ func NewHook(provider trace.TracerProvider) (ignitisql.Hook, error) {
 				return err
 			}
 		},
-		Rollback: func(next ignitisql.RollbackFunc) ignitisql.RollbackFunc {
+		Rollback: func(next orbitsql.RollbackFunc) orbitsql.RollbackFunc {
 			return func() error {
 				_, span := tracer.Start(context.Background(), "sql.rollback", trace.WithSpanKind(trace.SpanKindClient))
 				err := next()

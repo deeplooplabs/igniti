@@ -1,13 +1,13 @@
-module github.com/deeplooplabs/igniti/_examples/observability
+module github.com/deeplooplabs/orbit/_examples/observability
 
 go 1.25.0
 
 require (
-	github.com/deeplooplabs/igniti v0.4.0
-	github.com/deeplooplabs/igniti/contrib/builtin v0.4.0
-	github.com/deeplooplabs/igniti/contrib/telemetry v0.4.0
-	github.com/deeplooplabs/igniti/contrib/web v0.4.0
-	github.com/deeplooplabs/igniti/contrib/web/otel v0.4.0
+	github.com/deeplooplabs/orbit v0.4.0
+	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0
+	github.com/deeplooplabs/orbit/contrib/telemetry v0.4.0
+	github.com/deeplooplabs/orbit/contrib/web v0.4.0
+	github.com/deeplooplabs/orbit/contrib/web/otel v0.4.0
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/sdk v1.46.0
 	go.opentelemetry.io/otel/sdk/metric v1.46.0

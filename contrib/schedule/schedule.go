@@ -1,7 +1,7 @@
 // Package schedule 提供基于 cron 表达式或固定间隔的任务调度器。
 //
 // 与 lynx 的区别：
-//   - Scheduler 本身就是一个 igniti.Unit（Up/Down），不需要 Init(AppContext)。
+//   - Scheduler 本身就是一个 orbit.Unit（Up/Down），不需要 Init(AppContext)。
 //   - 任务 ctx 派生自本次 Up 的 ctx：Up 的 ctx 取消或 Down 触发时，在途任务的 ctx 一定收到取消，
 //     不会出现 lynx 里"租约丢失只取消 innerCtx，而任务还在用 AppContext.Context()"的双跑问题。
 //   - 不在跨任期之间复用同一个实例：多任期场景（如 cluster.Singleton）请在每次任期函数里
@@ -19,7 +19,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
-	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
+	"github.com/deeplooplabs/orbit/contrib/builtin/clock"
 )
 
 // TaskFunc 是一次任务执行。它必须响应 ctx 的取消。

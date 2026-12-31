@@ -3,7 +3,7 @@
 //   - LogRecorder：线程安全地收集日志记录，供断言“某条日志确实记了、带对了字段”；
 //   - ComposeStack / Postgres：需要真实 PostgreSQL / Kafka 的测试的开关与连接参数。
 //
-// 只想静音而不想断言日志时，用 ignititest.Logger(t)：日志接到 t.Log，-v 才可见。
+// 只想静音而不想断言日志时，用 orbittest.Logger(t)：日志接到 t.Log，-v 才可见。
 package testutil
 
 import (
@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	ignitisql "github.com/deeplooplabs/igniti/contrib/sql"
+	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
 
 	// 维护连接用的 pgx 驱动（驱动名 "pgx"），与 infrastructure/postgres 一致。
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -121,23 +121,23 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 // Stack 是本目录 docker-compose.yaml 起的那套 PostgreSQL + Kafka 的连接参数。
 // 预建的物理 topic 见 compose 文件里的 init-topics。
 type Stack struct {
-	Postgres ignitisql.Config
+	Postgres orbitsql.Config
 	Brokers  []string
 }
 
-// ComposeStack 在 IGNITI_IT_PRODUCTION=1 时返回 compose 栈的连接参数；未设置时让测试跳过——
+// ComposeStack 在 ORBIT_IT_PRODUCTION=1 时返回 compose 栈的连接参数；未设置时让测试跳过——
 // 需要真实 PostgreSQL / Kafka 的测试是选择加入的，默认的 go test ./... 不碰 Docker。
 //
-//	IGNITI_IT_PRODUCTION=1 go test ./...
+//	ORBIT_IT_PRODUCTION=1 go test ./...
 func ComposeStack(t testing.TB) Stack {
 	t.Helper()
-	if os.Getenv("IGNITI_IT_PRODUCTION") != "1" {
-		t.Skip("set IGNITI_IT_PRODUCTION=1 to run against the docker compose stack (see README.md)")
+	if os.Getenv("ORBIT_IT_PRODUCTION") != "1" {
+		t.Skip("set ORBIT_IT_PRODUCTION=1 to run against the docker compose stack (see README.md)")
 	}
 	return Stack{
-		Postgres: ignitisql.Config{
+		Postgres: orbitsql.Config{
 			Driver: "pgx",
-			DSN:    "postgres://igniti:igniti@127.0.0.1:15432/igniti?sslmode=disable",
+			DSN:    "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable",
 		},
 		Brokers: []string{"127.0.0.1:19093"},
 	}
@@ -148,9 +148,9 @@ var databases atomic.Int64
 
 // Postgres 在 compose 栈里建一个本测试独占的空数据库，返回它的连接配置；测试结束时删掉这个库。
 //
-// 栈可能同时被别的测试包、甚至一个正在运行的服务实例共用（它们用默认的 igniti 库），
+// 栈可能同时被别的测试包、甚至一个正在运行的服务实例共用（它们用默认的 orbit 库），
 // 独占的库让“outbox 里恰好剩这几行”这类断言不受干扰。
-func Postgres(t testing.TB) ignitisql.Config {
+func Postgres(t testing.TB) orbitsql.Config {
 	t.Helper()
 	stack := ComposeStack(t)
 	admin := stack.Postgres
@@ -171,7 +171,7 @@ func Postgres(t testing.TB) ignitisql.Config {
 }
 
 // execAsAdmin 用栈自带的维护连接执行一条语句。
-func execAsAdmin(t testing.TB, cfg ignitisql.Config, statement string) {
+func execAsAdmin(t testing.TB, cfg orbitsql.Config, statement string) {
 	t.Helper()
 	db, err := sql.Open(cfg.Driver, cfg.DSN)
 	if err != nil {

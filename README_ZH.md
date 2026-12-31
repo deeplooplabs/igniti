@@ -1,18 +1,18 @@
-# igniti
+# orbit
 
 **面向 Go 服务的显式、有界生命周期监督。**
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/deeplooplabs/igniti.svg)](https://pkg.go.dev/github.com/deeplooplabs/igniti)
+[![Go Reference](https://pkg.go.dev/badge/github.com/deeplooplabs/orbit.svg)](https://pkg.go.dev/github.com/deeplooplabs/orbit)
 [![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](https://go.dev/dl/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
-`igniti` 是一个用于并发运行服务组件并可预期地完成关停的 Go 库。用普通 Go 代码装配依赖，再把 `[]igniti.Unit` 交给 `igniti.Run`，即可获得显式的生命周期监督；不需要 DI 容器、全局应用状态或隐藏接线。
+`orbit` 是一个用于并发运行服务组件并可预期地完成关停的 Go 库。用普通 Go 代码装配依赖，再把 `[]orbit.Unit` 交给 `orbit.Run`，即可获得显式的生命周期监督；不需要 DI 容器、全局应用状态或隐藏接线。
 
 > **项目状态：** pre-v1（`v0.x`）。根模块与每个嵌套模块分别管理版本。核心模块要求 Go 1.25 或更高版本。
 
-## 为什么选择 igniti？
+## 为什么选择 orbit？
 
 - **普通 Go 组合：** 由 `main` 或 `run` 函数负责构造依赖和控制流程。
 - **小型结构化契约：** `Unit` 负责运行与停止，`Closer` 负责释放被动资源。适配器满足契约即可，不必导入根包。
@@ -25,14 +25,14 @@
 安装核心模块：
 
 ```bash
-go get github.com/deeplooplabs/igniti@latest
+go get github.com/deeplooplabs/orbit@latest
 ```
 
 按需单独安装可选模块，例如：
 
 ```bash
-go get github.com/deeplooplabs/igniti/contrib/web@latest
-go get github.com/deeplooplabs/igniti/contrib/builtin@latest
+go get github.com/deeplooplabs/orbit/contrib/web@latest
+go get github.com/deeplooplabs/orbit/contrib/builtin@latest
 ```
 
 每个嵌套 Go module 都有自己的版本 tag。锁定旧版本时，应使用对应模块的版本，不要假设它与根模块共用 tag。仓库内的 workspace 规则见[贡献与开发](CONTRIBUTING_ZH.md#多模块仓库)。
@@ -49,7 +49,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 )
 
 type service struct{}
@@ -62,7 +62,7 @@ func (service) Up(ctx context.Context) error {
 func (service) Down(context.Context) error { return nil }
 
 func main() {
-	if err := igniti.Run(context.Background(), []igniti.Unit{service{}}); err != nil {
+	if err := orbit.Run(context.Background(), []orbit.Unit{service{}}); err != nil {
 		slog.Error("service stopped with an error", "err", err)
 		os.Exit(1)
 	}
@@ -73,7 +73,7 @@ func main() {
 
 ## 生命周期概览
 
-1. `igniti.Run` 并发启动每个 `Unit.Up`。
+1. `orbit.Run` 并发启动每个 `Unit.Up`。
 2. `Up` 返回非 nil 错误或发生 panic 会触发关停。单个 Unit 返回 `nil` 不会停止其他 Unit；只有全部 `Up` 都返回 `nil`，才会自然进入关停。
 3. 优雅关停和自然完成时，已配置的摘流动作会在取消 work context 前执行；异常失败触发的关停会跳过摘流。通过 `WithHealth` 接入的健康注册表会切换为 `Draining`。
 4. `Run` 取消 work context，并在共享停止预算内并发调用每个 Unit 的 `Down`。
@@ -88,7 +88,7 @@ func main() {
 
 | 范围 | 模块与包 |
 |---|---|
-| 核心 | `igniti`、`ignititest` |
+| 核心 | `orbit`、`orbittest` |
 | 标准库优先的扩展 | `contrib/builtin`、`contrib/web`（含 `web/client`：opt-in 重试/熔断的 HTTP 客户端）、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
 | 可选集成 | `contrib/config`、`contrib/grpc`（含 `grpc/client`：opt-in 的 unary 重试/熔断 interceptor）、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
 | OpenTelemetry | `contrib/telemetry`、`contrib/web/otel`、`contrib/grpc/otel`、`contrib/sql/otel`、`contrib/messaging/otel`；`contrib/telemetry/slog` 是 telemetry 模块中的包 |
@@ -123,7 +123,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 - [配置](docs/CONFIG.md)：静态加载与动态配置。
 - [消息模型](docs/MESSAGING.md)：消息契约、确认、重试与驱动。
 - [从 lynx 迁移](docs/MIGRATION.md)：API 映射与迁移方式。
-- [API 参考](https://pkg.go.dev/github.com/deeplooplabs/igniti)：Go 包文档。
+- [API 参考](https://pkg.go.dev/github.com/deeplooplabs/orbit)：Go 包文档。
 - [Contributing and development](CONTRIBUTING.md) / [贡献与开发](CONTRIBUTING_ZH.md)。
 
 部分深入设计文档目前仅提供中文版本。
@@ -146,6 +146,6 @@ Docker 支持的 Kafka 集成测试见 [`CONTRIBUTING_ZH.md`](CONTRIBUTING_ZH.md
 
 ## 许可证
 
-Copyright © 2026 The igniti Authors。
+Copyright © 2026 The orbit Authors。
 
 本项目采用 [Apache License, Version 2.0](LICENSE)。除适用法律要求或书面同意外，按该许可证分发的软件均按“原样”（AS IS）提供，不附带任何形式的保证或条件。适用的权利与限制以许可证原文为准。

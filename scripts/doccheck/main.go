@@ -1,6 +1,6 @@
 //go:build ignore
 
-// doccheck 核对文档里引用的 igniti 自有标识符在代码中确实存在：
+// doccheck 核对文档里引用的 orbit 自有标识符在代码中确实存在：
 //
 //   - 反引号里的 `pkg.Symbol`：pkg 是本仓库某个包名（或文档约定的 import 别名）时，
 //     Symbol 必须是该包的导出符号；写成 `pkg.Symbol(` 的必须是函数。
@@ -10,9 +10,9 @@
 //
 // 不扫描的对象：历史记录 MESSAGING-REDESIGN.md 与迁移对照 MIGRATION.md（有意引用旧名）。
 // 与标准库或官方库同名的自有包 http / grpc / log 的裸写形式无法区分归属，只核对带别名的写法
-// （ignitihttp / ignitigrpc / ignitilog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
+// （orbithttp / orbitgrpc / orbitlog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
 // contrib/log/zap（包名 zap）与 contrib/log/zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
-// 说的多半是上游库，只核对 ignitizap / ignitizerolog 的写法。
+// 说的多半是上游库，只核对 orbitzap / orbitzerolog 的写法。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
@@ -32,12 +32,12 @@ import (
 
 // alias → 自有包名：与标准库或第三方库同名的包，文档统一用别名引用。
 var alias = map[string]string{
-	"ignitihttp":    "http",
-	"ignitigrpc":    "grpc",
-	"ignitilog":     "log",
-	"ignitizap":     "zap",
-	"ignitizerolog": "zerolog",
-	"ignitisql":     "sql",
+	"orbithttp":    "http",
+	"orbitgrpc":    "grpc",
+	"orbitlog":     "log",
+	"orbitzap":     "zap",
+	"orbitzerolog": "zerolog",
+	"orbitsql":     "sql",
 }
 
 // 与标准库或第三方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
@@ -63,7 +63,7 @@ var foreign = map[string]map[string]bool{
 }
 
 // 文档有意提到的、明确不做的 API。
-var intentional = map[string]bool{"igniti.Get": true, "igniti.Default": true}
+var intentional = map[string]bool{"orbit.Get": true, "orbit.Default": true}
 
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))

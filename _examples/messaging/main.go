@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging/memory"
 )
 
 const (
@@ -101,7 +101,7 @@ type Config struct {
 	Concurrency          int           // 业务订阅 worker 并发数
 	InflightTimeout      time.Duration // 订阅停机排空窗口（等正在跑的 handler 完成）
 	ReceiverCloseTimeout time.Duration // 排空后关闭 Receiver（Flush 位点 + 退组）的预算
-	ShutdownTimeout      time.Duration // igniti 停止阶段总预算：应 >= InflightTimeout + ReceiverCloseTimeout
+	ShutdownTimeout      time.Duration // orbit 停止阶段总预算：应 >= InflightTimeout + ReceiverCloseTimeout
 }
 
 func defaultConfig() Config {
@@ -125,7 +125,7 @@ func main() {
 	logger.Info("bye")
 }
 
-func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...igniti.Option) error {
+func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...orbit.Option) error {
 	// —— 组装段：只有这里看得到后端驱动（memory.Broker），业务 handler 只见 *Message / TypedMessage ——
 	broker, err := memory.NewBroker()
 	if err != nil {
@@ -218,7 +218,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 	}
 
 	// 生产者 Unit：把演示批次发完后返回 nil —— 自然完成，消费者 subs 继续运行不受打扰。
-	producer := igniti.Named("demo-producer", igniti.UnitFunc(func(pctx context.Context) error {
+	producer := orbit.Named("demo-producer", orbit.UnitFunc(func(pctx context.Context) error {
 		orders := []OrderCreated{
 			{OrderID: "o-ok-1", Amount: 100},
 			{OrderID: "o-flaky-1", Amount: 200, Flaky: true}, // 前 2 次失败、第 3 次成功，不进 DLQ
@@ -239,18 +239,18 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		return nil
 	}))
 
-	opts := []igniti.Option{
-		igniti.WithLogger(logger),
+	opts := []orbit.Option{
+		orbit.WithLogger(logger),
 		// 停机预算公式：ShutdownTimeout >= InflightTimeout + ReceiverCloseTimeout（这里 12s >= 3s + 5s），
 		// 保证排空窗口内完成的 Ack 有机会在 Receiver.Close 里 Flush 提交。
-		igniti.WithShutdownTimeout(cfg.ShutdownTimeout),
+		orbit.WithShutdownTimeout(cfg.ShutdownTimeout),
 		// subs 是 Unit 放进 units（框架负责 Up/Down）；pubs 是 Closer 放进 WithClosers（Unit 停后才关）。
 		// 为什么把 pubs 关得比 subs 晚？① 其他业务 Unit 在收尾阶段仍可能需要发消息（如补偿事件）；② DLQ 投递需要 Publisher 活着。
 		// WithClosers 为 LIFO：把 broker 放前面、pubs 放后面 → 先关 pubs（关 Sender），再关 broker（驱动本体）。
-		igniti.WithClosers(broker, pubs),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
+		orbit.WithClosers(broker, pubs),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
 	logger.Info("starting messaging demo; press Ctrl+C after batch is processed to exit gracefully")
-	return igniti.Run(ctx, []igniti.Unit{igniti.Named("order-consumer", subs), producer}, opts...)
+	return orbit.Run(ctx, []orbit.Unit{orbit.Named("order-consumer", subs), producer}, opts...)
 }

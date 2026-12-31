@@ -1,5 +1,5 @@
-module github.com/deeplooplabs/igniti/contrib/registry
+module github.com/deeplooplabs/orbit/contrib/registry
 
 go 1.25
 
-require github.com/deeplooplabs/igniti/contrib/builtin v0.4.0
+require github.com/deeplooplabs/orbit/contrib/builtin v0.4.0

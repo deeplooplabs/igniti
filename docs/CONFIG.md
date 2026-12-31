@@ -1,4 +1,4 @@
-# igniti 配置契约（v0.1）
+# orbit 配置契约（v0.1）
 
 > 结论先行：**动态配置不需要"框架广播事件"，需要的是"可原子替换的快照 + 显式订阅"。** 静态配置与动态配置在**构造函数签名**上就能区分，不靠 tag、不靠反射、不靠全局查找。
 
@@ -104,7 +104,7 @@ func WithLogger(l *slog.Logger) FileOption        // 记 Warn 日志的 logger�
 // YAMLDecoder 返回把 YAML 原文解码为 T 的函数（未知键报错；值里的 ${VAR} 占位符按 §2 的规则展开）。
 func YAMLDecoder[T any]() func([]byte) (T, error)
 
-// WatchUnit 把"监听来源 + 解码 + 校验 + 替换"包成一个 igniti.Unit。
+// WatchUnit 把"监听来源 + 解码 + 校验 + 替换"包成一个 orbit.Unit。
 func WatchUnit[T any](s *Store[T], src Source, decode func([]byte) (T, error), validate func(T) error) *Watcher[T]
 ```
 
@@ -146,7 +146,7 @@ store.OnChange(func(old, new Config) {
 })
 ```
 
-`WatchUnit` 返回的 `*Watcher[T]` 是普通 `Unit`：`Up` 阻塞监听，`Down` 是 no-op（监听随 `Up` 的 ctx 取消退出），由 `igniti.Run` 托管，不自带 goroutine 泄漏。
+`WatchUnit` 返回的 `*Watcher[T]` 是普通 `Unit`：`Up` 阻塞监听，`Down` 是 no-op（监听随 `Up` 的 ctx 取消退出），由 `orbit.Run` 托管，不自带 goroutine 泄漏。
 
 ## 4. `ConfigUpdatedEvent` 怎么办
 
@@ -170,7 +170,7 @@ store.OnChange(func(old, new Config) { _ = configPublisher.MarshalAndPublish(ctx
 
 ## 5. 与 lynx 的对比
 
-| lynx | igniti |
+| lynx | orbit |
 |---|---|
 | 全局 `app.Config()` 点分 key 动态查找 | 静态 `T` / 动态 `*Store[T]`，签名可见 |
 | viper `WatchConfig` + 键级覆盖 | `Source` 整份快照 + 校验后原子替换 |

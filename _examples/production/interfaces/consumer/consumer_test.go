@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/ordermem"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/consumer"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/ordermem"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/consumer"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging/memory"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 const (
@@ -93,7 +93,7 @@ func (h *consumerHarness) halt() {
 	})
 }
 
-// stop 照 igniti.Run 停掉一个 unit 的方式停掉运行时，返回 Up 的错误（重复调用返回同一个结果）。
+// stop 照 orbit.Run 停掉一个 unit 的方式停掉运行时，返回 Up 的错误（重复调用返回同一个结果）。
 // 调过它之后，收尾不再要求 Up 返回 nil——返回值由测试自己断言。
 func (h *consumerHarness) stop() error {
 	h.claimed.Store(true)
@@ -124,7 +124,7 @@ func startWith(t *testing.T, cfg consumer.Config, repo order.Repository) *consum
 	h.upDone = make(chan error, 1)
 	go func() { h.upDone <- subs.Up(upCtx) }()
 
-	// t.Cleanup 是 LIFO，所以按执行顺序倒着登记。收尾照 igniti.Run 关停的顺序走：
+	// t.Cleanup 是 LIFO，所以按执行顺序倒着登记。收尾照 orbit.Run 关停的顺序走：
 	// 停掉 Up（取消它的 ctx）→ closers 关 Publishers → Wire 的 cleanup 再 Down 一次（已停，no-op）。
 	t.Cleanup(cleanup)
 	t.Cleanup(func() {
@@ -330,7 +330,7 @@ func (r *blockingRepo) Find(ctx context.Context, id string) (*order.Order, error
 }
 
 // 关停时在途处理只有 InflightTimeout 这么长的排空窗口：到期即被取消。这次取消是真实发生的收尾失败，
-// Up 如实上报（messaging.ErrInflightTimeout，igniti.Run 的返回值看得见）；被取消的消息不确认、不进死信，
+// Up 如实上报（messaging.ErrInflightTimeout，orbit.Run 的返回值看得见）；被取消的消息不确认、不进死信，
 // 留给后端重投。
 func TestDrainWindowBoundsStuckHandlers(t *testing.T) {
 	const window = 200 * time.Millisecond
@@ -382,7 +382,7 @@ func TestNewRejectsInvalidSetup(t *testing.T) {
 			pubs, receivers := wire(t, newBroker(t), tt.withoutDeadLetterReceiver)
 			ordersReceiver := receivers[messaging.NewTopicMapping(ordersTopic.logical, ordersTopic.physical)]
 
-			subs, cleanup, err := consumer.New(tt.cfg, receivers, pubs, orderapp.NewService(ordermem.New()), ignititest.Logger(t))
+			subs, cleanup, err := consumer.New(tt.cfg, receivers, pubs, orderapp.NewService(ordermem.New()), orbittest.Logger(t))
 			if subs != nil || cleanup != nil {
 				t.Error("consumer.New returned a runtime and a cleanup on failure, want nil")
 			}

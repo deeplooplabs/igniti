@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 核对文档里引用的 igniti 自有标识符在代码中确实存在（实现与范围见 scripts/doccheck/main.go）。
+# 核对文档里引用的 orbit 自有标识符在代码中确实存在（实现与范围见 scripts/doccheck/main.go）。
 # 用法：scripts/doc-check.sh [额外的 markdown 文件...]
 set -euo pipefail
 

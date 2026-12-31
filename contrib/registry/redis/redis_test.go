@@ -11,7 +11,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/deeplooplabs/igniti/contrib/registry"
+	"github.com/deeplooplabs/orbit/contrib/registry"
 )
 
 // newTestBackend 起一个 miniredis 并构造后端（hermetic，不依赖真实 Redis）；
@@ -368,7 +368,7 @@ func TestCorruptInstanceSkippedAndEvicted(t *testing.T) {
 }
 
 // TestKeyLayout：键与频道的布局固定为 {prefix}instance|service|events/...，
-// 供外部排障与多套目录隔离审查（默认前缀 igniti/registry/）。
+// 供外部排障与多套目录隔离审查（默认前缀 orbit/registry/）。
 func TestKeyLayout(t *testing.T) {
 	c, rdb, _ := newTestBackend(t, WithKeyPrefix("p/"))
 	ctx := context.Background()

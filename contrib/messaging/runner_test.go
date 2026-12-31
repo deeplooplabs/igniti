@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 func TestOrderingModesAndConcurrency(t *testing.T) {

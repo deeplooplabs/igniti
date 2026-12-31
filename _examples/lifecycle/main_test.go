@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 // traceLog 并发安全地记录步骤顺序。
@@ -73,7 +73,7 @@ func TestNaturalCompletionDoesNotStopOthers(t *testing.T) {
 	cfg := Config{TickEvery: 15 * time.Millisecond, DrainWait: 30 * time.Millisecond}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{Step: trace.add}, igniti.WithSignals())
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add}, orbit.WithSignals())
 	}()
 
 	// 等一次性迁移任务自然完成。
@@ -123,7 +123,7 @@ func TestFailFastSkipsDrainButStillShutsDownAndCloses(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	// 父 ctx 不取消：关停完全由 flaky Unit 的失败触发。
-	err := run(context.Background(), cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, igniti.WithSignals())
+	err := run(context.Background(), cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, orbit.WithSignals())
 	if !errors.Is(err, ErrUpstreamDown) {
 		t.Fatalf("run error = %v, want wrapping ErrUpstreamDown", err)
 	}
@@ -161,7 +161,7 @@ func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
 	cfg := Config{TickEvery: 20 * time.Millisecond, DrainWait: 10 * time.Millisecond}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
-		done <- run(ctx, cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, igniti.WithSignals())
+		done <- run(ctx, cfg, logger, Hooks{Step: trace.add, CauseCh: causeCh}, orbit.WithSignals())
 	}()
 
 	waitForStep(t, trace.ch, "worker:start")
@@ -191,16 +191,16 @@ func TestCustomCancelCauseReadableAndReflectedInRunResult(t *testing.T) {
 	}
 }
 
-func TestEventsWithIgnititest(t *testing.T) {
-	em := igniti.NewEmitter()
-	rec := ignititest.RecordLifecycle(em)
+func TestEventsWithOrbittest(t *testing.T) {
+	em := orbit.NewEmitter()
+	rec := orbittest.RecordLifecycle(em)
 	cfg := Config{TickEvery: 50 * time.Millisecond, DrainWait: 0}
 
-	// ignititest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
-	ignititest.Run(t, func(ctx context.Context) error {
-		return run(ctx, cfg, ignititest.Logger(t), Hooks{},
-			igniti.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
-			igniti.WithEmitter(em),
+	// orbittest.Run 适合"运行期做断言、测试结束时自动取消并断言 Run 干净退出（返回 nil）"的场景。
+	orbittest.Run(t, func(ctx context.Context) error {
+		return run(ctx, cfg, orbittest.Logger(t), Hooks{},
+			orbit.WithSignals(), // 显式关闭信号监听，避免测试进程劫持/响应外部信号
+			orbit.WithEmitter(em),
 		)
 	})
 
@@ -211,7 +211,7 @@ func TestEventsWithIgnititest(t *testing.T) {
 	if kinds[0] != em.AppStarting().Kind() {
 		t.Fatalf("first event kind = %v, want %s", kinds[0], em.AppStarting().Kind())
 	}
-	starts := ignititest.Of(rec, em.UnitUpInvoking())
+	starts := orbittest.Of(rec, em.UnitUpInvoking())
 	if len(starts) < 2 {
 		t.Fatalf("unit.up_invoking events = %d, want at least 2", len(starts))
 	}

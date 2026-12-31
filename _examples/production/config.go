@@ -3,25 +3,25 @@ package main
 import (
 	"time"
 
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
-	ignitisql "github.com/deeplooplabs/igniti/contrib/sql"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
+	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/kafka"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/consumer"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/rest"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/consumer"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/rest"
 )
 
 // Config 是本服务的全部静态配置：每个适配器只定义并认识自己的配置段，这里把它们拼成一份。
 // 适配器不 import 本包——组合根依赖它们，它们不依赖组合根。装配时 Wire 按字段把各段切给对应适配器。
 type Config struct {
-	HTTP     rest.Config      `yaml:"http"`
-	Postgres ignitisql.Config `yaml:"postgres"`
-	Kafka    kafka.Endpoints  `yaml:"kafka"`
-	Outbox   outbox.Config    `yaml:"outbox"`
-	Consumer consumer.Config  `yaml:"consumer"`
-	// ShutdownTimeout 是停止阶段（各 unit 的 Down 并发执行）的共享预算；0 表示 igniti 默认（10s）。
+	HTTP     rest.Config     `yaml:"http"`
+	Postgres orbitsql.Config `yaml:"postgres"`
+	Kafka    kafka.Endpoints `yaml:"kafka"`
+	Outbox   outbox.Config   `yaml:"outbox"`
+	Consumer consumer.Config `yaml:"consumer"`
+	// ShutdownTimeout 是停止阶段（各 unit 的 Down 并发执行）的共享预算；0 表示 orbit 默认（10s）。
 	// 要盖得住消费端的收尾：≥ Consumer.InflightTimeout（排空在途消息）
 	// + messaging.DefaultReceiverCloseTimeout（关 Receiver 并提交位点）。
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" env:"SHUTDOWN_TIMEOUT"`
@@ -32,14 +32,14 @@ type Config struct {
 func Default() Config {
 	const (
 		brokers  = "127.0.0.1:19093"
-		clientID = "igniti-example-production"
+		clientID = "orbit-example-production"
 	)
 	cluster := driver.Config{Brokers: []string{brokers}, ClientID: clientID}
 	return Config{
 		HTTP: rest.Config{Addr: "127.0.0.1:18090"},
-		Postgres: ignitisql.Config{
+		Postgres: orbitsql.Config{
 			Driver:          "pgx",
-			DSN:             "postgres://igniti:igniti@127.0.0.1:15432/igniti?sslmode=disable",
+			DSN:             "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable",
 			MaxOpenConns:    10,
 			MaxIdleConns:    5,
 			ConnMaxLifetime: 30 * time.Minute,

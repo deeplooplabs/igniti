@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/wire"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/contrib/web"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/contrib/web"
 )
 
 // Config 配置 HTTP 监听。
@@ -45,7 +45,7 @@ func Listen(cfg Config) (net.Listener, func(), error) {
 
 // Handler 组装业务路由、探针端点与中间件链（第一个中间件在最外层）。
 // 错误到 HTTP 响应的映射只有 handler 选项里的一处，见 problem。
-func Handler(orders *orderapp.Service, health *igniti.Health, logger *slog.Logger) http.Handler {
+func Handler(orders *orderapp.Service, health *orbit.Health, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}

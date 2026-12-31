@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
-	"github.com/deeplooplabs/igniti/contrib/schedule"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/builtin/clock"
+	"github.com/deeplooplabs/orbit/contrib/schedule"
 )
 
 // memLocker 是 schedule.Locker 的内存演示实现。
@@ -130,7 +130,7 @@ func buildScheduler(cfg Config, deps Deps) (*schedule.Scheduler, error) {
 	return sched, nil
 }
 
-func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...igniti.Option) error {
+func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...orbit.Option) error {
 	if deps.Logger == nil {
 		deps.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
@@ -138,15 +138,15 @@ func run(ctx context.Context, cfg Config, deps Deps, extraOpts ...igniti.Option)
 	if err != nil {
 		return err
 	}
-	opts := []igniti.Option{
-		igniti.WithLogger(deps.Logger),
+	opts := []orbit.Option{
+		orbit.WithLogger(deps.Logger),
 		// 停止语义：Down 停止新触发、取消任务 ctx 并等在途任务退出；预算就是 ShutdownTimeout。
 		// 因此必须给 ShutdownTimeout 留出大于常见任务收尾时间的余量（示例默认 10s）。
-		igniti.WithShutdownTimeout(10 * time.Second),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
+		orbit.WithShutdownTimeout(10 * time.Second),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
-	return igniti.Run(ctx, []igniti.Unit{igniti.Named("scheduler", sched)}, opts...)
+	return orbit.Run(ctx, []orbit.Unit{orbit.Named("scheduler", sched)}, opts...)
 }
 
 func main() {

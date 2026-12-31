@@ -10,7 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// 集成测试探测本机真实 Redis（默认 127.0.0.1:6379，可用 IGNITI_IT_REDIS_ADDR
+// 集成测试探测本机真实 Redis（默认 127.0.0.1:6379，可用 ORBIT_IT_REDIS_ADDR
 // 覆盖），缺 Redis 时静默 Skip——对齐 messageloop 仓库的 Redis 集成测试惯例
 // （无 build tag，`go test ./...` 即探测；CI 侧可设 MESSAGELOOP_TEST_REDIS_REQUIRED
 // 类门禁，本模块不做强断言）。蓝本 lynx 用 `//go:build integration` tag，此处
@@ -22,7 +22,7 @@ import (
 // integrationRedis 返回可达的真实 Redis 客户端；不可达时 Skip。
 func integrationRedis(t *testing.T) *redis.Client {
 	t.Helper()
-	addr := os.Getenv("IGNITI_IT_REDIS_ADDR")
+	addr := os.Getenv("ORBIT_IT_REDIS_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:6379"
 	}
@@ -38,7 +38,7 @@ func integrationRedis(t *testing.T) *redis.Client {
 
 // itPrefix 一次性目录前缀，隔离真实 Redis 上的既有数据。
 func itPrefix() string {
-	return fmt.Sprintf("igniti-registry-redis-it-%d/", time.Now().UnixNano())
+	return fmt.Sprintf("orbit-registry-redis-it-%d/", time.Now().UnixNano())
 }
 
 // cleanupPrefix 尽力清扫本前缀下的全部键（SCAN + DEL，绝不 FLUSHDB）。
@@ -59,7 +59,7 @@ func cleanupPrefix(ctx context.Context, rdb *redis.Client, prefix string) {
 	}
 }
 
-// TestIntegrationConformance：igniti 契约三套件对真实 Redis 全量跑一遍。
+// TestIntegrationConformance：orbit 契约三套件对真实 Redis 全量跑一遍。
 func TestIntegrationConformance(t *testing.T) {
 	rdb := integrationRedis(t)
 	factory := func(t *testing.T) contractBackend {

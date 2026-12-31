@@ -1,3 +1,3 @@
-module github.com/deeplooplabs/igniti
+module github.com/deeplooplabs/orbit
 
 go 1.25

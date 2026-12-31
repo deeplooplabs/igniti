@@ -9,7 +9,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
 )
 
 // Service 是订单用例的入口。HTTP handler 与消息消费端只依赖它，不直接碰仓储。

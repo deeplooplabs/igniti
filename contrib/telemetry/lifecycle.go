@@ -6,18 +6,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
-const lifecycleInstrumentationName = "github.com/deeplooplabs/igniti/contrib/telemetry/lifecycle"
+const lifecycleInstrumentationName = "github.com/deeplooplabs/orbit/contrib/telemetry/lifecycle"
 
 // ObserveLifecycle subscribes to the lifecycle topics of em and records an
 // application-active span, lifecycle events, and low-cardinality metrics.
 //
-// Call it before passing em to igniti.Run. The span and active-duration
+// Call it before passing em to orbit.Run. The span and active-duration
 // histogram cover app.starting through app.closing; they exclude registered
 // closers and do not report Run's final aggregate error. Observe Run's return
 // value at the call site when the final outcome is needed. Unit event names are
@@ -26,7 +26,7 @@ const lifecycleInstrumentationName = "github.com/deeplooplabs/igniti/contrib/tel
 //
 // The observer is installed once per Telemetry instance. Keep the providers
 // open until Run returns so all admitted lifecycle deliveries can complete.
-func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
+func (t *Telemetry) ObserveLifecycle(em *orbit.Emitter) error {
 	if t == nil {
 		return errors.New("telemetry: nil Telemetry")
 	}
@@ -42,14 +42,14 @@ func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
 
 	meter := t.meterProvider.Meter(lifecycleInstrumentationName)
 	events, err := meter.Int64Counter(
-		"igniti.lifecycle.events",
-		metric.WithDescription("Igniti lifecycle events observed"),
+		"orbit.lifecycle.events",
+		metric.WithDescription("Orbit lifecycle events observed"),
 	)
 	if err != nil {
 		return err
 	}
 	activeDuration, err := meter.Float64Histogram(
-		"igniti.app.active.duration",
+		"orbit.app.active.duration",
 		metric.WithDescription("Duration from app.starting until app.closing"),
 		metric.WithUnit("s"),
 	)
@@ -83,8 +83,8 @@ type lifecycleObserver struct {
 	startedAt      time.Time
 }
 
-func (o *lifecycleObserver) appStarting(ctx context.Context, event igniti.AppStartingEvent) {
-	ctx, span := o.tracer.Start(ctx, "igniti.app.active", trace.WithTimestamp(event.Time))
+func (o *lifecycleObserver) appStarting(ctx context.Context, event orbit.AppStartingEvent) {
+	ctx, span := o.tracer.Start(ctx, "orbit.app.active", trace.WithTimestamp(event.Time))
 	o.mu.Lock()
 	o.span = span
 	o.startedAt = event.Time
@@ -92,31 +92,31 @@ func (o *lifecycleObserver) appStarting(ctx context.Context, event igniti.AppSta
 	o.recordEvent(ctx, "app.starting", event.Time, "", nil)
 }
 
-func (o *lifecycleObserver) unitUpInvoking(ctx context.Context, event igniti.UnitUpInvokingEvent) {
+func (o *lifecycleObserver) unitUpInvoking(ctx context.Context, event orbit.UnitUpInvokingEvent) {
 	o.recordEvent(ctx, "unit.up_invoking", event.Time, event.Unit, nil)
 }
 
-func (o *lifecycleObserver) unitUpInvoked(ctx context.Context, event igniti.UnitUpInvokedEvent) {
+func (o *lifecycleObserver) unitUpInvoked(ctx context.Context, event orbit.UnitUpInvokedEvent) {
 	o.recordEvent(ctx, "unit.up_invoked", event.Time, event.Unit, event.Err)
 }
 
-func (o *lifecycleObserver) appDraining(ctx context.Context, event igniti.AppDrainingEvent) {
+func (o *lifecycleObserver) appDraining(ctx context.Context, event orbit.AppDrainingEvent) {
 	o.recordEvent(ctx, "app.draining", event.Time, "", nil)
 }
 
-func (o *lifecycleObserver) appStopping(ctx context.Context, event igniti.AppStoppingEvent) {
+func (o *lifecycleObserver) appStopping(ctx context.Context, event orbit.AppStoppingEvent) {
 	o.recordEvent(ctx, "app.stopping", event.Time, "", nil)
 }
 
-func (o *lifecycleObserver) unitDownInvoking(ctx context.Context, event igniti.UnitDownInvokingEvent) {
+func (o *lifecycleObserver) unitDownInvoking(ctx context.Context, event orbit.UnitDownInvokingEvent) {
 	o.recordEvent(ctx, "unit.down_invoking", event.Time, event.Unit, nil)
 }
 
-func (o *lifecycleObserver) unitDownInvoked(ctx context.Context, event igniti.UnitDownInvokedEvent) {
+func (o *lifecycleObserver) unitDownInvoked(ctx context.Context, event orbit.UnitDownInvokedEvent) {
 	o.recordEvent(ctx, "unit.down_invoked", event.Time, event.Unit, event.Err)
 }
 
-func (o *lifecycleObserver) appClosing(ctx context.Context, event igniti.AppClosingEvent) {
+func (o *lifecycleObserver) appClosing(ctx context.Context, event orbit.AppClosingEvent) {
 	o.recordEvent(ctx, "app.closing", event.Time, "", nil)
 	o.endActiveSpan(ctx, event.Time)
 }

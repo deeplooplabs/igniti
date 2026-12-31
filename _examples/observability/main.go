@@ -1,4 +1,4 @@
-// Command observability runs an HTTP service instrumented with Igniti and OTel.
+// Command observability runs an HTTP service instrumented with Orbit and OTel.
 package main
 
 import (
@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
-	"github.com/deeplooplabs/igniti/contrib/telemetry"
-	otelslog "github.com/deeplooplabs/igniti/contrib/telemetry/slog"
-	"github.com/deeplooplabs/igniti/contrib/web"
-	webotel "github.com/deeplooplabs/igniti/contrib/web/otel"
+	"github.com/deeplooplabs/orbit"
+	orbithttp "github.com/deeplooplabs/orbit/contrib/builtin/http"
+	"github.com/deeplooplabs/orbit/contrib/telemetry"
+	otelslog "github.com/deeplooplabs/orbit/contrib/telemetry/slog"
+	"github.com/deeplooplabs/orbit/contrib/web"
+	webotel "github.com/deeplooplabs/orbit/contrib/web/otel"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func main() {
 
 func run(ctx context.Context, endpoint, address string) (runErr error) {
 	providers, err := telemetry.New(ctx, telemetry.Config{
-		ServiceName:    "igniti-observability-example",
+		ServiceName:    "orbit-observability-example",
 		ServiceVersion: "0.1.0",
 		EndpointURL:    endpoint,
 	})
@@ -73,18 +73,18 @@ func run(ctx context.Context, endpoint, address string) (runErr error) {
 		return err
 	}
 
-	emitter := igniti.NewEmitter()
+	emitter := orbit.NewEmitter()
 	if err := providers.ObserveLifecycle(emitter); err != nil {
 		return err
 	}
 
 	logger.Info("HTTP service ready", "address", listener.Addr().String())
-	return igniti.Run(ctx, []igniti.Unit{
-		igniti.Named("http", ignitihttp.New(server, listener)),
+	return orbit.Run(ctx, []orbit.Unit{
+		orbit.Named("http", orbithttp.New(server, listener)),
 	},
-		igniti.WithLogger(logger),
-		igniti.WithEmitter(emitter),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
+		orbit.WithLogger(logger),
+		orbit.WithEmitter(emitter),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM),
 	)
 }
 
@@ -97,7 +97,7 @@ func newHTTPHandler(logger *slog.Logger, cfg webotel.Config) (http.Handler, erro
 	mux := http.NewServeMux()
 	mux.Handle("GET /hello", web.Handle(func(w http.ResponseWriter, r *http.Request) error {
 		logger.InfoContext(r.Context(), "handled request", "path", r.URL.Path)
-		return web.JSON(w, http.StatusOK, map[string]string{"message": "hello from igniti"})
+		return web.JSON(w, http.StatusOK, map[string]string{"message": "hello from orbit"})
 	}))
 
 	// The OTel middleware is outermost so its span context reaches access logs

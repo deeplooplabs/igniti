@@ -4,7 +4,7 @@
 //
 // 与 lynx 的区别：
 //   - 显式契约，不做接口断言自动报名（不会自动挂 OnDrain、不会自动进健康检查）。
-//     要在摘流阶段摘流（注销服务），在装配点显式写：igniti.WithDrain(reg.Deregister)。
+//     要在摘流阶段摘流（注销服务），在装配点显式写：orbit.WithDrain(reg.Deregister)。
 //   - Instance.Addr 是构造时给定的字符串：配合"提前 net.Listen"，端口在 Up 之前就确定，
 //     不需要 Ready 接口、AdvertiseAddr，也不需要 50ms 轮询等待端点。Addr 保留为主端点；
 //     额外的协议化端点挂在 Instance.Endpoints。
@@ -369,7 +369,7 @@ func (r *Registrar) Down(ctx context.Context) error {
 	return r.Deregister(ctx)
 }
 
-// Deregister 注销实例（可直接作为 igniti.WithDrain(reg.Deregister) 的动作函数）。
+// Deregister 注销实例（可直接作为 orbit.WithDrain(reg.Deregister) 的动作函数）。
 //
 // 幂等：第一次调用真正执行注销并通知心跳停止；后续并发或重复调用等待同一次结果。
 // 若注销已开始但本次调用的 ctx 预算先耗尽，返回本次 ctx 的错误。

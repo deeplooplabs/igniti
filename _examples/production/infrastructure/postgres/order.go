@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
 )
 
 // OrderRepository 用 PostgreSQL 实现 order.Repository。

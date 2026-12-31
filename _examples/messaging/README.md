@@ -20,8 +20,8 @@ go run .
 ## 接线要点（别踩坑）
 
 1. **两类对象走两条轨道**：
-   - `*messaging.Subscriptions` 有 `Up`/`Down` → 是 `igniti.Unit`，放进 `[]igniti.Unit{subs, ...}`；
-   - `*messaging.Publishers` 只有 `Close` → 是 `igniti.Closer`，放进 `igniti.WithClosers(...)`，**不要**放进 `units`。
+   - `*messaging.Subscriptions` 有 `Up`/`Down` → 是 `orbit.Unit`，放进 `[]orbit.Unit{subs, ...}`；
+   - `*messaging.Publishers` 只有 `Close` → 是 `orbit.Closer`，放进 `orbit.WithClosers(...)`，**不要**放进 `units`。
 2. **为什么 `pubs` 要在 `subs` 之后关闭**：`WithClosers` 按 LIFO 执行，示例写 `WithClosers(broker, pubs)` → 先关 `pubs`（关 Sender）再关 `broker`。其他业务 Unit 在收尾时仍可能要发补偿消息，DLQ 的 `DLQErrorHandler` 也依赖 `pubs` 活着。`memory.Broker` 放最前最后关。
 3. **Receiver 不要再单独注册进 `WithClosers`**：所有 Receiver 交给 `Subscriptions` 接管，由它在排空完成后逐个关闭（保证 `Close` 里的位点 Flush 排在排空之后）。
 4. **Group 与静态订阅**：Group 在 `NewReceiver` 时固定；`Subscribe`/`SubscribeTyped` 只能在 `Up` 前调用，只返回 `error`；不支持运行中动态退订或自动重启失败订阅。
@@ -44,7 +44,7 @@ go run .
 配套选项：
 
 - `WithErrorIsolation(fn)`（可选）：开启订阅失败隔离——某条订阅彻底失败只停它自己、回调 `fn(topic, err)`，其他订阅继续；不传则默认 fail-fast。
-- **停机预算公式**：`igniti.WithShutdownTimeout` ≥ `InflightTimeout`（订阅级，默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。否则在排空窗口快结束时完成的 Ack 可能来不及在 `Receiver.Close` 中 Flush 提交。示例配置 `3s + 5s ≤ 12s` 保证宽裕。
+- **停机预算公式**：`orbit.WithShutdownTimeout` ≥ `InflightTimeout`（订阅级，默认 30s）+ `ReceiverCloseTimeout`（默认 10s）。否则在排空窗口快结束时完成的 Ack 可能来不及在 `Receiver.Close` 中 Flush 提交。示例配置 `3s + 5s ≤ 12s` 保证宽裕。
 
 ## 切换到 Kafka
 

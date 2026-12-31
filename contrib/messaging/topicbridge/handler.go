@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 // HandlerOption configures Handler.
@@ -51,7 +51,7 @@ func WithMarshaler(m messaging.Marshaler) HandlerOption {
 // The message context is passed through to topic.Publish unchanged. Message
 // headers, key, and destination are not copied into T; decode those fields
 // explicitly in the handler if the event type needs them.
-func Handler[T any](topic *igniti.Topic[T], opts ...HandlerOption) (messaging.HandlerFunc, error) {
+func Handler[T any](topic *orbit.Topic[T], opts ...HandlerOption) (messaging.HandlerFunc, error) {
 	if topic == nil {
 		return nil, errors.New("topicbridge: Handler requires a non-nil Topic")
 	}

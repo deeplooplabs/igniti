@@ -1,7 +1,7 @@
 kafka:
   brokers:
     - "127.0.0.1:19092"
-  client_id: "igniti-example-kafka"
+  client_id: "orbit-example-kafka"
 orders_physical: "orders-v1"
 dlq_physical: "orders-dlt-v1"
 group: "order-worker"

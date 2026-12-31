@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/config"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	kafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/config"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	kafka "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
 )
 
 const (
@@ -115,7 +115,7 @@ func defaultConfig() Config {
 	return Config{
 		Kafka: kafka.Config{
 			Brokers:  []string{"127.0.0.1:19092"},
-			ClientID: "igniti-example-kafka",
+			ClientID: "orbit-example-kafka",
 		},
 		OrdersPhysical:       "orders-v1",
 		DLQPhysical:          "orders-dlt-v1",
@@ -148,7 +148,7 @@ func main() {
 	logger.Info("bye")
 }
 
-func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...igniti.Option) error {
+func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, extraOpts ...orbit.Option) error {
 	// 1) 显式共享 Broker：持有 Transport / Dialer，无全局连接池；显式 import 避免与标准库 kafka 混淆。
 	broker, err := kafka.NewBroker(cfg.Kafka, kafka.WithLogger(logger))
 	if err != nil {
@@ -262,7 +262,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		return messaging.ErrUnknownTopic
 	}
 
-	producer := igniti.Named("demo-producer", igniti.UnitFunc(func(pctx context.Context) error {
+	producer := orbit.Named("demo-producer", orbit.UnitFunc(func(pctx context.Context) error {
 		if cfg.PublishDemo {
 			// 固定订单 ID 重复运行也没问题：每次发布都是追加到 Kafka 末尾的新消息，
 			// 已存在的消费组会从上次提交的位点继续读到这批新消息。
@@ -287,17 +287,17 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, stats *Stats, ext
 		return nil
 	}))
 
-	opts := []igniti.Option{
-		igniti.WithLogger(logger),
-		igniti.WithShutdownTimeout(cfg.ShutdownTimeout), // >= InflightTimeout + ReceiverCloseTimeout，保证位点来得及 Flush
+	opts := []orbit.Option{
+		orbit.WithLogger(logger),
+		orbit.WithShutdownTimeout(cfg.ShutdownTimeout), // >= InflightTimeout + ReceiverCloseTimeout，保证位点来得及 Flush
 		// 所有权与关闭顺序（唯一责任）：
 		//   - broker（共享 Broker）与 pubs（Sender 集合）都是用户的被动资源 → 放 WithClosers；
 		//   - WithClosers 是 LIFO：写 (broker, pubs) → 先 pubs.Close（关 Sender）再 broker.Close（关共享 Transport）；
 		//   - Receiver 归 subs 所有：由 runner 在排空完成后统一 Close（含最终位点 Flush + 退组），绝不再单独传进 WithClosers。
-		igniti.WithClosers(broker, pubs),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
+		orbit.WithClosers(broker, pubs),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM),
 	}
 	opts = append(opts, extraOpts...)
 	logger.Info("starting kafka messaging demo; press Ctrl+C to stop gracefully (in-flight handlers finish, then offsets are flushed)")
-	return igniti.Run(ctx, []igniti.Unit{igniti.Named("kafka-order-consumer", subs), producer}, opts...)
+	return orbit.Run(ctx, []orbit.Unit{orbit.Named("kafka-order-consumer", subs), producer}, opts...)
 }

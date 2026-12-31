@@ -72,8 +72,8 @@ type RollbackMiddleware func(next RollbackFunc) RollbackFunc
 //
 // 只拦查询、拒绝危险语句：
 //
-//	ignitisql.WithHook(ignitisql.Hook{
-//		Query: func(next ignitisql.QueryFunc) ignitisql.QueryFunc {
+//	orbitsql.WithHook(orbitsql.Hook{
+//		Query: func(next orbitsql.QueryFunc) orbitsql.QueryFunc {
 //			return func(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 //				if forbidden(query) {
 //					return nil, errors.New("statement not allowed")

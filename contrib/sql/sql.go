@@ -2,7 +2,7 @@
 //
 // 目录与模块路径为 contrib/sql（包名就是 sql，与标准库 database/sql 同名）：
 // 同一文件同时引用两者时，标准库保持原名（import "database/sql"），本包起别名
-// （ignitisql "github.com/deeplooplabs/igniti/contrib/sql"，与 ignitihttp / ignitilog 的写法一致）。
+// （orbitsql "github.com/deeplooplabs/orbit/contrib/sql"，与 orbithttp / orbitlog 的写法一致）。
 //
 // 做什么：
 //   - Config：driver + DSN + 连接池的常见形态（带 yaml/json tag，可直接 config.Load）。
@@ -22,7 +22,7 @@
 //
 // 不做什么：
 //   - 不做 ORM、查询构建器、连接重试或断路器（用成熟库，或写一个自己的中间件）。
-//   - 不读环境变量 / os.Args / 配置文件，不调 slog.SetDefault，不 import 核心 igniti。
+//   - 不读环境变量 / os.Args / 配置文件，不调 slog.SetDefault，不 import 核心 orbit。
 //     返回标准 *sql.DB，生命周期归调用方：run() 里 defer db.Close()；
 //     DB 属于"简单资源"，DESIGN §3.3 的建议就是不注册 Closer、用 defer 收尾。
 package sql
@@ -108,7 +108,7 @@ func WithHook(hooks ...Hook) Option {
 // 驱动名未注册、DSN 解析失败（实现 DriverContext 的驱动在打开时解析 DSN）在此时同步
 // 报错；其余错误（网络、认证）照常延迟到首次连接。连通性检查由应用在启动期做：
 //
-//	db, err := ignitisql.Open(cfg, ignitisql.WithHook(h))
+//	db, err := orbitsql.Open(cfg, orbitsql.WithHook(h))
 //	if err != nil { return err }
 //	defer db.Close()
 //	if err := db.PingContext(ctx); err != nil { return err }
@@ -142,7 +142,7 @@ func Open(cfg Config, opts ...Option) (*stdsql.DB, error) {
 // 装配使用：自己喂 stdsql.OpenDB，或在前面叠一层外层包装（如 otelsql.OpenDB——
 // 中间件在内层、外层包装在外层）。*sql.DB 取不出自己的 connector，这是唯一的入口。
 //
-//	conn, err := ignitisql.OpenConnector(cfg, ignitisql.WithHook(h))
+//	conn, err := orbitsql.OpenConnector(cfg, orbitsql.WithHook(h))
 //	db := otelsql.OpenDB(conn, otelsql.WithTracerProvider(tp))
 //
 // 带 WithHook 时返回 WrapConnector 的产物（没填任何中间件时就是裸 connector）。驱动实现

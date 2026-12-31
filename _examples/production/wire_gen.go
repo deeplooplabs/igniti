@@ -8,13 +8,13 @@ package main
 
 import (
 	"context"
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/kafka"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/postgres"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/consumer"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/rest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/postgres"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/consumer"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/rest"
 	"log/slog"
 )
 
@@ -32,7 +32,7 @@ import (
 // 生成物 wire_gen.go 要提交；提交前用 go tool wire diff ./... 确认它与注入器一致。
 // 失败路径由生成物负责：任何一个 provider 出错，已经成功的 provider 的 cleanup 按构造的逆序被调用。
 func build(ctx context.Context, cfg Config, logger *slog.Logger) (*deps, func(), error) {
-	health := igniti.NewHealth()
+	health := orbit.NewHealth()
 	config := cfg.HTTP
 	listener, cleanup, err := rest.Listen(config)
 	if err != nil {

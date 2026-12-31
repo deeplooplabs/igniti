@@ -1,4 +1,4 @@
-package igniti
+package orbit
 
 import (
 	"bytes"
@@ -523,7 +523,7 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 		t.Fatalf("got %d lifecycle logs, want %d: %q", len(lines), len(logWant), buf.String())
 	}
 	for i, kind := range logWant {
-		attr := "igniti.event=" + kind
+		attr := "orbit.event=" + kind
 		if !strings.HasSuffix(lines[i], attr) && !strings.Contains(lines[i], attr+" ") {
 			t.Fatalf("line %d should contain %s: %q", i, attr, lines[i])
 		}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/config"
+	"github.com/deeplooplabs/orbit/contrib/config"
 )
 
 type appConfig struct {
@@ -235,29 +235,29 @@ type phConfig struct {
 }
 
 func TestLoad_Placeholders(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
-	t.Setenv("IGNITI_PH_TIMEOUT", "30s")
-	t.Setenv("IGNITI_PH_DEBUG", "true")
-	t.Setenv("IGNITI_PH_RATIO", "0.5")
-	t.Setenv("IGNITI_PH_NUM", "8080")
-	t.Setenv("IGNITI_PH_NULL", "null")
-	t.Setenv("IGNITI_PH_B1", "a:9092")
-	t.Setenv("IGNITI_PH_B2", "b:9092")
-	t.Setenv("IGNITI_PH_INDIRECT", "${IGNITI_PH_ADDR}") // 环境变量的值里带占位符：不得再次展开
-	t.Setenv("IGNITI_PH_PW", "a: b #c [x] *y")          // 文本替换会把 ": " 当键值分隔、把 " #" 当注释
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
+	t.Setenv("ORBIT_PH_TIMEOUT", "30s")
+	t.Setenv("ORBIT_PH_DEBUG", "true")
+	t.Setenv("ORBIT_PH_RATIO", "0.5")
+	t.Setenv("ORBIT_PH_NUM", "8080")
+	t.Setenv("ORBIT_PH_NULL", "null")
+	t.Setenv("ORBIT_PH_B1", "a:9092")
+	t.Setenv("ORBIT_PH_B2", "b:9092")
+	t.Setenv("ORBIT_PH_INDIRECT", "${ORBIT_PH_ADDR}") // 环境变量的值里带占位符：不得再次展开
+	t.Setenv("ORBIT_PH_PW", "a: b #c [x] *y")         // 文本替换会把 ": " 当键值分隔、把 " #" 当注释
 
 	path := writeFile(t, "config.yaml", strings.Join([]string{
-		`http_addr: ${IGNITI_PH_ADDR}`,      // 裸值
-		`timeout: ${IGNITI_PH_TIMEOUT:-5s}`, // 已设置 → 取变量
-		`debug: ${IGNITI_PH_DEBUG}`,         // 裸值 → bool
-		`ratio: ${IGNITI_PH_RATIO}`,         // 裸值 → float
-		`name: "${IGNITI_PH_NUM}"`,          // 带引号 → 字符串 "8080"
-		`label: "${IGNITI_PH_NULL}"`,        // 带引号 → 字符串 "null"，不是 YAML null
+		`http_addr: ${ORBIT_PH_ADDR}`,      // 裸值
+		`timeout: ${ORBIT_PH_TIMEOUT:-5s}`, // 已设置 → 取变量
+		`debug: ${ORBIT_PH_DEBUG}`,         // 裸值 → bool
+		`ratio: ${ORBIT_PH_RATIO}`,         // 裸值 → float
+		`name: "${ORBIT_PH_NUM}"`,          // 带引号 → 字符串 "8080"
+		`label: "${ORBIT_PH_NULL}"`,        // 带引号 → 字符串 "null"，不是 YAML null
 		`brokers:`,
-		`  - ${IGNITI_PH_B1}`,
-		`  - ${IGNITI_PH_B2}`,
-		`note: "esc $${IGNITI_PH_ADDR} ind ${IGNITI_PH_INDIRECT}"`, // 转义 + 值内组合
-		`bare: ${IGNITI_PH_PW}`,                                    // 裸值里的 YAML 特殊字符原样保留，不会重新解析
+		`  - ${ORBIT_PH_B1}`,
+		`  - ${ORBIT_PH_B2}`,
+		`note: "esc $${ORBIT_PH_ADDR} ind ${ORBIT_PH_INDIRECT}"`, // 转义 + 值内组合
+		`bare: ${ORBIT_PH_PW}`,                                   // 裸值里的 YAML 特殊字符原样保留，不会重新解析
 	}, "\n"))
 
 	cfg, err := config.Load(phConfig{}, config.WithFile(path))
@@ -272,7 +272,7 @@ func TestLoad_Placeholders(t *testing.T) {
 		Brokers:  []string{"a:9092", "b:9092"},
 		Name:     "8080",
 		Label:    "null",
-		Note:     "esc ${IGNITI_PH_ADDR} ind ${IGNITI_PH_ADDR}",
+		Note:     "esc ${ORBIT_PH_ADDR} ind ${ORBIT_PH_ADDR}",
 		Bare:     "a: b #c [x] *y",
 	}
 	if !reflect.DeepEqual(cfg, want) {
@@ -281,11 +281,11 @@ func TestLoad_Placeholders(t *testing.T) {
 }
 
 func TestLoad_PlaceholderDefaults(t *testing.T) {
-	t.Setenv("IGNITI_PH_EMPTY", "") // 空串也算未设置（与 shell 的 ${VAR:-default} 一致）
+	t.Setenv("ORBIT_PH_EMPTY", "") // 空串也算未设置（与 shell 的 ${VAR:-default} 一致）
 	path := writeFile(t, "config.yaml", strings.Join([]string{
-		`http_addr: ${IGNITI_PH_MISSING:-:6060}`, // 未设置 → 默认值
-		`timeout: ${IGNITI_PH_EMPTY:-5s}`,        // 空串 → 默认值
-		`name: ${IGNITI_PH_EMPTY:-}`,             // 默认值可以就是空串
+		`http_addr: ${ORBIT_PH_MISSING:-:6060}`, // 未设置 → 默认值
+		`timeout: ${ORBIT_PH_EMPTY:-5s}`,        // 空串 → 默认值
+		`name: ${ORBIT_PH_EMPTY:-}`,             // 默认值可以就是空串
 	}, "\n"))
 
 	cfg, err := config.Load(phConfig{Timeout: time.Minute}, config.WithFile(path))
@@ -300,7 +300,7 @@ func TestLoad_PlaceholderDefaults(t *testing.T) {
 // 只有注释里出现 ${ 也走展开路径：不影响值，报错行号仍是原文的。
 func TestLoad_PlaceholderOnlyInComment(t *testing.T) {
 	path := writeFile(t, "config.yaml", strings.Join([]string{
-		`# ${IGNITI_PH_MISSING} 只是注释，不会被展开`,
+		`# ${ORBIT_PH_MISSING} 只是注释，不会被展开`,
 		``,
 		`http_addr: ":8080"`,
 	}, "\n"))
@@ -313,7 +313,7 @@ func TestLoad_PlaceholderOnlyInComment(t *testing.T) {
 	}
 
 	path = writeFile(t, "config.yaml", strings.Join([]string{
-		`# ${IGNITI_PH_MISSING} 只是注释`,
+		`# ${ORBIT_PH_MISSING} 只是注释`,
 		``,
 		`http_adddr: ":1"`,
 	}, "\n"))
@@ -324,15 +324,15 @@ func TestLoad_PlaceholderOnlyInComment(t *testing.T) {
 
 func TestLoad_PlaceholderUnsetIsError(t *testing.T) {
 	path := writeFile(t, "config.yaml", strings.Join([]string{
-		`http_addr: ":8080"`,         // 1
-		``,                           // 2
-		`timeout: 5s`,                // 3
-		``,                           // 4
-		`name: ${IGNITI_PH_MISSING}`, // 5
+		`http_addr: ":8080"`,        // 1
+		``,                          // 2
+		`timeout: 5s`,               // 3
+		``,                          // 4
+		`name: ${ORBIT_PH_MISSING}`, // 5
 	}, "\n"))
 
 	_, err := config.Load(phConfig{}, config.WithFile(path))
-	want := "config: parse " + path + ": line 5: env IGNITI_PH_MISSING is not set (use ${IGNITI_PH_MISSING:-default} to provide a fallback)"
+	want := "config: parse " + path + ": line 5: env ORBIT_PH_MISSING is not set (use ${ORBIT_PH_MISSING:-default} to provide a fallback)"
 	if err == nil || err.Error() != want {
 		t.Errorf("Load() = %v\nwant %s", err, want)
 	}
@@ -340,17 +340,17 @@ func TestLoad_PlaceholderUnsetIsError(t *testing.T) {
 
 // 未知键检查要把展开后的树重新序列化（会删空行、改缩进），报错行号必须换算回原文。
 func TestLoad_PlaceholdersKeepOriginalLineNumbers(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
-	t.Setenv("IGNITI_PH_BAD", "abc")
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
+	t.Setenv("ORBIT_PH_BAD", "abc")
 	path := writeFile(t, "config.yaml", strings.Join([]string{
-		`note: |`,                   // 1 多行块标量
-		`  line one`,                // 2
-		`  ${IGNITI_PH_ADDR}`,       // 3 块里的占位符
-		``,                          // 4 空行：重新序列化会删掉
-		`timeout: ${IGNITI_PH_BAD}`, // 5 展开后类型错误
-		`brokers: ["a", "b"]`,       // 6 流式序列（重新序列化可能折行）
-		``,                          // 7
-		`http_adddr: ":1"`,          // 8 拼错的键
+		`note: |`,                  // 1 多行块标量
+		`  line one`,               // 2
+		`  ${ORBIT_PH_ADDR}`,       // 3 块里的占位符
+		``,                         // 4 空行：重新序列化会删掉
+		`timeout: ${ORBIT_PH_BAD}`, // 5 展开后类型错误
+		`brokers: ["a", "b"]`,      // 6 流式序列（重新序列化可能折行）
+		``,                         // 7
+		`http_adddr: ":1"`,         // 8 拼错的键
 	}, "\n"))
 
 	_, err := config.Load(phConfig{}, config.WithFile(path))
@@ -377,11 +377,11 @@ type anchoredConfig struct {
 }
 
 func TestLoad_PlaceholdersAnchorsAndMerge(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
 	path := writeFile(t, "config.yaml", strings.Join([]string{
 		`base: &base`,
-		`  http_addr: "${IGNITI_PH_ADDR}"`,
-		`  timeout: ${IGNITI_PH_MISSING:-1s}`,
+		`  http_addr: "${ORBIT_PH_ADDR}"`,
+		`  timeout: ${ORBIT_PH_MISSING:-1s}`,
 		`copy: *base`,
 		`merged:`,
 		`  <<: *base`,
@@ -404,47 +404,47 @@ func TestLoad_PlaceholdersAnchorsAndMerge(t *testing.T) {
 
 // 键不展开：键变了结构就变了。
 func TestLoad_PlaceholdersDoNotExpandKeys(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
-	path := writeFile(t, "config.yaml", "\"${IGNITI_PH_ADDR}\": \":7070\"\n")
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
+	path := writeFile(t, "config.yaml", "\"${ORBIT_PH_ADDR}\": \":7070\"\n")
 
 	_, err := config.Load(phConfig{}, config.WithFile(path))
-	if err == nil || !strings.Contains(err.Error(), `line 1: field ${IGNITI_PH_ADDR} not found`) {
+	if err == nil || !strings.Contains(err.Error(), `line 1: field ${ORBIT_PH_ADDR} not found`) {
 		t.Errorf("Load() = %v, want line 1 的未知键错误（键名字面量）", err)
 	}
 }
 
 func TestLoad_PlaceholderWithoutEnvIsError(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
-	path := writeFile(t, "config.yaml", "http_addr: ${IGNITI_PH_ADDR}\n")
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
+	path := writeFile(t, "config.yaml", "http_addr: ${ORBIT_PH_ADDR}\n")
 
 	_, err := config.Load(phConfig{}, config.WithFile(path), config.WithoutEnv())
-	if err == nil || !strings.Contains(err.Error(), "line 1: placeholder ${IGNITI_PH_ADDR} used but WithoutEnv() is set") {
+	if err == nil || !strings.Contains(err.Error(), "line 1: placeholder ${ORBIT_PH_ADDR} used but WithoutEnv() is set") {
 		t.Errorf("Load() = %v, want WithoutEnv 拒绝占位符", err)
 	}
 
 	// 转义不读环境变量，WithoutEnv 下照常可用。
-	path = writeFile(t, "config.yaml", `name: "$${IGNITI_PH_ADDR}"`+"\n")
+	path = writeFile(t, "config.yaml", `name: "$${ORBIT_PH_ADDR}"`+"\n")
 	cfg, err := config.Load(phConfig{}, config.WithFile(path), config.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Load() = %v", err)
 	}
-	if cfg.Name != "${IGNITI_PH_ADDR}" {
-		t.Errorf("Name = %q, want 字面量 ${IGNITI_PH_ADDR}", cfg.Name)
+	if cfg.Name != "${ORBIT_PH_ADDR}" {
+		t.Errorf("Name = %q, want 字面量 ${ORBIT_PH_ADDR}", cfg.Name)
 	}
 }
 
 func TestYAMLDecoder_Placeholders(t *testing.T) {
-	t.Setenv("IGNITI_PH_ADDR", ":7070")
+	t.Setenv("ORBIT_PH_ADDR", ":7070")
 	decode := config.YAMLDecoder[phConfig]()
 
-	cfg, err := decode([]byte("http_addr: ${IGNITI_PH_ADDR}\n"))
+	cfg, err := decode([]byte("http_addr: ${ORBIT_PH_ADDR}\n"))
 	if err != nil {
 		t.Fatalf("decode() = %v", err)
 	}
 	if cfg.HTTPAddr != ":7070" {
 		t.Errorf("HTTPAddr = %q, want :7070", cfg.HTTPAddr)
 	}
-	if _, err := decode([]byte("http_addr: ${IGNITI_PH_MISSING}\n")); err == nil || !strings.Contains(err.Error(), "line 1: env IGNITI_PH_MISSING is not set") {
+	if _, err := decode([]byte("http_addr: ${ORBIT_PH_MISSING}\n")); err == nil || !strings.Contains(err.Error(), "line 1: env ORBIT_PH_MISSING is not set") {
 		t.Errorf("decode() = %v, want 未设置错误", err)
 	}
 }
@@ -452,21 +452,21 @@ func TestYAMLDecoder_Placeholders(t *testing.T) {
 // ---- env tag 的指针形状 ----
 
 type ptrConfig struct {
-	Limit *int      `yaml:"limit" env:"IGNITI_PT_LIMIT"`
-	Debug *bool     `yaml:"debug" env:"IGNITI_PT_DEBUG"`
-	Name  *string   `yaml:"name"  env:"IGNITI_PT_NAME"`
+	Limit *int      `yaml:"limit" env:"ORBIT_PT_LIMIT"`
+	Debug *bool     `yaml:"debug" env:"ORBIT_PT_DEBUG"`
+	Name  *string   `yaml:"name"  env:"ORBIT_PT_NAME"`
 	Block *ptrBlock `yaml:"block"`
 }
 
 type ptrBlock struct {
-	Enabled *bool `yaml:"enabled" env:"IGNITI_PT_BLOCK_ENABLED"`
-	Max     int   `yaml:"max"     env:"IGNITI_PT_BLOCK_MAX"`
+	Enabled *bool `yaml:"enabled" env:"ORBIT_PT_BLOCK_ENABLED"`
+	Max     int   `yaml:"max"     env:"ORBIT_PT_BLOCK_MAX"`
 }
 
 func TestLoad_EnvPointerScalars(t *testing.T) {
-	t.Setenv("IGNITI_PT_LIMIT", "42")
-	t.Setenv("IGNITI_PT_DEBUG", "false")
-	t.Setenv("IGNITI_PT_NAME", "from-env")
+	t.Setenv("ORBIT_PT_LIMIT", "42")
+	t.Setenv("ORBIT_PT_DEBUG", "false")
+	t.Setenv("ORBIT_PT_NAME", "from-env")
 
 	t.Run("nil 指针：环境变量设置即分配", func(t *testing.T) {
 		cfg, err := config.Load(ptrConfig{})
@@ -502,8 +502,8 @@ func TestLoad_EnvPointerScalarsUnsetKeepsFileValue(t *testing.T) {
 }
 
 func TestLoad_EnvPointerBlock(t *testing.T) {
-	t.Setenv("IGNITI_PT_BLOCK_ENABLED", "false")
-	t.Setenv("IGNITI_PT_BLOCK_MAX", "5")
+	t.Setenv("ORBIT_PT_BLOCK_ENABLED", "false")
+	t.Setenv("ORBIT_PT_BLOCK_MAX", "5")
 
 	t.Run("nil 块：环境变量不能凭空激活", func(t *testing.T) {
 		cfg, err := config.Load(ptrConfig{})
@@ -550,11 +550,11 @@ func TestLoad_EnvPointerBlockUnsetKeepsFileValues(t *testing.T) {
 
 // 指向结构体的指针没有字符串形态：挂在它上面的 env tag 是误用，报错而不是静默忽略。
 func TestLoad_EnvTagOnPointerBlockIsError(t *testing.T) {
-	t.Setenv("IGNITI_PT_BLOCK", "1")
+	t.Setenv("ORBIT_PT_BLOCK", "1")
 	_, err := config.Load(struct {
-		Block *ptrBlock `yaml:"block" env:"IGNITI_PT_BLOCK"`
+		Block *ptrBlock `yaml:"block" env:"ORBIT_PT_BLOCK"`
 	}{})
-	want := "config: env IGNITI_PT_BLOCK: unsupported kind struct"
+	want := "config: env ORBIT_PT_BLOCK: unsupported kind struct"
 	if err == nil || err.Error() != want {
 		t.Errorf("Load() = %v\nwant %s", err, want)
 	}

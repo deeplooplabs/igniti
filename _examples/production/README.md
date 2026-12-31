@@ -1,6 +1,6 @@
 # production：DDD/Clean 分层 + Wire 装配的生产形态 Golden Path
 
-这是一个把 igniti 各 contrib 模块组装成“真实后端生产服务”的参考骨架：HTTP API、PostgreSQL、
+这是一个把 orbit 各 contrib 模块组装成“真实后端生产服务”的参考骨架：HTTP API、PostgreSQL、
 事务性 outbox → Kafka、消费端 Retry + DLQ、健康探针、优雅关停。业务只有“下单—确认”一条线，
 因为它要演示的不是业务功能，而是三件事：**怎么分层、怎么装配、怎么收尾**。
 
@@ -40,12 +40,12 @@ curl -s localhost:18090/healthz/ready                        # {"status":"ok","c
 |---|---|---|---|
 | 领域 | `domain/order` | 聚合、领域事件、仓储端口、领域错误 | 无 |
 | 应用 | `application/orderapp`、`application/outbox` | 用例编排；用例需要的出站端口（`outbox.Store`、`outbox.Publisher`、`outbox.Clock`） | 领域层；其余只有标准库 |
-| 接口层（入站适配器） | `interfaces/rest`、`interfaces/consumer` | 把 HTTP 请求与消息翻译成用例调用；线上的请求/响应形状、重试与死信策略 | 应用层、领域层；框架 `contrib/web`、`contrib/messaging`（`interfaces/rest` 的探针还读 `igniti.Health`）；Wire，只出现在 ProviderSet 里 |
+| 接口层（入站适配器） | `interfaces/rest`、`interfaces/consumer` | 把 HTTP 请求与消息翻译成用例调用；线上的请求/响应形状、重试与死信策略 | 应用层、领域层；框架 `contrib/web`、`contrib/messaging`（`interfaces/rest` 的探针还读 `orbit.Health`）；Wire，只出现在 ProviderSet 里 |
 | 基础设施层（出站适配器） | `infrastructure/postgres`、`infrastructure/kafka`、`infrastructure/ordermem` | 实现端口：SQL、Kafka 连接与句柄 | 应用层、领域层；驱动 `contrib/sql`、`contrib/messaging/kafka`；Wire，只出现在 ProviderSet 里 |
-| 组合根 | 根目录的 `main.go`、`config.go`、`wire.go`、`app.go` | 配置聚合、Wire 注入器、装配点 | 所有层、`igniti`、Wire |
+| 组合根 | 根目录的 `main.go`、`config.go`、`wire.go`、`app.go` | 配置聚合、Wire 注入器、装配点 | 所有层、`orbit`、Wire |
 
 - **依赖只能从外向内**。接口层与基础设施层都依赖应用层和领域层，彼此之间互不依赖：入站适配器只调应用服务，出站适配器只实现端口。换掉 PostgreSQL 或 Kafka 只动 `infrastructure/` 与注入器。
-- **领域层与应用层不 import 任何框架**：没有 igniti、Wire、SQL、Kafka。`outbox.Relay` 只是带 `Run(ctx)` 方法的普通对象，由组合根用 `igniti.UnitFunc` 交给 `igniti.Run`。时间也是端口：应用层只声明自己用到的那个方法，组合根注入 `clock.Real()`，测试注入假时钟。
+- **领域层与应用层不 import 任何框架**：没有 orbit、Wire、SQL、Kafka。`outbox.Relay` 只是带 `Run(ctx)` 方法的普通对象，由组合根用 `orbit.UnitFunc` 交给 `orbit.Run`。时间也是端口：应用层只声明自己用到的那个方法，组合根注入 `clock.Real()`，测试注入假时钟。
 - **适配器里的 Wire 只有声明，没有逻辑**。适配器 import Wire 只是为了写出自己的 ProviderSet（`wire.NewSet`、`wire.Bind`），里面只有构造函数，不含任何装配决策。
 - **接口只出现在端口上**。`order.Repository`、`outbox.Store`、`outbox.Publisher` 都声明在使用它的一侧，由 `infrastructure/` 实现。应用服务本身是具体类型 `*orderapp.Service`：它只有一个实现，再包一层接口不会让任何测试更容易。
 - **包名各不相同**。领域层叫 `order`、应用层叫 `orderapp`：否则同一个文件里 import 两者就得起别名，Wire 的生成物也会给同名的包加序号后缀。
@@ -65,7 +65,7 @@ curl -s localhost:18090/healthz/ready                        # {"status":"ok","c
 ```go
 func build(ctx context.Context, cfg Config, logger *slog.Logger) (*deps, func(), error) {
 	wire.Build(
-		igniti.NewHealth, // 空的检查注册表；检查项在装配点显式 Register
+		orbit.NewHealth, // 空的检查注册表；检查项在装配点显式 Register
 		newOutboxClock,   // 应用层定义时间端口，组合根提供真实时钟
 		// 每个适配器只拿到自己的配置段，不认识整份 Config。
 		wire.FieldsOf(new(Config), "HTTP", "Postgres", "Kafka", "Outbox", "Consumer"),
@@ -84,7 +84,7 @@ func build(ctx context.Context, cfg Config, logger *slog.Logger) (*deps, func(),
 - **适配器自带 ProviderSet**。端口到实现的绑定写在实现一侧：组合根只写 `postgres.ProviderSet`，不需要认识 `*postgres.OrderRepository`；换实现只改这一行。
 - **应用层不 import Wire**。应用层的构造函数就是普通函数，由组合根直接放进图。
 - **配置按段切分**。每个适配器只定义、只认识自己的配置段，`wire.FieldsOf` 把整份 `Config` 的字段分发给它们；适配器不 import 组合根。
-- **unit 用普通 provider 显式列出**。Wire 不能聚合多个同类型的 provider，igniti 也不用命名函数类型去绕——`newUnits` 就是一个手写的切片。
+- **unit 用普通 provider 显式列出**。Wire 不能聚合多个同类型的 provider，orbit 也不用命名函数类型去绕——`newUnits` 就是一个手写的切片。
 - **注入器的产物是 `deps`**。装配点要用的句柄放进这个纯数据结构：探针用的连接池与集群连接、关停用的 closer、启动日志用的监听地址。其余依赖只存在于图里，没有人从这里“解析”依赖。
 
 wire 是 `go.mod` 里声明的 tool，不需要单独安装。改了注入器或任何 provider 之后：
@@ -96,10 +96,10 @@ go tool wire diff ./... # 提交前核对生成物与注入器一致
 
 不要用 `go generate`：生成物自带的指令带 `-mod=mod`，在仓库的 `go.work` 下会报错。任何一个 provider 出错，生成物都会按构造的逆序调用已经成功的 provider 的 cleanup。
 
-装配点 `run`（`app.go`）是跨切面决策唯一的地方——探针、关停、units 都在这里显式列出，不进 Wire 图。摘流同理：本示例没有接入服务发现，所以没有 `igniti.WithDrain`；接入时在这里加一行。
+装配点 `run`（`app.go`）是跨切面决策唯一的地方——探针、关停、units 都在这里显式列出，不进 Wire 图。摘流同理：本示例没有接入服务发现，所以没有 `orbit.WithDrain`；接入时在这里加一行。
 
 ```go
-func run(ctx context.Context, cfg Config, logger *slog.Logger, opts ...igniti.Option) error {
+func run(ctx context.Context, cfg Config, logger *slog.Logger, opts ...orbit.Option) error {
 	d, cleanup, err := build(ctx, cfg, logger)
 	if err != nil {
 		return err
@@ -114,24 +114,24 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, opts ...igniti.Op
 	}
 	logger.Info("service starting", "http_addr", d.ln.Addr().String())
 
-	options := []igniti.Option{
-		igniti.WithLogger(logger),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听的信号
-		igniti.WithHealth(d.health),                       // Run 负责推进健康状态；readiness 依赖它
-		igniti.WithClosers(shutdownClosers(d.brokers, d.publishers)...),
+	options := []orbit.Option{
+		orbit.WithLogger(logger),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听的信号
+		orbit.WithHealth(d.health),                       // Run 负责推进健康状态；readiness 依赖它
+		orbit.WithClosers(shutdownClosers(d.brokers, d.publishers)...),
 	}
 	if cfg.ShutdownTimeout > 0 {
-		options = append(options, igniti.WithShutdownTimeout(cfg.ShutdownTimeout))
+		options = append(options, orbit.WithShutdownTimeout(cfg.ShutdownTimeout))
 	}
-	// opts 放最后：测试或上层可以覆盖上面的选项（例如传 igniti.WithSignals() 关闭信号监听）。
+	// opts 放最后：测试或上层可以覆盖上面的选项（例如传 orbit.WithSignals() 关闭信号监听）。
 	options = append(options, opts...)
-	return igniti.Run(ctx, d.units, options...)
+	return orbit.Run(ctx, d.units, options...)
 }
 ```
 
-`shutdownClosers` 只有一行：返回 `[集群连接, Publishers]`。igniti.Run 按登记的逆序关闭 closer，所以实际是先关 Publishers、再关集群连接——Sender 的关闭错误由它的所有者上报，集群连接只兜底。顺序登记反了不会报错：集群连接会先把 Sender 关掉、拿走它们的关闭错误，Publishers 再关时只返回 nil，一次关停失败就这样被吞掉。所以这个顺序不只写在注释里，还由 `TestShutdownClosesPublishersBeforeBrokers` 用真实的 `igniti.Run` 盯着。
+`shutdownClosers` 只有一行：返回 `[集群连接, Publishers]`。orbit.Run 按登记的逆序关闭 closer，所以实际是先关 Publishers、再关集群连接——Sender 的关闭错误由它的所有者上报，集群连接只兜底。顺序登记反了不会报错：集群连接会先把 Sender 关掉、拿走它们的关闭错误，Publishers 再关时只返回 nil，一次关停失败就这样被吞掉。所以这个顺序不只写在注释里，还由 `TestShutdownClosesPublishersBeforeBrokers` 用真实的 `orbit.Run` 盯着。
 
-`contrib/builtin/wire` 的 `wire.NewCleanup` 是给“只有一个 `func()` cleanup、又想让它进关停阶段”的资源准备的幂等适配器。本示例里要进关停阶段的资源（Publishers、Brokers）本身就是带 ctx 预算的 closer：直接登记拿得到预算，关停错误也进 `igniti.Run` 的返回值，所以用不上它。
+`contrib/builtin/wire` 的 `wire.NewCleanup` 是给“只有一个 `func()` cleanup、又想让它进关停阶段”的资源准备的幂等适配器。本示例里要进关停阶段的资源（Publishers、Brokers）本身就是带 ctx 预算的 closer：直接登记拿得到预算，关停错误也进 `orbit.Run` 的返回值，所以用不上它。
 
 ## 照着扩展
 
@@ -154,20 +154,20 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, opts ...igniti.Op
 
 ### Kafka：命名端点
 
-Kafka 部分是“逻辑 topic 名 → 端点”的 map。字段全部沿用 igniti 的 Kafka 驱动自己的配置类型，不另造一层映射：
+Kafka 部分是“逻辑 topic 名 → 端点”的 map。字段全部沿用 orbit 的 Kafka 驱动自己的配置类型，不另造一层映射：
 
 ```yaml
 kafka:
   order.created:            # 键是逻辑 topic 名：领域事件名、outbox 行、订阅引用的都是它
     brokers: ["127.0.0.1:19093"]
-    client_id: igniti-example-production
+    client_id: orbit-example-production
     topic: orders-v1        # 物理 topic 名只在这里出现；由运维预建，程序不会自己建
     producer: {}            # 驱动的 ProducerConfig：零值字段取驱动默认值
     consumer:
       group: order-worker   # 驱动的 ConsumerConfig
   order.created.DLT:        # 死信端点：要有 producer（发死信），这里再加 consumer 巡检
     brokers: ["127.0.0.1:19093"]
-    client_id: igniti-example-production
+    client_id: orbit-example-production
     topic: orders-dlt-v1
     producer: {}
     consumer:
@@ -183,7 +183,7 @@ kafka:
 | 资源 | 谁创建 | 正常关停时谁关 | 装配中途失败时谁关 |
 |---|---|---|---|
 | 监听 | `rest.Listen` | HTTP unit 的 Down | Wire cleanup 链（最先创建，最后关闭） |
-| PostgreSQL 连接池 | `postgres.Open` | `igniti.Run` 返回后的 Wire cleanup 链 | Wire cleanup 链 |
+| PostgreSQL 连接池 | `postgres.Open` | `orbit.Run` 返回后的 Wire cleanup 链 | Wire cleanup 链 |
 | Receiver | `infrastructure/kafka` 创建，所有权交给 `consumer.New` | `Subscriptions` 的 Down：先等在途处理，再关闭 Receiver 并提交位点 | 交接前由集群连接兜底关闭；交接后由 `consumer.New` 失败时自己关闭 |
 | Publishers（Sender 集合） | `infrastructure/kafka` | closer 阶段 | Wire cleanup 链 |
 | Kafka 集群连接 | `infrastructure/kafka` | closer 阶段 | Wire cleanup 链 |
@@ -194,12 +194,12 @@ kafka:
     http-api        优雅关停，等在途请求处理完
     outbox-relay    ctx 取消即退出；没发出去的事件留在 outbox 里
     order-consumer  停止拉取 → 等在途处理（≤ inflight_timeout）→ 关 Receiver 并提交位点
-→ closers 逆序（串行，共享 igniti.WithCloseTimeout 预算，默认 5s）：Publishers → 集群连接
-→ igniti.Run 返回 → Wire 的 cleanup 链逆序执行：关连接池、关监听
+→ closers 逆序（串行，共享 orbit.WithCloseTimeout 预算，默认 5s）：Publishers → 集群连接
+→ orbit.Run 返回 → Wire 的 cleanup 链逆序执行：关连接池、关监听
 ```
 
-- **Wire 的 cleanup 只为装配失败负责**。正常关停时 Publishers、集群连接、Subscriptions 会被关两次：先由 `igniti.Run` 带预算地关，`Run` 返回后 cleanup 链再调一次。它们的 Close 都是幂等的，第二次是 no-op。
-- **真实失败不被吞掉**。排空窗口到期、位点提交失败、closer 超时都会出现在 `igniti.Run` 的返回值里；只有 `context.Canceled` 被归一化成正常退出。优雅关停的时间上界是 ShutdownTimeout + CloseTimeout，与 unit 数量无关。
+- **Wire 的 cleanup 只为装配失败负责**。正常关停时 Publishers、集群连接、Subscriptions 会被关两次：先由 `orbit.Run` 带预算地关，`Run` 返回后 cleanup 链再调一次。它们的 Close 都是幂等的，第二次是 no-op。
+- **真实失败不被吞掉**。排空窗口到期、位点提交失败、closer 超时都会出现在 `orbit.Run` 的返回值里；只有 `context.Canceled` 被归一化成正常退出。优雅关停的时间上界是 ShutdownTimeout + CloseTimeout，与 unit 数量无关。
 - **停机预算**：`shutdown_timeout` 要盖得住消费端的收尾——`consumer.inflight_timeout`（排空在途处理）加上 `messaging.DefaultReceiverCloseTimeout`（关闭 Receiver 并提交位点，默认 10s），排空窗口里完成的确认才来得及提交。示例取 5s + 10s ≤ 20s。排空窗口到期时仍在途的处理被取消：消息不确认（重启后由 Kafka 重投）、不进死信，unit 的 `Up` 返回 `messaging.ErrInflightTimeout`。
 
 ## 投递语义
@@ -217,16 +217,16 @@ kafka:
 - `domain/order`、`application/*`：纯单元测试。relay 用假时钟推进：时间只在测试推进时钟时前进，没有 sleep，也没有轮询等待。同步点和 `schedule`、`testing` 示例里的一样——时钟包装器先把定时器登记进假时钟，再通知测试推进。
 - `interfaces/*`：用 `httptest` 与进程内的内存消息驱动测适配器本身，仓储端口换成 `infrastructure/ordermem` 或测试里的桩——例如把处理卡在仓储里，验证排空窗口；或者让三个处理互相等待，验证它们确实在并发运行。
 - `infrastructure/*`：配置校验、装配失败这些不碰后端的用例照常跑。
-- 组合根：关停顺序用真实的 `igniti.Run` 配两个记录顺序的 closer 来核对；端到端测试只验证装配——readiness 通过 → 下单 → 经 Kafka 确认 → 关停后 `run` 返回 nil。
+- 组合根：关停顺序用真实的 `orbit.Run` 配两个记录顺序的 closer 来核对；端到端测试只验证装配——readiness 通过 → 下单 → 经 Kafka 确认 → 关停后 `run` 返回 nil。
 
 需要真实 PostgreSQL / Kafka 的用例是选择加入的，默认跳过：
 
 ```bash
 docker compose up -d
-IGNITI_IT_PRODUCTION=1 go test -race ./...
+ORBIT_IT_PRODUCTION=1 go test -race ./...
 ```
 
-需要后端的适配器用例互不干扰：PostgreSQL 的用例每个独占一个空数据库（`internal/testutil` 负责创建与清理），Kafka 的用例共用预建的 topic、只认自己发出的 key。所以各包可以并行跑，也可以和一个正在运行的服务实例共用同一个栈。端到端用例走的是默认配置——共享的 `igniti` 库与 `order-worker` 消费组：它只断言自己那张订单最终被确认，不假设是哪个消费者消费的。
+需要后端的适配器用例互不干扰：PostgreSQL 的用例每个独占一个空数据库（`internal/testutil` 负责创建与清理），Kafka 的用例共用预建的 topic、只认自己发出的 key。所以各包可以并行跑，也可以和一个正在运行的服务实例共用同一个栈。端到端用例走的是默认配置——共享的 `orbit` 库与 `order-worker` 消费组：它只断言自己那张订单最终被确认，不假设是哪个消费者消费的。
 
 ## 规模提示（示例的边界）
 

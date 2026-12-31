@@ -1,3 +1,3 @@
-module github.com/deeplooplabs/igniti/contrib/messaging
+module github.com/deeplooplabs/orbit/contrib/messaging
 
 go 1.25

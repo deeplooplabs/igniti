@@ -561,7 +561,7 @@ func TestResolverLoggerInjection(t *testing.T) {
 	}
 }
 
-// TestResolverOptionValidation 锁定 igniti 风格的构造期校验：nil 引用与
+// TestResolverOptionValidation 锁定 orbit 风格的构造期校验：nil 引用与
 // 非正数一律 NewResolver 报错，不静默忽略（对齐 WithHeartbeatInterval 形态）。
 func TestResolverOptionValidation(t *testing.T) {
 	_, err := NewResolver(nil)

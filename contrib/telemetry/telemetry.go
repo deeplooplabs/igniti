@@ -256,7 +256,7 @@ func (t *Telemetry) Propagator() propagation.TextMapPropagator {
 // budget. It is safe to call concurrently or repeatedly; the first call owns
 // the actual shutdown and its result is returned to later callers.
 //
-// Call Close after igniti.Run returns instead of registering Telemetry as a Run
+// Call Close after orbit.Run returns instead of registering Telemetry as a Run
 // closer. This keeps the providers open while Run publishes any late shutdown
 // events and drains all admitted lifecycle Topic deliveries.
 func (t *Telemetry) Close(ctx context.Context) error {

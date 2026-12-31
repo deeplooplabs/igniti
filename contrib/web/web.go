@@ -7,7 +7,7 @@
 //   - 不造路由器、不做反射绑定、不做接口断言自动注册；路由用 http.ServeMux（Go 1.22+ pattern）
 //     或你选的任何 net/http 兼容路由器；
 //   - logger 为 nil 时退回 slog.Default()（本包从不调用 slog.SetDefault）；
-//   - 目前零第三方依赖，只依赖核心的 igniti.Health 与 contrib/builtin/health（仅 MountHealth 用到）；
+//   - 目前零第三方依赖，只依赖核心的 orbit.Health 与 contrib/builtin/health（仅 MountHealth 用到）；
 //     本包独立成 module contrib/web，是为了给后续会引入的 web 相关依赖留出边界，不牵动 contrib/builtin。
 //
 // 推荐中间件顺序（Chain 的第一个参数是最外层、最先执行）：

@@ -22,8 +22,8 @@ const (
 	subscriberClosed
 )
 
-// Subscriptions 管理一组按逻辑 topic 注册的订阅，本身实现 igniti.Unit（Up / Down 结构化满足，
-// 本包不需要 import 根包 igniti）。
+// Subscriptions 管理一组按逻辑 topic 注册的订阅，本身实现 orbit.Unit（Up / Down 结构化满足，
+// 本包不需要 import 根包 orbit）。
 //
 // 职责与边界：
 //   - 持有 map[TopicMapping]Receiver（构造即转移 Receiver 句柄所有权；Subscriptions 负责在关停时恰好关闭每个句柄一次）；
@@ -33,7 +33,7 @@ const (
 //   - 核心负责并发 worker、顺序落槽、排空窗口、Ack 协议、中间件、ErrorHandler/DLQ 与 fail-fast / 隔离策略；
 //     Receiver 只负责拉取、确认句柄与位点提交。
 //
-// 错误报告归属（与 igniti.Run 的 runErrs / shutdownErrs 对齐、不重复上报）：
+// 错误报告归属（与 orbit.Run 的 runErrs / shutdownErrs 对齐、不重复上报）：
 //   - 订阅启动失败、handler/ErrorHandler 失败、驱动不可恢复错误、排空超时、位点冲刷与句柄关闭失败，
 //     统一通过 Up 的返回值报告；
 //   - Down(ctx) 只发停止信号并在预算内等待：正常等到全部退出时返回 nil；预算先耗尽时立即取消在途
@@ -206,10 +206,10 @@ func (m *Subscriptions) Subscribe(logical string, handler HandlerFunc, opts ...S
 	return nil
 }
 
-// Up 启动全部已登记订阅并阻塞监督，满足 igniti.Unit 的 Up 契约：
+// Up 启动全部已登记订阅并阻塞监督，满足 orbit.Unit 的 Up 契约：
 //   - 外部/框架取消 ctx 或调用 Down：走优雅序列（丢弃未开始消息 → 在途排空 → 关 Receiver 并最后 Flush），
 //     正常完成返回 nil（若关停中仍有真实错误如 Flush 失败，则聚合返回）；
-//   - 默认 fail-fast：任一订阅出错立即取消其余订阅并等待它们退出，返回聚合非 nil error（触发 igniti 异常关停）；
+//   - 默认 fail-fast：任一订阅出错立即取消其余订阅并等待它们退出，返回聚合非 nil error（触发 orbit 异常关停）；
 //   - WithErrorIsolation 模式：单条订阅失败只取消它自己，调用隔离回调并记日志，其他订阅继续；
 //     全部订阅自行失败退出时返回聚合 error；若由停止信号触发退出则返回 nil（历史失败已通过回调实时上报）。
 func (m *Subscriptions) Up(ctx context.Context) (retErr error) {
@@ -339,7 +339,7 @@ func (m *Subscriptions) supervise(ctx context.Context, runCancel context.CancelF
 	return joinErrors(errs)
 }
 
-// Down 请求停止全部订阅并在 ctx 预算内等待全部清理完成。结构化满足 igniti.Unit 的 Down 契约。
+// Down 请求停止全部订阅并在 ctx 预算内等待全部清理完成。结构化满足 orbit.Unit 的 Down 契约。
 //
 //   - 订阅运行/排空/位点冲刷错误统一由 Up 的返回值报告；Down 在正常等到全部退出时返回 nil；
 //   - ctx 预算先耗尽时：立即取消所有在途 handler 的 ctx（触发后端消息留待重投）并返回 ctx.Err()，

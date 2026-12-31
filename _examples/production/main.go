@@ -21,7 +21,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/deeplooplabs/igniti/contrib/config"
+	"github.com/deeplooplabs/orbit/contrib/config"
 )
 
 func main() {

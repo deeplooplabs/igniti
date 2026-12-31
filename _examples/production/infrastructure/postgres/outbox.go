@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
 )
 
 // Outbox 用 PostgreSQL 实现 outbox.Store。

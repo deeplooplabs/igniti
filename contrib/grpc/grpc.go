@@ -1,9 +1,9 @@
-// Package grpc 把 google.golang.org/grpc 的 *grpc.Server 适配为 igniti.Unit。
+// Package grpc 把 google.golang.org/grpc 的 *grpc.Server 适配为 orbit.Unit。
 //
 // 包名就是 grpc，与官方包 google.golang.org/grpc 同名：同一文件同时 import 两者时，
-// 请给本包起别名（如 ignitigrpc ".../contrib/grpc"），包内用 grpc 原样引用官方包。
+// 请给本包起别名（如 orbitgrpc ".../contrib/grpc"），包内用 grpc 原样引用官方包。
 //
-// 不 import igniti：返回的 Unit 有 Up/Down 两个方法，天然满足 igniti.Unit。
+// 不 import orbit：返回的 Unit 有 Up/Down 两个方法，天然满足 orbit.Unit。
 package grpc
 
 import (
@@ -17,7 +17,7 @@ import (
 	"google.golang.org/grpc"
 )
 
-// Unit 是满足 igniti.Unit 的 gRPC 服务单元。
+// Unit 是满足 orbit.Unit 的 gRPC 服务单元。
 type Unit struct {
 	srv *grpc.Server
 	ln  net.Listener

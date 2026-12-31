@@ -17,16 +17,16 @@ import (
 	"testing"
 	"time"
 
-	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
-	ignitizap "github.com/deeplooplabs/igniti/contrib/log/zap"
+	orbitlog "github.com/deeplooplabs/orbit/contrib/builtin/log"
+	orbitzap "github.com/deeplooplabs/orbit/contrib/log/zap"
 )
 
 var builders = []struct {
 	name  string
-	build func(ignitilog.Config) (slog.Handler, error)
+	build func(orbitlog.Config) (slog.Handler, error)
 }{
-	{"json", ignitizap.JSON},
-	{"console", ignitizap.Console},
+	{"json", orbitzap.JSON},
+	{"console", orbitzap.Console},
 }
 
 // logValuer 是解析后才暴露值的属性。
@@ -45,11 +45,11 @@ func (w *flushWriter) Flush() error {
 	return w.err
 }
 
-// newLogger 按 Config 经 ignitilog.NewHandler 构造 logger，输出写进 buf。
-func newLogger(t *testing.T, build func(ignitilog.Config) (slog.Handler, error), cfg ignitilog.Config, buf *bytes.Buffer) *slog.Logger {
+// newLogger 按 Config 经 orbitlog.NewHandler 构造 logger，输出写进 buf。
+func newLogger(t *testing.T, build func(orbitlog.Config) (slog.Handler, error), cfg orbitlog.Config, buf *bytes.Buffer) *slog.Logger {
 	t.Helper()
 	cfg.Writer = buf
-	h, _, err := ignitilog.NewHandler(build, cfg)
+	h, _, err := orbitlog.NewHandler(build, cfg)
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -73,7 +73,7 @@ func lastJSONLine(t *testing.T, buf *bytes.Buffer) map[string]any {
 func TestJSONFields(t *testing.T) {
 	var buf bytes.Buffer
 	ts := time.Date(2026, 12, 27, 19, 0, 0, 123456789, time.UTC)
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{Level: "info"}, &buf)
+	logger := newLogger(t, orbitzap.JSON, orbitlog.Config{Level: "info"}, &buf)
 
 	logger.Debug("dropped")
 	if buf.Len() != 0 {
@@ -137,7 +137,7 @@ func TestJSONFields(t *testing.T) {
 func TestErrorHasNoStacktrace(t *testing.T) {
 	// zapslog 默认给 Error 及以上记录附带堆栈；slog 没有堆栈语义，这里关掉。
 	var buf bytes.Buffer
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{}, &buf)
+	logger := newLogger(t, orbitzap.JSON, orbitlog.Config{}, &buf)
 	logger.Error("failed", "err", errors.New("boom"))
 	if got := lastJSONLine(t, &buf); got["level"] != "error" || got["err"] != "boom" {
 		t.Errorf("record = %v, want level=error err=boom", got)
@@ -172,9 +172,9 @@ func TestValueEncodingMatchesStdlib(t *testing.T) {
 	envelope := map[string]bool{"time": true, "level": true, "msg": true, "ts": true}
 
 	var outputs []map[string]any
-	for _, build := range []func(ignitilog.Config) (slog.Handler, error){ignitilog.StdlibJSON, ignitizap.JSON} {
+	for _, build := range []func(orbitlog.Config) (slog.Handler, error){orbitlog.StdlibJSON, orbitzap.JSON} {
 		var buf bytes.Buffer
-		logger := newLogger(t, build, ignitilog.Config{}, &buf)
+		logger := newLogger(t, build, orbitlog.Config{}, &buf)
 		logger.LogAttrs(context.Background(), slog.LevelWarn, "cmp", attrs...)
 		m := lastJSONLine(t, &buf)
 		for k := range envelope {
@@ -206,7 +206,7 @@ func TestConsoleLine(t *testing.T) {
 func checkConsoleLine(t *testing.T, nanos int, want string) {
 	t.Helper()
 	var buf bytes.Buffer
-	h, _, err := ignitilog.NewHandler(ignitizap.Console, ignitilog.Config{Writer: &buf})
+	h, _, err := orbitlog.NewHandler(orbitzap.Console, orbitlog.Config{Writer: &buf})
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -242,7 +242,7 @@ func TestLevelVarDrivesLevel(t *testing.T) {
 		t.Run(b.name, func(t *testing.T) {
 			lv := new(slog.LevelVar)
 			var buf bytes.Buffer
-			logger := newLogger(t, b.build, ignitilog.Config{LevelVar: lv}, &buf)
+			logger := newLogger(t, b.build, orbitlog.Config{LevelVar: lv}, &buf)
 
 			lv.Set(slog.LevelWarn)
 			logger.Info("dropped")
@@ -265,7 +265,7 @@ func TestLevelVarDrivesLevel(t *testing.T) {
 			}
 
 			// Level 非空时写入调用方提供的 LevelVar，归一化规则同 StdlibJSON。
-			if _, _, err := ignitilog.NewHandler(b.build, ignitilog.Config{Level: "debug", LevelVar: lv, Writer: io.Discard}); err != nil {
+			if _, _, err := orbitlog.NewHandler(b.build, orbitlog.Config{Level: "debug", LevelVar: lv, Writer: io.Discard}); err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
 			if got := lv.Level(); got != slog.LevelDebug {
@@ -280,7 +280,7 @@ func TestEnabledMapping(t *testing.T) {
 	var buf bytes.Buffer
 	trace := new(slog.LevelVar)
 	trace.Set(slog.LevelDebug - 4)
-	logger := newLogger(t, ignitizap.JSON, ignitilog.Config{LevelVar: trace}, &buf)
+	logger := newLogger(t, orbitzap.JSON, orbitlog.Config{LevelVar: trace}, &buf)
 	logger.Log(context.Background(), slog.LevelDebug-4, "trace")
 	if got := lastJSONLine(t, &buf)["level"]; got != "debug" {
 		t.Errorf("LevelDebug-4 written as %v, want debug (zap has no trace level)", got)
@@ -309,7 +309,7 @@ func TestEnabledMapping(t *testing.T) {
 		t.Run(fmt.Sprintf("at=%s level=%s", tt.at, tt.level), func(t *testing.T) {
 			lv := new(slog.LevelVar)
 			lv.Set(tt.at)
-			root, _, err := ignitilog.NewHandler(ignitizap.JSON, ignitilog.Config{LevelVar: lv, Writer: io.Discard})
+			root, _, err := orbitlog.NewHandler(orbitzap.JSON, orbitlog.Config{LevelVar: lv, Writer: io.Discard})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -331,14 +331,14 @@ func TestAddSource(t *testing.T) {
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			var with, without bytes.Buffer
-			h, _, err := ignitilog.NewHandler(b.build, ignitilog.Config{AddSource: true, Writer: &with})
+			h, _, err := orbitlog.NewHandler(b.build, orbitlog.Config{AddSource: true, Writer: &with})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
 			_, file, line, _ := runtime.Caller(0) // 下一行是日志调用点
 			slog.New(h).Info("here")
 
-			h, _, err = ignitilog.NewHandler(b.build, ignitilog.Config{Writer: &without})
+			h, _, err = orbitlog.NewHandler(b.build, orbitlog.Config{Writer: &without})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -357,7 +357,7 @@ func TestAddSource(t *testing.T) {
 
 func TestWithAttrsAndGroup(t *testing.T) {
 	var buf bytes.Buffer
-	h, _, err := ignitilog.NewHandler(ignitizap.JSON, ignitilog.Config{Writer: &buf})
+	h, _, err := orbitlog.NewHandler(orbitzap.JSON, orbitlog.Config{Writer: &buf})
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -378,7 +378,7 @@ func TestFlushableFromWriter(t *testing.T) {
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			w := &flushWriter{}
-			_, flush, err := ignitilog.NewHandler(b.build, ignitilog.Config{Writer: w})
+			_, flush, err := orbitlog.NewHandler(b.build, orbitlog.Config{Writer: w})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -387,7 +387,7 @@ func TestFlushableFromWriter(t *testing.T) {
 			}
 
 			// 不支持刷出的 Writer 退化为 no-op，Flushable 恒非 nil。
-			_, flush, err = ignitilog.NewHandler(b.build, ignitilog.Config{Writer: &bytes.Buffer{}})
+			_, flush, err = orbitlog.NewHandler(b.build, orbitlog.Config{Writer: &bytes.Buffer{}})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -405,12 +405,12 @@ func TestStandaloneCall(t *testing.T) {
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			// 直接调用也走归一化：Level 非法报错（不会静默回退到 info）。
-			if _, err := b.build(ignitilog.Config{Level: "nope", Writer: io.Discard}); err == nil || !strings.Contains(err.Error(), "unrecognized level") {
+			if _, err := b.build(orbitlog.Config{Level: "nope", Writer: io.Discard}); err == nil || !strings.Contains(err.Error(), "unrecognized level") {
 				t.Errorf("build(Level: nope) error = %v, want unrecognized level", err)
 			}
 
 			var buf bytes.Buffer
-			h, err := b.build(ignitilog.Config{Writer: &buf})
+			h, err := b.build(orbitlog.Config{Writer: &buf})
 			if err != nil {
 				t.Fatalf("build() error = %v", err)
 			}
@@ -428,7 +428,7 @@ func TestStandaloneCall(t *testing.T) {
 			}
 
 			// Writer 为 nil 默认 os.Stderr：只验证能构造，不往 stderr 写。
-			if h, err := b.build(ignitilog.Config{}); err != nil || h == nil {
+			if h, err := b.build(orbitlog.Config{}); err != nil || h == nil {
 				t.Errorf("build(Config{}) = (%v, %v), want non-nil handler", h, err)
 			}
 		})
@@ -440,7 +440,7 @@ func TestConcurrentWrites(t *testing.T) {
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			logger := newLogger(t, b.build, ignitilog.Config{}, &buf)
+			logger := newLogger(t, b.build, orbitlog.Config{}, &buf)
 
 			const goroutines, perGoroutine = 32, 50
 			var wg sync.WaitGroup

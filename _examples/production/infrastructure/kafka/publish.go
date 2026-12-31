@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 // NewPublishers 为每个带 producer 的端点建一个 Sender，组装成 Publishers。

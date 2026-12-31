@@ -8,24 +8,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/postgres"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	ignitisql "github.com/deeplooplabs/igniti/contrib/sql"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/postgres"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
 )
 
 // 打开失败时必须自己收尾，并且不留下 cleanup 让 Wire 去调。
 func TestOpenFailsOutsideTheStack(t *testing.T) {
 	tests := map[string]struct {
-		cfg      ignitisql.Config
+		cfg      orbitsql.Config
 		wantText string
 	}{
 		// 连接池都没建起来：contrib/sql 的配置校验拦下。
-		"invalid config": {ignitisql.Config{}, "driver"},
+		"invalid config": {orbitsql.Config{}, "driver"},
 		// 验证的只是“连不上就失败”：这个端口上没有数据库。
 		"unreachable": {
-			ignitisql.Config{Driver: "pgx", DSN: "postgres://igniti:igniti@127.0.0.1:1/igniti?sslmode=disable"},
+			orbitsql.Config{Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/orbit?sslmode=disable"},
 			"postgres: ping:",
 		},
 	}

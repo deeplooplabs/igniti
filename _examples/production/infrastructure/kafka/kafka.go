@@ -9,7 +9,7 @@
 //   - Publishers 拥有 Sender；Receiver 创建后交给 interfaces/consumer，由 Subscriptions 接管。
 //
 // 每个拥有资源的 provider 都返回 Wire cleanup，装配中途失败时逆序释放；正常关停时
-// Publishers 与 Brokers 另由组合根登记为 igniti 的 closer（带预算、按顺序）。两条路径调用的
+// Publishers 与 Brokers 另由组合根登记为 orbit 的 closer（带预算、按顺序）。两条路径调用的
 // 都是同一个幂等的 Close，重复调用无害。
 package kafka
 
@@ -22,9 +22,9 @@ import (
 
 	"github.com/google/wire"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
 )
 
 // ProviderSet 贡献集群连接、发布端、接收句柄，以及实现 outbox.Publisher 的事件出口。

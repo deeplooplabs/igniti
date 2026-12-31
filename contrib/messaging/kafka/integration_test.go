@@ -14,16 +14,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	ignitikafka "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	orbitkafka "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
 	segkafka "github.com/segmentio/kafka-go"
 )
 
 func itBrokers(t *testing.T) []string {
 	t.Helper()
-	v := os.Getenv("IGNITI_KAFKA_BROKERS")
+	v := os.Getenv("ORBIT_KAFKA_BROKERS")
 	if v == "" {
-		t.Skip("设置 IGNITI_KAFKA_BROKERS 后运行真实 Kafka 集成测试（或执行 scripts/kafka-it.sh）")
+		t.Skip("设置 ORBIT_KAFKA_BROKERS 后运行真实 Kafka 集成测试（或执行 scripts/kafka-it.sh）")
 	}
 	return strings.Split(v, ",")
 }
@@ -37,12 +37,12 @@ func itLogger() *slog.Logger {
 
 func uniqSuffix() string { return fmt.Sprintf("%d", time.Now().UnixNano()) }
 
-func newITBroker(t *testing.T) *ignitikafka.Broker {
+func newITBroker(t *testing.T) *orbitkafka.Broker {
 	t.Helper()
-	b, err := ignitikafka.NewBroker(ignitikafka.Config{
+	b, err := orbitkafka.NewBroker(orbitkafka.Config{
 		Brokers:  itBrokers(t),
-		ClientID: "igniti-it",
-	}, ignitikafka.WithLogger(itLogger()))
+		ClientID: "orbit-it",
+	}, orbitkafka.WithLogger(itLogger()))
 	if err != nil {
 		t.Fatalf("NewBroker failed: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	pingCancel()
 
 	// 两个 Sender 共享同一个 Broker（共享底层 Transport，各自绑定不同物理 topic）
-	sender, err := broker.NewSender(ignitikafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	sender, err := broker.NewSender(orbitkafka.ProducerConfig{Topic: physical, BatchSize: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	}
 
 	// 消费组先订阅再发布，确保 60 条全部在订阅就绪后消费
-	recv, err := broker.NewReceiver(ignitikafka.ConsumerConfig{
+	recv, err := broker.NewReceiver(orbitkafka.ConsumerConfig{
 		Topic: physical, Group: group, StartOffset: "earliest",
 	})
 	if err != nil {
@@ -149,8 +149,8 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 		if m.Destination != logical {
 			return fmt.Errorf("Destination should be logical %q, got %q", logical, m.Destination)
 		}
-		if ignitikafka.Topic(m) != physical {
-			return fmt.Errorf("physical metadata topic should be %q, got %q", physical, ignitikafka.Topic(m))
+		if orbitkafka.Topic(m) != physical {
+			return fmt.Errorf("physical metadata topic should be %q, got %q", physical, orbitkafka.Topic(m))
 		}
 		if m.Partition < 0 || m.Partition >= 3 {
 			return fmt.Errorf("expected valid Kafka partition, got %d", m.Partition)
@@ -204,7 +204,7 @@ func TestIntegrationLogicalPhysicalMappingAndGroupResume(t *testing.T) {
 	mu.Unlock()
 
 	// 同一消费组重启：位点已提交，不应再收到那 60 条旧消息
-	recv2, err := broker.NewReceiver(ignitikafka.ConsumerConfig{
+	recv2, err := broker.NewReceiver(orbitkafka.ConsumerConfig{
 		Topic: physical, Group: group, StartOffset: "earliest",
 	})
 	if err != nil {
@@ -244,7 +244,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	createTopic(t, physical, 1) // 单分区确保严格全局顺序
 
 	broker := newITBroker(t)
-	sender, _ := broker.NewSender(ignitikafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	sender, _ := broker.NewSender(orbitkafka.ProducerConfig{Topic: physical, BatchSize: 1})
 	for i := range 8 {
 		if err := sender.Send(ctx, messaging.NewMessage([]byte(fmt.Sprintf("m%d", i)), messaging.WithKey("k"))); err != nil {
 			t.Fatalf("send m%d failed: %v", i, err)
@@ -252,7 +252,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	}
 
 	// 第一轮：m0 成功，m1 失败（默认 ErrorHandler：不 Ack 停订阅）
-	r1, err := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r1, err := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	c1()
 
 	// 第二轮：同组重启，应从 m1 开始拿到 m1..m7（m0 不重复、m1 不丢、后面的不跳过）
-	r2, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r2, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	sm2, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
 		messaging.NewTopicMapping(physical, physical): r2,
 	}, messaging.WithSubscriberLogger(itLogger()))
@@ -326,7 +326,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	pmDLQ, err := messaging.NewPublishers(map[messaging.TopicMapping]messaging.Sender{
 		messaging.NewTopicMapping("redeliver.logical", physical): sender,
 		messaging.NewTopicMapping("redeliver.logical.DLT", dlqPhysical): func() messaging.Sender {
-			s, _ := broker.NewSender(ignitikafka.ProducerConfig{Topic: dlqPhysical, BatchSize: 1})
+			s, _ := broker.NewSender(orbitkafka.ProducerConfig{Topic: dlqPhysical, BatchSize: 1})
 			return s
 		}(),
 	})
@@ -339,7 +339,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	for _, s := range []string{"n0", "n1"} {
 		_ = sender.Send(ctx, messaging.NewMessage([]byte(s), messaging.WithKey("k")))
 	}
-	r3c, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
+	r3c, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: group, StartOffset: "earliest"})
 	sm3, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
 		messaging.NewTopicMapping("redeliver.logical", physical): r3c,
 	},
@@ -376,7 +376,7 @@ func TestIntegrationRestartRedeliveryNoSkipAndDLQ(t *testing.T) {
 	mu.Unlock()
 
 	// 验证死信 topic 中确实有原 payload 与错误头
-	dr, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: dlqPhysical, Group: "dlq-reader-" + suffix, StartOffset: "earliest"})
+	dr, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: dlqPhysical, Group: "dlq-reader-" + suffix, StartOffset: "earliest"})
 	// 直接用轻量 Receiver 读取一条死信
 	mc, _, err := dr.Receive(ctx)
 	if err != nil {
@@ -409,11 +409,11 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 	broker := newITBroker(t)
 
 	t.Run("OrderByPartition 每个分区内 offset 严格递增", func(t *testing.T) {
-		s, _ := broker.NewSender(ignitikafka.ProducerConfig{Topic: physical, BatchSize: 10})
+		s, _ := broker.NewSender(orbitkafka.ProducerConfig{Topic: physical, BatchSize: 10})
 		for range 200 {
 			_ = s.Send(ctx, messaging.NewMessage([]byte("v"))) // 无 Key → 分散到 4 个分区
 		}
-		r, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
+		r, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: "ord-" + suffix, StartOffset: "earliest"})
 		sm, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{
 			messaging.NewTopicMapping(physical, physical): r,
 		}, messaging.WithSubscriberLogger(itLogger()))
@@ -426,7 +426,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			part := m.Partition
-			off := ignitikafka.Offset(m)
+			off := orbitkafka.Offset(m)
 			if prev, ok := lastOffset[part]; ok && off <= prev {
 				return fmt.Errorf("partition %d offset regression: prev=%d now=%d", part, prev, off)
 			}
@@ -454,11 +454,11 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 	})
 
 	t.Run("Kafka 空 Group 在 NewReceiver 装配期拒绝、缺失 topic 消费端绝不主动创建、Broker.Close 兜底清理", func(t *testing.T) {
-		if _, err := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: ""}); !errors.Is(err, ignitikafka.ErrGroupRequired) {
+		if _, err := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: ""}); !errors.Is(err, orbitkafka.ErrGroupRequired) {
 			t.Fatalf("empty group want ErrGroupRequired, got %v", err)
 		}
 		missing := "nonexistent-topic-" + suffix
-		r, err := broker.NewReceiver(ignitikafka.ConsumerConfig{
+		r, err := broker.NewReceiver(orbitkafka.ConsumerConfig{
 			Topic: missing, Group: "g-nonexist",
 			TopicReadyTimeout: 300 * time.Millisecond,
 		})
@@ -487,7 +487,7 @@ func TestIntegrationOrderingAndGuardrails(t *testing.T) {
 		}
 
 		// 生产者默认 AllowAutoTopicCreation=false 发往不存在 topic 也应在预算内报错而非死等
-		ps, _ := broker.NewSender(ignitikafka.ProducerConfig{
+		ps, _ := broker.NewSender(orbitkafka.ProducerConfig{
 			Topic: missing, TopicReadyTimeout: 300 * time.Millisecond,
 		})
 		err = ps.Send(ctx, messaging.NewMessage([]byte("x")))
@@ -507,13 +507,13 @@ func TestIntegrationMultiGroupFanoutAndCompetingInstances(t *testing.T) {
 	createTopic(t, physical, 2)
 
 	broker := newITBroker(t)
-	s, _ := broker.NewSender(ignitikafka.ProducerConfig{Topic: physical, BatchSize: 1})
+	s, _ := broker.NewSender(orbitkafka.ProducerConfig{Topic: physical, BatchSize: 1})
 
 	// 组 G1 起两个独立 Subscriptions 模拟同组竞争实例？不同逻辑名注册同一物理 Receiver 不允许共享实例，
 	// 这里模拟真实跨进程：G1 两个独立 Receiver 实例（不同进程各自构造）竞争分区；G2 一个独立 Receiver 全量接收。
-	g1a, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
-	g1b, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
-	g2, _ := broker.NewReceiver(ignitikafka.ConsumerConfig{Topic: physical, Group: "g2-" + suffix})
+	g1a, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
+	g1b, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: "g1-" + suffix})
+	g2, _ := broker.NewReceiver(orbitkafka.ConsumerConfig{Topic: physical, Group: "g2-" + suffix})
 
 	smA, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("a", physical): g1a})
 	smB, _ := messaging.NewSubscriptions(map[messaging.TopicMapping]messaging.Receiver{messaging.NewTopicMapping("b", physical): g1b})

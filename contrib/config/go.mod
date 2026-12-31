@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/igniti/contrib/config
+module github.com/deeplooplabs/orbit/contrib/config
 
 go 1.25
 

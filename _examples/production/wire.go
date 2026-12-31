@@ -6,15 +6,15 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 	"github.com/google/wire"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/kafka"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/postgres"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/consumer"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/rest"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/postgres"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/consumer"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/rest"
 )
 
 // build 是 Wire 注入器：输入配置与 logger，输出依赖图造出来的句柄（deps）和一条 cleanup 链。
@@ -30,8 +30,8 @@ import (
 // 失败路径由生成物负责：任何一个 provider 出错，已经成功的 provider 的 cleanup 按构造的逆序被调用。
 func build(ctx context.Context, cfg Config, logger *slog.Logger) (*deps, func(), error) {
 	wire.Build(
-		igniti.NewHealth, // 空的检查注册表；检查项在装配点显式 Register
-		newOutboxClock,   // 应用层定义时间端口，组合根提供真实时钟
+		orbit.NewHealth, // 空的检查注册表；检查项在装配点显式 Register
+		newOutboxClock,  // 应用层定义时间端口，组合根提供真实时钟
 		// 每个适配器只拿到自己的配置段，不认识整份 Config。
 		wire.FieldsOf(new(Config), "HTTP", "Postgres", "Kafka", "Outbox", "Consumer"),
 		// 应用层：普通构造函数直接进图——应用层不 import Wire，所以不定义 ProviderSet。

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/builtin/ordered"
+	"github.com/deeplooplabs/orbit/contrib/builtin/ordered"
 )
 
 type order struct {

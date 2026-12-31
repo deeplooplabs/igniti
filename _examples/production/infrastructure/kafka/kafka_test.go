@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/kafka"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 // outbox 行里的逻辑名没有对应端点时，投递当场报错（事件留在 outbox 里等修复配置），不是发到某个默认 topic。
@@ -34,14 +34,14 @@ func TestRoundTripAgainstKafka(t *testing.T) {
 	stack := testutil.ComposeStack(t)
 	endpoints := kafka.Endpoints{
 		"order.created": {
-			Config:   driver.Config{Brokers: stack.Brokers, ClientID: "igniti-example-production-it"},
+			Config:   driver.Config{Brokers: stack.Brokers, ClientID: "orbit-example-production-it"},
 			Topic:    "orders-v1", // 由 docker-compose.yaml 的 init-topics 预建
 			Producer: &driver.ProducerConfig{},
 			// 每次运行用一个新消费组：新组从 earliest 读起，一定读得到本测试刚发的那条。
 			Consumer: &driver.ConsumerConfig{Group: fmt.Sprintf("it-order-worker-%d", time.Now().UnixNano())},
 		},
 	}
-	logger := ignititest.Logger(t)
+	logger := orbittest.Logger(t)
 	bs, cleanup, err := kafka.Open(context.Background(), endpoints, logger)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -103,7 +103,7 @@ func TestRoundTripAgainstKafka(t *testing.T) {
 	}
 }
 
-// 关停时每个 Close 都会被调两次：igniti.Run 的 closers 关一次，Run 返回后 Wire 的 cleanup 链再关一次。
+// 关停时每个 Close 都会被调两次：orbit.Run 的 closers 关一次，Run 返回后 Wire 的 cleanup 链再关一次。
 // 两条路径都必须无害。
 func TestCloseIsIdempotent(t *testing.T) {
 	stack := testutil.ComposeStack(t)
@@ -114,7 +114,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 			Producer: &driver.ProducerConfig{},
 		},
 	}
-	logger := ignititest.Logger(t)
+	logger := orbittest.Logger(t)
 	bs, cleanup, err := kafka.Open(context.Background(), endpoints, logger)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

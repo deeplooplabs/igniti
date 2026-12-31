@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/infrastructure/ordermem"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/infrastructure/ordermem"
 )
 
 // drain 把待发布的事件全部取出。

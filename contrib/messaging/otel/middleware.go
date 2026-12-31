@@ -1,18 +1,18 @@
-// Package otel provides explicit OpenTelemetry propagation middleware for Igniti messaging.
+// Package otel provides explicit OpenTelemetry propagation middleware for Orbit messaging.
 package otel
 
 import (
 	"context"
 	"errors"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
-const instrumentationName = "github.com/deeplooplabs/igniti/contrib/messaging/otel"
+const instrumentationName = "github.com/deeplooplabs/orbit/contrib/messaging/otel"
 
 // Instrumentation builds publish and subscribe middleware from explicit OTel
 // interfaces. It never uses global providers or propagators.

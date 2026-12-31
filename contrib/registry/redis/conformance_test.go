@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/registry"
+	"github.com/deeplooplabs/orbit/contrib/registry"
 )
 
-// 本文件是 igniti registry 契约的一致性套件（蓝本 lynx contrib/registry/
-// registrytest 的形态；igniti 尚无该公开测试包，故套件内联在本模块，仅用
+// 本文件是 orbit registry 契约的一致性套件（蓝本 lynx contrib/registry/
+// registrytest 的形态；orbit 尚无该公开测试包，故套件内联在本模块，仅用
 // registry 的公开契约面——Backend / Discovery / Watcher / ErrClosed——任何
 // 满足契约的后端工厂可直接复用）。
 
@@ -37,7 +37,7 @@ func cinst(name, id string) registry.Instance {
 	}
 }
 
-// TestConformance：Redis 后端对 igniti registry 契约全量自检（miniredis）。
+// TestConformance：Redis 后端对 orbit registry 契约全量自检（miniredis）。
 func TestConformance(t *testing.T) {
 	factory := func(t *testing.T) contractBackend {
 		c, _, _ := newTestBackend(t)

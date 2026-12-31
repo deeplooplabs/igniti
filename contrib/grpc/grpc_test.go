@@ -13,16 +13,16 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	ignitigrpc "github.com/deeplooplabs/igniti/contrib/grpc"
+	orbitgrpc "github.com/deeplooplabs/orbit/contrib/grpc"
 )
 
-// 不 import igniti：用结构化接口断言证明满足 Unit 形状。
+// 不 import orbit：用结构化接口断言证明满足 Unit 形状。
 type unitShape interface {
 	Up(ctx context.Context) error
 	Down(ctx context.Context) error
 }
 
-var _ unitShape = (*ignitigrpc.Unit)(nil)
+var _ unitShape = (*orbitgrpc.Unit)(nil)
 
 // jsonCodec 让测试不需要 protoc 生成代码即可测真实 gRPC 收发。
 type jsonCodec struct{}
@@ -67,7 +67,7 @@ func echoSayHandler(srv any, ctx context.Context, dec func(any) error, intercept
 	return interceptor(ctx, in, info, handler)
 }
 
-func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, error)) (*ignitigrpc.Unit, net.Listener, *grpc.ClientConn, chan error) {
+func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, error)) (*orbitgrpc.Unit, net.Listener, *grpc.ClientConn, chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -75,7 +75,7 @@ func startEcho(t *testing.T, fn func(ctx context.Context, msg string) (string, e
 	}
 	srv := grpc.NewServer(grpc.ForceServerCodec(jsonCodec{}))
 	srv.RegisterService(&echoDesc, &echoImpl{fn: fn})
-	u := ignitigrpc.New(srv, ln)
+	u := orbitgrpc.New(srv, ln)
 
 	conn, err := grpc.NewClient("passthrough:///"+ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -224,10 +224,10 @@ func TestUnit_BudgetExpiryForcesStop(t *testing.T) {
 }
 
 func TestUnit_RequiresServerAndListener(t *testing.T) {
-	if err := ignitigrpc.New(nil, nil).Up(context.Background()); err == nil {
+	if err := orbitgrpc.New(nil, nil).Up(context.Background()); err == nil {
 		t.Fatal("Run() = nil, want error")
 	}
-	if err := ignitigrpc.New(nil, nil).Down(context.Background()); err != nil {
+	if err := orbitgrpc.New(nil, nil).Down(context.Background()); err != nil {
 		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }

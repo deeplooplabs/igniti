@@ -10,26 +10,26 @@ http:
 
 postgres:
   driver: pgx
-  dsn: "postgres://igniti:igniti@127.0.0.1:15432/igniti?sslmode=disable"
+  dsn: "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable"
   max_open_conns: 10
   max_idle_conns: 5
   conn_max_lifetime: 30m
 
 # 每个端点以逻辑 topic 名（领域事件名）为键：代码、outbox 行、订阅里用的都是这个名字。
 # brokers 相同的端点共享一个集群连接。producer / consumer 按需至少配其一，块内字段就是
-# igniti 的 kafka 驱动自己的配置项，零值取驱动默认值。
+# orbit 的 kafka 驱动自己的配置项，零值取驱动默认值。
 # 物理 topic 由运维预建（本目录见 docker-compose.yaml 的 init-topics），程序不会自己建。
 kafka:
   order.created:
     brokers: ["127.0.0.1:19093"]
-    client_id: igniti-example-production
+    client_id: orbit-example-production
     topic: orders-v1
     producer: {}
     consumer:
       group: order-worker
   order.created.DLT:
     brokers: ["127.0.0.1:19093"]
-    client_id: igniti-example-production
+    client_id: orbit-example-production
     topic: orders-dlt-v1
     producer: {}
     consumer:

@@ -8,7 +8,7 @@ import (
 
 type attrsKey struct{}
 
-func (attrsKey) String() string { return "igniti/contrib/builtin/log attrs" }
+func (attrsKey) String() string { return "orbit/contrib/builtin/log attrs" }
 
 // WithAttrs 把请求级日志属性写入 ctx，供 NewAttrsHandler 注入该上下文范围内的每条日志。
 //

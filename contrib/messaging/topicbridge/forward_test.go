@@ -10,17 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	"github.com/deeplooplabs/igniti/contrib/messaging/topicbridge"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging/topicbridge"
 )
 
 func TestForwardPublishesEventsInOrder(t *testing.T) {
 	sender := &captureSender{}
 	_, pub := newPublisher(t, sender)
 
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
@@ -64,8 +64,8 @@ func TestForwardUsesPublisherMarshalerAndMessageOptions(t *testing.T) {
 	sender := &captureSender{}
 	_, pub := newPublisher(t, sender, messaging.WithTopicMarshaler("orders.created", messaging.RawMarshaler{}))
 
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[string](em, "audit.local")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[string](em, "audit.local")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
@@ -82,7 +82,7 @@ func TestForwardUsesPublisherMarshalerAndMessageOptions(t *testing.T) {
 			}
 			return []messaging.MessageOption{
 				messaging.WithKey("key-" + value),
-				messaging.WithHeader("x-source", "igniti.topic"),
+				messaging.WithHeader("x-source", "orbit.topic"),
 			}
 		}),
 	); err != nil {
@@ -102,8 +102,8 @@ func TestForwardUsesPublisherMarshalerAndMessageOptions(t *testing.T) {
 	if msgs[0].Key != "key-hello" {
 		t.Errorf("Key = %q, want key-hello", msgs[0].Key)
 	}
-	if got := msgs[0].Header("x-source"); got != "igniti.topic" {
-		t.Errorf("x-source header = %q, want igniti.topic", got)
+	if got := msgs[0].Header("x-source"); got != "orbit.topic" {
+		t.Errorf("x-source header = %q, want orbit.topic", got)
 	}
 	if msgs[0].Destination != "orders.created" {
 		t.Errorf("Destination = %q, want orders.created", msgs[0].Destination)
@@ -116,8 +116,8 @@ func TestForwardReportsPublishAndEncodeFailures(t *testing.T) {
 		sender := &captureSender{sendErr: sendErr}
 		_, pub := newPublisher(t, sender)
 
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -158,8 +158,8 @@ func TestForwardReportsPublishAndEncodeFailures(t *testing.T) {
 		sender := &captureSender{}
 		_, pub := newPublisher(t, sender, messaging.WithTopicMarshaler("orders.created", messaging.RawMarshaler{}))
 
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[int](em, "orders.created")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[int](em, "orders.created")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -184,8 +184,8 @@ func TestForwardReportsPublishAndEncodeFailures(t *testing.T) {
 		sender := &captureSender{}
 		pubs, pub := newPublisher(t, sender)
 
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -210,8 +210,8 @@ func TestForwardReportsPublishAndEncodeFailures(t *testing.T) {
 		sender := &captureSender{sendErr: errors.New("broker unavailable")}
 		_, pub := newPublisher(t, sender)
 
-		em := igniti.NewEmitter()
-		topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+		em := orbit.NewEmitter()
+		topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 		if err != nil {
 			t.Fatalf("NewTopic() error = %v", err)
 		}
@@ -240,13 +240,13 @@ func TestForwardReportsPublishAndEncodeFailures(t *testing.T) {
 func TestForwardValidationAndNilOptions(t *testing.T) {
 	sender := &captureSender{}
 	_, pub := newPublisher(t, sender)
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
 
-	var nilTopic *igniti.Topic[orderEvent]
+	var nilTopic *orbit.Topic[orderEvent]
 	if err := topicbridge.Forward(nilTopic, pub); err == nil {
 		t.Fatal("Forward(nil topic) must return an error")
 	}
@@ -272,7 +272,7 @@ func TestForwardValidationAndNilOptions(t *testing.T) {
 }
 
 type publishUnit struct {
-	topic     *igniti.Topic[orderEvent]
+	topic     *orbit.Topic[orderEvent]
 	published chan struct{}
 }
 
@@ -285,12 +285,12 @@ func (u publishUnit) Up(ctx context.Context) error {
 
 func (publishUnit) Down(context.Context) error { return nil }
 
-func TestForwardWithIgnitiRun(t *testing.T) {
+func TestForwardWithOrbitRun(t *testing.T) {
 	sender := &captureSender{}
 	pubs, pub := newPublisher(t, sender)
 
-	em := igniti.NewEmitter()
-	topic, err := igniti.NewTopic[orderEvent](em, "order.created")
+	em := orbit.NewEmitter()
+	topic, err := orbit.NewTopic[orderEvent](em, "order.created")
 	if err != nil {
 		t.Fatalf("NewTopic() error = %v", err)
 	}
@@ -303,11 +303,11 @@ func TestForwardWithIgnitiRun(t *testing.T) {
 	defer cancel()
 	runDone := make(chan error, 1)
 	go func() {
-		runDone <- igniti.Run(ctx,
-			[]igniti.Unit{unit},
-			igniti.WithEmitter(em),
-			igniti.WithClosers(pubs),
-			igniti.WithSignals(),
+		runDone <- orbit.Run(ctx,
+			[]orbit.Unit{unit},
+			orbit.WithEmitter(em),
+			orbit.WithClosers(pubs),
+			orbit.WithSignals(),
 		)
 	}()
 

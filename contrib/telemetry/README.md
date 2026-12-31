@@ -1,6 +1,6 @@
 # Telemetry
 
-`github.com/deeplooplabs/igniti/contrib/telemetry` is an optional module that
+`github.com/deeplooplabs/orbit/contrib/telemetry` is an optional module that
 owns explicitly configured OpenTelemetry trace, metric, and log providers plus
 OTLP/HTTP exporters. It does not modify OTel globals, inspect environment
 variables, or enable baggage propagation by default.
@@ -17,15 +17,15 @@ if err != nil {
     return err
 }
 
-emitter := igniti.NewEmitter()
+emitter := orbit.NewEmitter()
 if err := providers.ObserveLifecycle(emitter); err != nil {
     return err
 }
 // Pass providers.TracerProvider(), MeterProvider(), Propagator(), and
 // LoggerProvider() explicitly to the adapters used by this application.
-runErr := igniti.Run(ctx, units,
-    igniti.WithLogger(logger),
-    igniti.WithEmitter(emitter),
+runErr := orbit.Run(ctx, units,
+    orbit.WithLogger(logger),
+    orbit.WithEmitter(emitter),
 )
 // Close after Run so lifecycle deliveries are drained before providers shut down.
 closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -33,8 +33,8 @@ defer cancel()
 return errors.Join(runErr, providers.Close(closeCtx))
 ```
 
-`ObserveLifecycle` records an `igniti.app.active` span and
-`igniti.app.active.duration` from `app.starting` through `app.closing`. This
+`ObserveLifecycle` records an `orbit.app.active` span and
+`orbit.app.active.duration` from `app.starting` through `app.closing`. This
 excludes registered closers and does not report the final `Run` error; handle
 `runErr` at the call site.
 

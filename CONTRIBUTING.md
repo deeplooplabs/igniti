@@ -1,4 +1,4 @@
-# Contributing to igniti
+# Contributing to orbit
 
 Thank you for considering a contribution. Bug reports, code, tests, and documentation improvements are welcome. This guide describes the repository's local development and review expectations; it does not create a separate CLA or contribution process.
 
@@ -21,8 +21,8 @@ Prerequisites:
 Clone the repository and work from its root or from an individual module directory:
 
 ```bash
-git clone https://github.com/deeplooplabs/igniti.git
-cd igniti
+git clone https://github.com/deeplooplabs/orbit.git
+cd orbit
 mise install
 ```
 
@@ -117,7 +117,7 @@ Before opening a pull request:
 - Run the relevant checks above and report exactly which commands passed or were skipped.
 - Keep unrelated formatting or refactoring out of the change where possible.
 
-For questions or reproducible bug reports, use [GitHub Issues](https://github.com/deeplooplabs/igniti/issues). When intentionally submitting a contribution for inclusion, the Apache License, Version 2.0 applies as described in Section 5 of [LICENSE](LICENSE), unless the contributor explicitly states otherwise.
+For questions or reproducible bug reports, use [GitHub Issues](https://github.com/deeplooplabs/orbit/issues). When intentionally submitting a contribution for inclusion, the Apache License, Version 2.0 applies as described in Section 5 of [LICENSE](LICENSE), unless the contributor explicitly states otherwise.
 
 ## License
 

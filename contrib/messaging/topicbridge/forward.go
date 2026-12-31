@@ -5,8 +5,8 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 // ForwardOption configures Forward.
@@ -58,7 +58,7 @@ func WithPublishError(fn func(ctx context.Context, event any, err error)) Forwar
 // Forward subscribes to topic and forwards each event through pub using
 // pub.MarshalAndPublish, so the Publisher's encoder and publish middleware apply.
 //
-// Call Forward during assembly, before igniti.Run starts. Each event on topic is
+// Call Forward during assembly, before orbit.Run starts. Each event on topic is
 // forwarded in the Topic's FIFO delivery order. Forward does not queue, retry,
 // or wait beyond the synchronous publish call; publish failures are reported
 // through WithPublishError or logged, never returned to the Topic producer.
@@ -68,7 +68,7 @@ func WithPublishError(fn func(ctx context.Context, event any, err error)) Forwar
 // Forward returns an error only for nil arguments. Subscription registration is
 // otherwise silent, matching Topic.Subscribe: subscribing after the Emitter has
 // been sealed does nothing.
-func Forward[T any](topic *igniti.Topic[T], pub *messaging.Publisher, opts ...ForwardOption) error {
+func Forward[T any](topic *orbit.Topic[T], pub *messaging.Publisher, opts ...ForwardOption) error {
 	if topic == nil {
 		return errors.New("topicbridge: Forward requires a non-nil Topic")
 	}

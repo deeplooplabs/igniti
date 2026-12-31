@@ -1,8 +1,8 @@
-// Package ignititest 提供 igniti 应用的测试辅助。
+// Package orbittest 提供 orbit 应用的测试辅助。
 //
 // 它是核心的测试配套（定位类似标准库的 httptest），不是与外部系统的集成，
 // 所以放在仓库根目录而不是 contrib/。
-package ignititest
+package orbittest
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 )
 
 // runWaitTimeout 是 Run 在 t.Cleanup 取消 ctx 后等待 fn 返回的上限。
@@ -22,13 +22,13 @@ const runWaitTimeout = 30 * time.Second
 
 // Run 在测试进程内运行 fn，并注册 t.Cleanup：测试结束时取消 ctx、等待 fn 退出。
 //
-// fn 应当在 ctx 取消后优雅退出并返回 nil（内部调用 igniti.Run 时天然满足）。
+// fn 应当在 ctx 取消后优雅退出并返回 nil（内部调用 orbit.Run 时天然满足）。
 // 若 fn 返回非 nil 或发生 panic，t.Cleanup 会通过 t.Errorf 报出（带 panic 堆栈）。
 // 因为 cleanup 会等 fn 返回，所以 fn 内部注册的日志不会打到已结束的测试上。
 func Run(t testing.TB, fn func(ctx context.Context) error) {
 	t.Helper()
 	if fn == nil {
-		t.Fatal("ignititest: fn is nil")
+		t.Fatal("orbittest: fn is nil")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,10 +40,10 @@ func Run(t testing.TB, fn func(ctx context.Context) error) {
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("ignititest: run returned error: %v", err)
+				t.Errorf("orbittest: run returned error: %v", err)
 			}
 		case <-time.After(runWaitTimeout):
-			t.Errorf("ignititest: run did not return within %s after cancel", runWaitTimeout)
+			t.Errorf("orbittest: run did not return within %s after cancel", runWaitTimeout)
 		}
 	})
 }
@@ -51,7 +51,7 @@ func Run(t testing.TB, fn func(ctx context.Context) error) {
 func runGuarded(ctx context.Context, fn func(ctx context.Context) error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("ignititest: fn panicked: %v\n%s", r, debug.Stack())
+			err = fmt.Errorf("orbittest: fn panicked: %v\n%s", r, debug.Stack())
 		}
 	}()
 	return fn(ctx)
@@ -91,7 +91,7 @@ func (r *Recorder) add(topic any, kind string, ev any) {
 }
 
 // Record 订阅 t 并把收到的事件记入 r。t 已绑定 Emitter，不需要额外传 Emitter。
-func Record[T any](r *Recorder, t *igniti.Topic[T]) {
+func Record[T any](r *Recorder, t *orbit.Topic[T]) {
 	if r == nil || t == nil {
 		return
 	}
@@ -99,7 +99,7 @@ func Record[T any](r *Recorder, t *igniti.Topic[T]) {
 }
 
 // RecordLifecycle 订阅并记录 em 的全部 8 种框架事件。em 必须与传给 Run 的 Emitter 是同一个实例。
-func RecordLifecycle(em *igniti.Emitter) *Recorder {
+func RecordLifecycle(em *orbit.Emitter) *Recorder {
 	r := Events()
 	if em == nil {
 		return r
@@ -138,7 +138,7 @@ func (r *Recorder) Kinds() []string {
 }
 
 // Of 返回通道 t 的已记录事件，按 Topic 身份筛选，带类型并保持投递顺序。
-func Of[T any](r *Recorder, t *igniti.Topic[T]) []T {
+func Of[T any](r *Recorder, t *orbit.Topic[T]) []T {
 	if r == nil || t == nil {
 		return nil
 	}
@@ -166,7 +166,7 @@ func (r *Recorder) Wait(t testing.TB, timeout time.Duration, n int) []any {
 		time.Sleep(time.Millisecond)
 	}
 	all := r.All()
-	t.Fatalf("ignititest: only %d event(s) collected within %s, want %d", len(all), timeout, n)
+	t.Fatalf("orbittest: only %d event(s) collected within %s, want %d", len(all), timeout, n)
 	return nil
 }
 

@@ -2,7 +2,7 @@
 // 并实现领域层与应用层定义的两个端口——order.Repository 与 outbox.Store。
 //
 // 生命周期：连接池是被动资源，由 Wire 的 cleanup 关闭——装配中途失败时逆序释放，
-// 正常路径在 igniti.Run 返回之后（各 unit 与 closer 都已收尾）执行。
+// 正常路径在 orbit.Run 返回之后（各 unit 与 closer 都已收尾）执行。
 package postgres
 
 import (
@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/wire"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	ignitisql "github.com/deeplooplabs/igniti/contrib/sql"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
 
 	// pgx 的 database/sql 驱动（驱动名 "pgx"）；连接池由 contrib/sql 打开。
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -45,8 +45,8 @@ func (db *DB) Ping(ctx context.Context) error { return db.DB.PingContext(ctx) }
 
 // Open 打开连接池（此时尚未建连接），Ping 确认连通后执行幂等迁移——启动期就知道数据库够不够得着，
 // 而不是等第一个请求。失败时自己关掉已打开的池。返回的 cleanup 交给 Wire。
-func Open(ctx context.Context, cfg ignitisql.Config) (*DB, func(), error) {
-	pool, err := ignitisql.Open(cfg)
+func Open(ctx context.Context, cfg orbitsql.Config) (*DB, func(), error) {
+	pool, err := orbitsql.Open(cfg)
 	if err != nil {
 		return nil, nil, err
 	}

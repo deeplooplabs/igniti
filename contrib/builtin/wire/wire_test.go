@@ -6,12 +6,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/builtin/wire"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/builtin/wire"
 )
 
 // 编译期断言：wire.Cleanup 满足核心 Closer（符合预期，放在有核心依赖的测试里或改用结构断言均可）。
-var _ igniti.Closer = (*wire.Cleanup)(nil)
+var _ orbit.Closer = (*wire.Cleanup)(nil)
 
 func TestCleanup_OnceAcrossDeferAndCloser(t *testing.T) {
 	var n atomic.Int32

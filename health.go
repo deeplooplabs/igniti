@@ -1,4 +1,4 @@
-package igniti
+package orbit
 
 import (
 	"context"
@@ -57,16 +57,16 @@ func NewHealth() *Health { return &Health{} }
 // name 为空、check 为 nil、或 name 与已有检查项重复时返回错误（不静默忽略、不重复注册）。
 func (h *Health) Register(name string, check func(ctx context.Context) error) error {
 	if name == "" {
-		return errors.New("igniti: health check name is empty")
+		return errors.New("orbit: health check name is empty")
 	}
 	if check == nil {
-		return fmt.Errorf("igniti: health check %q is nil", name)
+		return fmt.Errorf("orbit: health check %q is nil", name)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, c := range h.checks {
 		if c.name == name {
-			return fmt.Errorf("igniti: duplicate health check %q", name)
+			return fmt.Errorf("orbit: duplicate health check %q", name)
 		}
 	}
 	h.checks = append(h.checks, healthCheck{name: name, fn: check})

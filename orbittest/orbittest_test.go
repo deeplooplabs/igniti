@@ -1,4 +1,4 @@
-package ignititest_test
+package orbittest_test
 
 import (
 	"context"
@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
@@ -15,7 +15,7 @@ func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
 
 	t.Run("inner", func(t *testing.T) {
 		started := make(chan struct{})
-		ignititest.Run(t, func(ctx context.Context) error {
+		orbittest.Run(t, func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond) // 模拟优雅关停收尾
@@ -29,25 +29,25 @@ func TestRun_CancelsAndWaitsBeforeOuterContinues(t *testing.T) {
 	})
 
 	if !cleaned {
-		t.Fatal("子测试 t.Run 返回时，ignititest.Run 注册的 Cleanup 应已完成取消并等 fn 退出")
+		t.Fatal("子测试 t.Run 返回时，orbittest.Run 注册的 Cleanup 应已完成取消并等 fn 退出")
 	}
 }
 
 type recEvent struct{ N int }
 
 func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
-	em := igniti.NewEmitter()
-	t1, err := igniti.NewTopic[recEvent](em, "test.record")
+	em := orbit.NewEmitter()
+	t1, err := orbit.NewTopic[recEvent](em, "test.record")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t2, err := igniti.NewTopic[recEvent](em, "test.record") // 同名但身份不同
+	t2, err := orbit.NewTopic[recEvent](em, "test.record") // 同名但身份不同
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := ignititest.Events()
-	ignititest.Record(rec, t1)
-	ignititest.Record(rec, t2)
+	rec := orbittest.Events()
+	orbittest.Record(rec, t1)
+	orbittest.Record(rec, t2)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
@@ -68,10 +68,10 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 	if got := len(rec.Kinds()); got != 400 {
 		t.Fatalf("Kinds 长度 = %d, want 400", got)
 	}
-	if got := len(ignititest.Of(rec, t1)); got != 200 {
+	if got := len(orbittest.Of(rec, t1)); got != 200 {
 		t.Fatalf("Of(t1) = %d, want 200", got)
 	}
-	if got := len(ignititest.Of(rec, t2)); got != 200 {
+	if got := len(orbittest.Of(rec, t2)); got != 200 {
 		t.Fatalf("Of(t2) = %d, want 200", got)
 	}
 
@@ -94,7 +94,7 @@ func TestEventsRecorder_ConcurrentAndMethods(t *testing.T) {
 }
 
 func TestLogger_WritesToTB(t *testing.T) {
-	l := ignititest.Logger(t)
+	l := orbittest.Logger(t)
 	l.Debug("debug message", "k", "v")
 	l.Info("info message")
 }

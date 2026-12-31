@@ -123,7 +123,7 @@ func (s *FileSource) report(ctx context.Context, err error) {
 	}
 }
 
-// Watcher 把"监听来源 + 解码 + 校验 + 替换"包成一个 igniti.Unit。
+// Watcher 把"监听来源 + 解码 + 校验 + 替换"包成一个 orbit.Unit。
 type Watcher[T any] struct {
 	store    *Store[T]
 	src      Source
@@ -131,7 +131,7 @@ type Watcher[T any] struct {
 	validate func(T) error
 }
 
-// WatchUnit 返回一个满足 igniti.Unit 的配置监听单元。
+// WatchUnit 返回一个满足 orbit.Unit 的配置监听单元。
 //
 // Up 阻塞监听来源，Down 是 no-op（监听随 Up 的 ctx 取消而退出）。
 // 校验失败时快照保持不变 —— 绝不半途生效。

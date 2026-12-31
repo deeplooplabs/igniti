@@ -1,5 +1,5 @@
 // Package telemetry provides explicitly configured OpenTelemetry providers and
-// OTLP/HTTP exporters for Igniti applications.
+// OTLP/HTTP exporters for Orbit applications.
 //
 // It does not change OpenTelemetry or slog global state and does not read
 // environment variables. Install only the protocol adapters an application uses

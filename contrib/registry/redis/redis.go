@@ -1,6 +1,6 @@
 // Package registryredis 提供服务注册发现的 Redis 生产后端：*Client 同时实现
 // registry.Backend 与 registry.Discovery。存储模型（全部键携带 key_prefix
-// 前缀，默认 igniti/registry/）：
+// 前缀，默认 orbit/registry/）：
 //
 //	instance/{service}/{id}  JSON 编码的 registry.Instance，TTL = ttl
 //	                          （键过期即下线，崩溃实例无需人工清理）
@@ -19,7 +19,7 @@
 // 依赖该契约）。多套应用共享同一 Redis 时应配置不同 key_prefix，避免目录
 // 互相污染。
 //
-// 导入建议：import registryredis "github.com/deeplooplabs/igniti/contrib/registry/redis"
+// 导入建议：import registryredis "github.com/deeplooplabs/orbit/contrib/registry/redis"
 package registryredis
 
 import (
@@ -33,13 +33,13 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/deeplooplabs/igniti/contrib/registry"
+	"github.com/deeplooplabs/orbit/contrib/registry"
 )
 
 const (
 	// defaultKeyPrefix 是键与频道的命名空间前缀。多套应用共享同一 Redis 时
 	// 应配置不同 key_prefix，避免目录互相污染。
-	defaultKeyPrefix = "igniti/registry/"
+	defaultKeyPrefix = "orbit/registry/"
 	// defaultTTL 是实例键的 TTL。必须大于 Registrar 的心跳间隔
 	// （registry.WithHeartbeatInterval），否则键在两次心跳之间过期，
 	// 实例在目录里持续闪断。
@@ -64,7 +64,7 @@ const (
 // Option 配置 Client 的构造行为（函数式选项）。
 type Option func(*Client)
 
-// WithKeyPrefix 设置键与频道的前缀（默认 igniti/registry/）。空串忽略。
+// WithKeyPrefix 设置键与频道的前缀（默认 orbit/registry/）。空串忽略。
 func WithKeyPrefix(prefix string) Option {
 	return func(c *Client) {
 		if prefix != "" {

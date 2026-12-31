@@ -1,4 +1,4 @@
-package igniti
+package orbit
 
 import (
 	"context"
@@ -97,12 +97,12 @@ type topicSettler interface {
 	settle()
 }
 
-// NewTopic 在 em 上创建一条自定义事件通道。kind 是通道名，并作为日志属性 igniti.event；
+// NewTopic 在 em 上创建一条自定义事件通道。kind 是通道名，并作为日志属性 orbit.event；
 // 约定使用 "<包名>.<事件>"（如 "schedule.task.executed"）。同一模块实例应创建一次并复用。
 // Go 不支持带类型参数的方法，因此构造函数是包级函数，而不是 em.NewTopic[T](kind)。
 func NewTopic[T any](em *Emitter, kind string, opts ...TopicOption) (*Topic[T], error) {
 	if em == nil {
-		return nil, errors.New("igniti: NewTopic requires a non-nil Emitter")
+		return nil, errors.New("orbit: NewTopic requires a non-nil Emitter")
 	}
 	o := &topicOptions{}
 	for _, opt := range opts {
@@ -157,10 +157,10 @@ func (t *Topic[T]) Publish(ctx context.Context, ev T) {
 		return
 	}
 	if t.lifecycleTopic {
-		panic("igniti: publish to framework topic " + strconv.Quote(t.kind))
+		panic("orbit: publish to framework topic " + strconv.Quote(t.kind))
 	}
 	if ctx == nil {
-		panic("igniti: Topic.Publish requires a non-nil context")
+		panic("orbit: Topic.Publish requires a non-nil context")
 	}
 	publish(t.em, t, nil, ctx, func(time.Time) T { return ev })
 }
@@ -246,7 +246,7 @@ func (em *Emitter) adopt(logger *slog.Logger) error {
 	em.mu.Lock()
 	defer em.mu.Unlock()
 	if em.used {
-		return errors.New("igniti: emitter has already been used by Run")
+		return errors.New("orbit: emitter has already been used by Run")
 	}
 	em.used = true
 	if logger == nil {
@@ -409,7 +409,7 @@ func (em *Emitter) settle() {
 func (em *Emitter) guard(kind string, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			em.out().Error("igniti: event handler panicked", "igniti.event", kind, "panic", r)
+			em.out().Error("orbit: event handler panicked", "orbit.event", kind, "panic", r)
 		}
 	}()
 	fn()
@@ -478,14 +478,14 @@ func (em *Emitter) closeAndSettle() {
 }
 
 func (em *Emitter) log(kind, unit string, err error) {
-	attrs := []any{"igniti.event", kind}
+	attrs := []any{"orbit.event", kind}
 	if unit != "" {
 		attrs = append(attrs, "unit", unit)
 	}
 	if err != nil {
 		attrs = append(attrs, "err", err)
-		em.out().Error("igniti lifecycle", attrs...)
+		em.out().Error("orbit lifecycle", attrs...)
 		return
 	}
-	em.out().Info("igniti lifecycle", attrs...)
+	em.out().Info("orbit lifecycle", attrs...)
 }

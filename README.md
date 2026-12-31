@@ -1,18 +1,18 @@
-# igniti
+# orbit
 
 **Explicit, bounded lifecycle supervision for Go services.**
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/deeplooplabs/igniti.svg)](https://pkg.go.dev/github.com/deeplooplabs/igniti)
+[![Go Reference](https://pkg.go.dev/badge/github.com/deeplooplabs/orbit.svg)](https://pkg.go.dev/github.com/deeplooplabs/orbit)
 [![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](https://go.dev/dl/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **English** | [简体中文](README_ZH.md)
 
-`igniti` is a Go library for running concurrent service components and shutting them down predictably. Compose dependencies with ordinary Go code, pass the resulting `[]igniti.Unit` to `igniti.Run`, and get explicit lifecycle supervision without a DI container, global application state, or hidden wiring.
+`orbit` is a Go library for running concurrent service components and shutting them down predictably. Compose dependencies with ordinary Go code, pass the resulting `[]orbit.Unit` to `orbit.Run`, and get explicit lifecycle supervision without a DI container, global application state, or hidden wiring.
 
 > **Status:** pre-v1 (`v0.x`). The root module and each nested module are versioned independently. The core requires Go 1.25 or later.
 
-## Why igniti?
+## Why orbit?
 
 - **Plain Go composition:** your `main` or `run` function owns construction and control flow.
 - **Small structural contracts:** a `Unit` runs and stops; a `Closer` releases a passive resource. Adapters need not import the root package to satisfy those contracts.
@@ -25,14 +25,14 @@
 Install the core module:
 
 ```bash
-go get github.com/deeplooplabs/igniti@latest
+go get github.com/deeplooplabs/orbit@latest
 ```
 
 Install optional modules separately as needed, for example:
 
 ```bash
-go get github.com/deeplooplabs/igniti/contrib/web@latest
-go get github.com/deeplooplabs/igniti/contrib/builtin@latest
+go get github.com/deeplooplabs/orbit/contrib/web@latest
+go get github.com/deeplooplabs/orbit/contrib/builtin@latest
 ```
 
 Every nested Go module has its own version tags. When pinning an older release, use that module's version rather than assuming it shares the root module's tag. See [Contributing](CONTRIBUTING.md#multi-module-repository) for the workspace rules used in this repository.
@@ -49,7 +49,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 )
 
 type service struct{}
@@ -62,7 +62,7 @@ func (service) Up(ctx context.Context) error {
 func (service) Down(context.Context) error { return nil }
 
 func main() {
-	if err := igniti.Run(context.Background(), []igniti.Unit{service{}}); err != nil {
+	if err := orbit.Run(context.Background(), []orbit.Unit{service{}}); err != nil {
 		slog.Error("service stopped with an error", "err", err)
 		os.Exit(1)
 	}
@@ -73,7 +73,7 @@ For an HTTP service with health probes, middleware, and graceful draining, see t
 
 ## Lifecycle at a glance
 
-1. `igniti.Run` starts each `Unit.Up` concurrently.
+1. `orbit.Run` starts each `Unit.Up` concurrently.
 2. A non-nil `Up` error or panic triggers shutdown. One unit returning `nil` does not stop its peers; shutdown starts naturally after every `Up` has returned `nil`.
 3. On graceful shutdown and natural completion, configured drain actions run before work is canceled; failure-triggered shutdown skips drain. A health registry connected with `WithHealth` moves to `Draining`.
 4. `Run` cancels the work context and calls each unit's `Down` concurrently within the shared shutdown budget.
@@ -88,7 +88,7 @@ Each directory with a `go.mod` is an independent module. The root module stays d
 
 | Area | Modules and packages |
 |---|---|
-| Core | `igniti`, `ignititest` |
+| Core | `orbit`, `orbittest` |
 | Standard-library-oriented extensions | `contrib/builtin`, `contrib/web` (+ `web/client` HTTP clients with opt-in retry/circuit breaking), `contrib/messaging`, `contrib/registry`, `contrib/cluster`, `contrib/sql` |
 | Optional integrations | `contrib/config`, `contrib/grpc` (+ `grpc/client` opt-in unary retry/circuit-breaking interceptors), `contrib/messaging/kafka`, `contrib/messaging/topicbridge`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
 | OpenTelemetry | `contrib/telemetry`, `contrib/web/otel`, `contrib/grpc/otel`, `contrib/sql/otel`, `contrib/messaging/otel`; `contrib/telemetry/slog` is a package in the telemetry module |
@@ -123,7 +123,7 @@ See the [examples index](_examples/README.md) for run instructions.
 - [Configuration](docs/CONFIG.md) — static loading and dynamic configuration.
 - [Messaging](docs/MESSAGING.md) — messaging contracts, acknowledgements, retries, and drivers.
 - [Migration from lynx](docs/MIGRATION.md) — API mapping and migration patterns.
-- [API reference](https://pkg.go.dev/github.com/deeplooplabs/igniti) — generated Go package documentation.
+- [API reference](https://pkg.go.dev/github.com/deeplooplabs/orbit) — generated Go package documentation.
 - [Contributing and development](CONTRIBUTING.md) / [贡献与开发](CONTRIBUTING_ZH.md).
 
 Some in-depth design documents are currently maintained in Chinese.
@@ -146,6 +146,6 @@ Bug reports, documentation improvements, and pull requests are welcome. Read the
 
 ## License
 
-Copyright © 2026 The igniti Authors.
+Copyright © 2026 The orbit Authors.
 
 Licensed under the [Apache License, Version 2.0](LICENSE). Unless required by applicable law or agreed to in writing, software distributed under this license is provided on an "AS IS" BASIS, without warranties or conditions of any kind. See the license text for the permissions and limitations that apply.

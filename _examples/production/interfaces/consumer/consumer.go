@@ -1,6 +1,6 @@
 // Package consumer 是订单上下文的入站适配器（事件消费）：把领域事件接到消息订阅上。
 //
-// 它产出 *messaging.Subscriptions——本身就是一个 igniti.Unit：Up 开始消费，Down 排空在途消息、
+// 它产出 *messaging.Subscriptions——本身就是一个 orbit.Unit：Up 开始消费，Down 排空在途消息、
 // 提交位点并关闭 Receiver。Receiver 的创建在 infrastructure/kafka；消息处理语义（重试、死信、并发）在这里。
 package consumer
 
@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/wire"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/orderapp"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/_examples/production/application/orderapp"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 // DeadLetterTopic 是 order.created 的死信逻辑名：处理失败且重试耗尽的消息发到这里。
@@ -42,7 +42,7 @@ var ProviderSet = wire.NewSet(New)
 // New 建订阅运行时并注册本服务的全部 handler。
 //
 // 所有权：调用即接管 receivers 里的全部 Receiver。返回的 cleanup 交给 Wire，
-// 在装配中途失败时关闭它们；正常运行时 Down 由 igniti.Run 调用，cleanup 再调是 no-op。
+// 在装配中途失败时关闭它们；正常运行时 Down 由 orbit.Run 调用，cleanup 再调是 no-op。
 //
 // 失败策略：重试耗尽的消息经 DLQErrorHandler 发到 DeadLetterTopic。死信发不出去
 // （topic 未注册）时原消息不 Ack——绝不在死信落盘之前悄悄确认。

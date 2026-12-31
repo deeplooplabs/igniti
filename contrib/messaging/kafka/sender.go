@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 	segkafka "github.com/segmentio/kafka-go"
 )
 

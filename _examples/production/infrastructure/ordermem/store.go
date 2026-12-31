@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
 )
 
 // Store 在内存里保存订单与待发布的 outbox 事件，同时实现 order.Repository 与 outbox.Store。

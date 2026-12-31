@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	ignitigrpc "github.com/deeplooplabs/igniti/contrib/grpc"
+	"github.com/deeplooplabs/orbit"
+	orbitgrpc "github.com/deeplooplabs/orbit/contrib/grpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -41,7 +41,7 @@ func TestGRPCServeAndGracefulStop(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }},
-			igniti.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
+			orbit.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
 	}()
 
 	var addr string
@@ -55,12 +55,12 @@ func TestGRPCServeAndGracefulStop(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
 		var reply HelloReply
-		err := conn.Invoke(rctx, "/demo.Greeter/SayHello", &HelloRequest{Name: "igniti"}, &reply)
+		err := conn.Invoke(rctx, "/demo.Greeter/SayHello", &HelloRequest{Name: "orbit"}, &reply)
 		rcancel()
 		if err != nil {
 			t.Fatalf("SayHello rpc %d failed: %v", i, err)
 		}
-		if reply.Message != "hello, igniti" {
+		if reply.Message != "hello, orbit" {
 			t.Fatalf("unexpected reply: %q", reply.Message)
 		}
 	}
@@ -94,7 +94,7 @@ func TestGRPCUnitDownBudgetReturnsDeadlineExceeded(t *testing.T) {
 	srv := grpc.NewServer(grpc.ForceServerCodec(jsonCodec{}))
 	srv.RegisterService(&greeterServiceDesc, &greeterImpl{logger: logger, slowEntered: slowEntered})
 
-	u := ignitigrpc.New(srv, ln)
+	u := orbitgrpc.New(srv, ln)
 	runDone := make(chan error, 1)
 	go func() { runDone <- u.Up(context.Background()) }()
 
@@ -135,9 +135,9 @@ func TestGRPCUnitDownBudgetReturnsDeadlineExceeded(t *testing.T) {
 	}
 }
 
-// 通过 igniti.Run 测预算协调：igniti.WithShutdownTimeout 给整个停止阶段一个有界上界，
+// 通过 orbit.Run 测预算协调：orbit.WithShutdownTimeout 给整个停止阶段一个有界上界，
 // 不会因为慢 RPC 睡 500ms 就把进程关停拖住 500ms，超时未完成会如实计入 Run 返回值。
-func TestGRPCInIgnitiRunBudgetBoundsShutdown(t *testing.T) {
+func TestGRPCInOrbitRunBudgetBoundsShutdown(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := defaultConfig()
 	cfg.GRPCAddr = "127.0.0.1:0"
@@ -150,7 +150,7 @@ func TestGRPCInIgnitiRunBudgetBoundsShutdown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, cfg, logger, Hooks{OnReady: func(a string) { ready <- a }, SlowEntered: slowEntered},
-			igniti.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
+			orbit.WithSignals()) // 测试显式关闭内建信号处理（extraOpts 追加在内建选项之后，覆盖）
 	}()
 
 	var addr string
@@ -181,12 +181,12 @@ func TestGRPCInIgnitiRunBudgetBoundsShutdown(t *testing.T) {
 		elapsed := time.Since(start)
 		// 停止预算超时的如实报错：未退出/未完成 Shutdown 的数量错误会计入聚合（见 docs/DESIGN.md §7 错误表）。
 		if err == nil || !strings.Contains(err.Error(), "timeout") {
-			t.Fatalf("expected bounded shutdown timeout error from igniti.Run, got: %v", err)
+			t.Fatalf("expected bounded shutdown timeout error from orbit.Run, got: %v", err)
 		}
 		if elapsed > 400*time.Millisecond {
-			t.Fatalf("igniti.Run shutdown took %v, should be bounded around 100ms ShutdownTimeout instead of 500ms RPC", elapsed)
+			t.Fatalf("orbit.Run shutdown took %v, should be bounded around 100ms ShutdownTimeout instead of 500ms RPC", elapsed)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("igniti.Run did not return within shutdown budget bound")
+		t.Fatal("orbit.Run did not return within shutdown budget bound")
 	}
 }

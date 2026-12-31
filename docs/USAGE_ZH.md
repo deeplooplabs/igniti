@@ -1,36 +1,36 @@
-# 在 Go 服务中使用 igniti
+# 在 Go 服务中使用 orbit
 
-本文面向将 `igniti` 集成到应用中的开发者，介绍生命周期模型、最小 worker、HTTP 与健康检查接线、资源清理、关停预算、事件和测试。要看一份端到端的可运行实现，请从 [`web` 示例](../_examples/web/README.md)开始；精确契约以[核心设计](DESIGN.md)为准。
+本文面向将 `orbit` 集成到应用中的开发者，介绍生命周期模型、最小 worker、HTTP 与健康检查接线、资源清理、关停预算、事件和测试。要看一份端到端的可运行实现，请从 [`web` 示例](../_examples/web/README.md)开始；精确契约以[核心设计](DESIGN.md)为准。
 
 ## 1. 只安装应用实际使用的模块
 
 根模块提供生命周期监督器，不依赖第三方库：
 
 ```bash
-go get github.com/deeplooplabs/igniti@latest
+go get github.com/deeplooplabs/orbit@latest
 ```
 
 若 HTTP 服务要使用内置 server 适配器和 web 工具，再分别添加对应模块：
 
 ```bash
-go get github.com/deeplooplabs/igniti/contrib/builtin@latest
-go get github.com/deeplooplabs/igniti/contrib/web@latest
+go get github.com/deeplooplabs/orbit/contrib/builtin@latest
+go get github.com/deeplooplabs/orbit/contrib/web@latest
 ```
 
-其他集成都属于可选模块。每个嵌套模块分别发布版本，锁定版本时要使用该模块自己的版本。模块总览见[README 模块表](../README_ZH.md#模块)，API 参考见 [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/igniti)。
+其他集成都属于可选模块。每个嵌套模块分别发布版本，锁定版本时要使用该模块自己的版本。模块总览见[README 模块表](../README_ZH.md#模块)，API 参考见 [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/orbit)。
 
 ## 2. 为组件选择合适的生命周期角色
 
 | 组件 | 使用方式 | 示例 |
 |---|---|---|
-| 活跃、长期运行的工作 | `igniti.Unit` | HTTP server、消息订阅、调度器 |
-| 可以在 `defer` 中清理的一次性任务或循环 | `igniti.UnitFunc` | 数据迁移、轮询任务、后台 worker |
-| 必须等所有 Unit 停止后才能关闭的被动资源 | 实现 `igniti.Closer`，并用 `igniti.WithClosers` 注册 | Publisher、共享 transport、数据库连接池 |
+| 活跃、长期运行的工作 | `orbit.Unit` | HTTP server、消息订阅、调度器 |
+| 可以在 `defer` 中清理的一次性任务或循环 | `orbit.UnitFunc` | 数据迁移、轮询任务、后台 worker |
+| 必须等所有 Unit 停止后才能关闭的被动资源 | 实现 `orbit.Closer`，并用 `orbit.WithClosers` 注册 | Publisher、共享 transport、数据库连接池 |
 | 生命周期不依赖运行中 Unit 的资源 | 普通 Go `defer` | 临时文件或仅用于装配阶段的句柄 |
 
 `Unit` 提供 `Up(ctx) error` 和 `Down(ctx) error`。`Up` 阻塞运行组件；关停时框架对每个 Unit 条目调用一次 `Down`。`Down` 可能与 `Up` 并发执行，因此组件必须能安全处理这种交错，并且每个资源只在一个位置清理。不要把同一个 Unit 实例重复传入。
 
-当清理逻辑属于 `Up` 且可以在取消时立即执行，使用 `igniti.UnitFunc`。当停止时需要拒绝新工作并在 `Down` context 预算内等待在途工作时，使用 `igniti.NewUnit` 或实现显式的 `Up`/`Down` 方法。用 `igniti.Named` 包装直接传给 `Run` 的顶层 Unit，可让生命周期日志和事件更容易辨认。
+当清理逻辑属于 `Up` 且可以在取消时立即执行，使用 `orbit.UnitFunc`。当停止时需要拒绝新工作并在 `Down` context 预算内等待在途工作时，使用 `orbit.NewUnit` 或实现显式的 `Up`/`Down` 方法。用 `orbit.Named` 包装直接传给 `Run` 的顶层 Unit，可让生命周期日志和事件更容易辨认。
 
 ## 3. 运行一个最小 worker
 
@@ -45,11 +45,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 )
 
 func main() {
-	worker := igniti.Named("heartbeat", igniti.UnitFunc(func(ctx context.Context) error {
+	worker := orbit.Named("heartbeat", orbit.UnitFunc(func(ctx context.Context) error {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -62,7 +62,7 @@ func main() {
 		}
 	}))
 
-	if err := igniti.Run(context.Background(), []igniti.Unit{worker}); err != nil {
+	if err := orbit.Run(context.Background(), []orbit.Unit{worker}); err != nil {
 		slog.Error("service stopped with an error", "err", err)
 		os.Exit(1)
 	}
@@ -73,7 +73,7 @@ func main() {
 
 ## 4. 组装 HTTP 服务
 
-在调用 `igniti.Run` 之前绑定 listener。这样端口冲突会在启动装配阶段同步报错，同时可以立即获知实际地址（包括使用 `:0` 时）。使用 `contrib/builtin/http` 适配器可将已绑定的标准库 HTTP server 作为 `Unit` 运行。
+在调用 `orbit.Run` 之前绑定 listener。这样端口冲突会在启动装配阶段同步报错，同时可以立即获知实际地址（包括使用 `:0` 时）。使用 `contrib/builtin/http` 适配器可将已绑定的标准库 HTTP server 作为 `Unit` 运行。
 
 下面是装配片段；`logger`、`db` 和 `deregister` 由应用的组合根创建并传入。`db` 是已打开的 `*sql.DB`，`deregister` 用于从服务发现中注销当前实例。
 
@@ -91,7 +91,7 @@ func run(
 	}
 	defer func() { _ = ln.Close() }() // Run 接管前提前返回时的兜底
 
-	health := igniti.NewHealth()
+	health := orbit.NewHealth()
 	if err := health.Register("database", db.PingContext); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func run(
 	mux := http.NewServeMux()
 	web.MountHealth(mux, health)
 	mux.HandleFunc("GET /hello", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("hello from igniti"))
+		_, _ = w.Write([]byte("hello from orbit"))
 	})
 
 	handler := web.Chain(mux,
@@ -114,15 +114,15 @@ func run(
 		return err
 	}
 
-	return igniti.Run(ctx,
-		[]igniti.Unit{
-			igniti.Named("http", ignitihttp.New(server, ln)),
+	return orbit.Run(ctx,
+		[]orbit.Unit{
+			orbit.Named("http", orbithttp.New(server, ln)),
 		},
-		igniti.WithLogger(logger),
-		igniti.WithHealth(health),
-		igniti.WithDrain(deregister),
-		igniti.WithDrainTimeout(5*time.Second),
-		igniti.WithClosers(igniti.CloseFunc(func(context.Context) error {
+		orbit.WithLogger(logger),
+		orbit.WithHealth(health),
+		orbit.WithDrain(deregister),
+		orbit.WithDrainTimeout(5*time.Second),
+		orbit.WithClosers(orbit.CloseFunc(func(context.Context) error {
 			return db.Close()
 		})),
 	)
@@ -131,11 +131,11 @@ func run(
 
 `web.Chain` 中第一个 middleware 是最外层。不要给流式响应、SSE 或 WebSocket handler 套 `web.Timeout`；该工具会缓冲响应。listener 上的 `defer` 仅用于提前返回兜底；正常运行时由 HTTP Unit 负责关闭 server。
 
-这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `igniti` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`production` 示例](../_examples/production/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，units、探针与 closers 仍在装配点显式列出。
+这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `orbit` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`production` 示例](../_examples/production/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，units、探针与 closers 仍在装配点显式列出。
 
 ### 健康检查与探针
 
-用 `Health.Register` 显式注册检查，再通过 `igniti.WithHealth` 把同一个注册表交给 `Run`。`Run` 会将状态从 `Starting` 推进为 `Running`，并在关停期间推进到 `Draining`。`web.MountHealth` 会挂载：
+用 `Health.Register` 显式注册检查，再通过 `orbit.WithHealth` 把同一个注册表交给 `Run`。`Run` 会将状态从 `Starting` 推进为 `Running`，并在关停期间推进到 `Draining`。`web.MountHealth` 会挂载：
 
 - `GET /healthz/live`：只表示进程存活，不执行依赖检查。
 - `GET /healthz/ready`：只有运行中且全部检查通过时才返回成功；启动中、摘流中、检查失败或超时均返回 `503`。
@@ -144,12 +144,12 @@ func run(
 
 ## 5. 用标准客户端调用下游服务
 
-客户端包保持标准库形状：`contrib/web/client` 返回普通的 `*http.Client`，`contrib/grpc/client` 提供给 `grpc.NewClient` 使用的 unary interceptor。两者都不接管连接生命周期——HTTP 的空闲连接或 `*grpc.ClientConn` 由调用方关闭（Unit 独占的客户端可在 `Up` 内 `defer`；长生命周期句柄可经 `igniti.WithClosers` 注册）。
+客户端包保持标准库形状：`contrib/web/client` 返回普通的 `*http.Client`，`contrib/grpc/client` 提供给 `grpc.NewClient` 使用的 unary interceptor。两者都不接管连接生命周期——HTTP 的空闲连接或 `*grpc.ClientConn` 由调用方关闭（Unit 独占的客户端可在 `Up` 内 `defer`；长生命周期句柄可经 `orbit.WithClosers` 注册）。
 
 韧性是显式 opt-in，且需要两个开关：配置策略 + 逐调用 `RetrySafe` 标记（由调用方声明这次操作可以安全重放）。
 
 ```go
-import webclient "github.com/deeplooplabs/igniti/contrib/web/client"
+import webclient "github.com/deeplooplabs/orbit/contrib/web/client"
 
 // base client 不被修改；只有返回的克隆装上了包装后的 transport。
 httpClient, err := webclient.New(baseClient,
@@ -176,21 +176,21 @@ req = req.WithContext(webclient.RetrySafe(req.Context()))
 
 自然完成时也会执行 `WithDrain`；由错误或 panic 触发的关停会跳过摘流。摘流函数失败或超时只记日志，不改变 `Run` 返回值。负载均衡传播窗口只在优雅关停时等待，默认值为零；摘流函数预算默认 `3s`，可用 `WithDrainFuncTimeout` 修改。
 
-按依赖顺序注册 closer，因为关闭顺序是 LIFO。例如 `igniti.WithClosers(database, publishers)` 会先关闭 publishers，最后关闭 database。若资源不需要在 Unit 关停期间保持可用，或可以安全地在 `Run` 返回后关闭，则普通 `defer` 更简单。
+按依赖顺序注册 closer，因为关闭顺序是 LIFO。例如 `orbit.WithClosers(database, publishers)` 会先关闭 publishers，最后关闭 database。若资源不需要在 Unit 关停期间保持可用，或可以安全地在 `Run` 返回后关闭，则普通 `defer` 更简单。
 
 `Up` context 会继承父 context 的 Value，但与父取消和 deadline 隔离；框架在停止阶段取消它。worker 可通过 `context.Cause(ctx)` 获取停止原因。`Down` context 不会被取消，但有阶段 deadline。时间预算限制框架等待多久，无法杀死忽略 context 的 goroutine。
 
-收到干净信号或普通父 context 取消时，`Run` 返回 `nil`。Unit 失败以及 `Down` 或 `Close` 的错误会聚合返回。如果应用自行管理 OS 信号，可传入不带参数的 `igniti.WithSignals()` 关闭框架的信号监听。
+收到干净信号或普通父 context 取消时，`Run` 返回 `nil`。Unit 失败以及 `Down` 或 `Close` 的错误会聚合返回。如果应用自行管理 OS 信号，可传入不带参数的 `orbit.WithSignals()` 关闭框架的信号监听。
 
 ## 7. 按需接入可观测性
 
-生命周期事件默认通过配置的 logger 输出。若要订阅生命周期事件或发布带类型的应用事件，先创建 `igniti.Emitter` 并完成订阅，再通过 `igniti.WithEmitter` 交给 `Run`。一个 emitter 属于一次 `Run`，只能被接管一次。
+生命周期事件默认通过配置的 logger 输出。若要订阅生命周期事件或发布带类型的应用事件，先创建 `orbit.Emitter` 并完成订阅，再通过 `orbit.WithEmitter` 交给 `Run`。一个 emitter 属于一次 `Run`，只能被接管一次。
 
 若使用 OpenTelemetry，安装 `contrib/telemetry` 以及应用实际需要的 adapter。显式配置 providers 并将其传给埋点组件；`Run` 返回后再关闭 providers，确保生命周期事件 handlers 已完成后再关闭 provider。详见 [telemetry 指南](../contrib/telemetry/README.md)和[可观测性示例](../_examples/observability/README.md)。
 
 ## 8. 测试服务，避免真实信号和时间等待
 
-用 `ignititest.Run` 在测试中运行服务；测试清理阶段会取消父 context 并等待服务退出。在测试中通过 `igniti.WithSignals()` 禁用 OS 信号监听。
+用 `orbittest.Run` 在测试中运行服务；测试清理阶段会取消父 context 并等待服务退出。在测试中通过 `orbit.WithSignals()` 禁用 OS 信号监听。
 
 ```go
 package app_test
@@ -199,24 +199,24 @@ import (
 	"context"
 	"testing"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 func TestService(t *testing.T) {
-	units := []igniti.Unit{
-		igniti.UnitFunc(func(ctx context.Context) error {
+	units := []orbit.Unit{
+		orbit.UnitFunc(func(ctx context.Context) error {
 			<-ctx.Done()
 			return nil
 		}),
 	}
-	ignititest.Run(t, func(ctx context.Context) error {
-		return igniti.Run(ctx, units, igniti.WithSignals())
+	orbittest.Run(t, func(ctx context.Context) error {
+		return orbit.Run(ctx, units, orbit.WithSignals())
 	})
 }
 ```
 
-使用 `ignititest.Logger(t)` 将日志写入测试输出；使用 `ignititest.RecordLifecycle(em)` 或 `ignititest.Record` 断言事件顺序和载荷。对于依赖时间的逻辑，注入 `contrib/builtin/clock` 提供的时钟并使用 `clock.NewFake(t)`，避免通过 `time.Sleep` 等待。具体示例见[`testing` 示例](../_examples/testing/README.md)。
+使用 `orbittest.Logger(t)` 将日志写入测试输出；使用 `orbittest.RecordLifecycle(em)` 或 `orbittest.Record` 断言事件顺序和载荷。对于依赖时间的逻辑，注入 `contrib/builtin/clock` 提供的时钟并使用 `clock.NewFake(t)`，避免通过 `time.Sleep` 等待。具体示例见[`testing` 示例](../_examples/testing/README.md)。
 
 ## 后续阅读
 

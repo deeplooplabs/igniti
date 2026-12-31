@@ -1,4 +1,4 @@
-# igniti 核心模型设计（v0.4）
+# orbit 核心模型设计（v0.4）
 
 > 状态：核心精修版（契约与实现对齐，见 §10 与 §13）。术语冻结：`Unit` / `Closer` / `Health` / `Emitter` / `Topic[T]`；全库通用的选项、构造函数与词汇约定见 §15。
 > 配套文档：[`CONFIG.md`](./CONFIG.md)（静态 + 动态配置契约）、[`COVERAGE.md`](./COVERAGE.md)（lynx 功能集覆盖复核）。
@@ -18,7 +18,7 @@
 ## 2. 公开 API 全貌
 
 ```go
-package igniti
+package orbit
 
 // —— 运行单元 ——
 type Unit interface {
@@ -85,7 +85,7 @@ func (em *Emitter) Sealed() <-chan struct{} // closes after closers, before Topi
 // —— 唯一入口 ——
 func Run(ctx context.Context, units []Unit, opts ...Option) error
 
-var ErrNoUnits = errors.New("igniti: no units")
+var ErrNoUnits = errors.New("orbit: no units")
 
 // —— 选项 ——
 func WithLogger(l *slog.Logger) Option
@@ -148,7 +148,7 @@ Topic 调度契约：每个 Topic 持有独立 FIFO 队列，不同 Topic 的回
 - 各 `Closer` **串行**执行（LIFO 本就是为了保证因果顺序），但**共享同一个 `closeCtx`**（截止时间为 `CloseTimeout`），不是每个 closer 各给一份完整预算。
 - `Close(ctx)` 在独立 goroutine 里调用以防卡死：超时后框架放弃等待并记录错误（`closer <下标>: did not finish within budget: ...`），继续尝试后续 closer。
 - **一旦 `closeCtx` 预算已耗尽，剩余未执行的 closer 不再调用 `Close`**，直接计入一条 `closer <下标>: skipped because close budget exhausted` 错误（避免向已过期的 ctx 塞任务或叠加后台 goroutine）。
-- 简单资源（DB pool、文件）用 `run()` 里的 `defer` 就够（`igniti.Run` 返回后执行，无 ctx 限制）；只有"必须在所有 unit 之后、且在 `Run` 返回之前带预算关闭"的资源（Publishers、Transport）才需要注册成 `Closer`。
+- 简单资源（DB pool、文件）用 `run()` 里的 `defer` 就够（`orbit.Run` 返回后执行，无 ctx 限制）；只有"必须在所有 unit 之后、且在 `Run` 返回之前带预算关闭"的资源（Publishers、Transport）才需要注册成 `Closer`。
 
 ### 3.4 顺序语义
 
@@ -190,9 +190,9 @@ Topic 调度契约：每个 Topic 持有独立 FIFO 队列，不同 Topic 的回
 
 ```go
 func Run(ctx context.Context, units []Unit, opts ...Option) error {
-	if ctx == nil { return errors.New("igniti: nil context") }
+	if ctx == nil { return errors.New("orbit: nil context") }
 	if len(units) == 0 { return ErrNoUnits }
-	for i, u := range units { if u == nil { return fmt.Errorf("igniti: units[%d] is nil", i) } }
+	for i, u := range units { if u == nil { return fmt.Errorf("orbit: units[%d] is nil", i) } }
 	if err := ctx.Err(); err != nil { return err } // 启动前已取消：快速失败，零副作用
 
 	o := newOptions(opts...)
@@ -274,7 +274,7 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 辅助语义：
 
 - **为什么先在主 goroutine 发完 `unit.up_invoking` / `unit.down_invoking` 再起 goroutine**：保证 `unit.up_invoking` 严格按 `units` 顺序且全部位于 `app.draining` 之前；`unit.down_invoking` 严格按 `units` 顺序、位于 `app.stopping` 之后且先于任何实际的 `Down` 调用。
-- **超时放弃的 goroutine 可能仍在后台运行**：任何 Go 框架都无法强杀一个无视 ctx 的 goroutine。igniti 的取舍是：保证 `Run` 在预算内返回（上界见下），用带缓冲 channel 保证迟到的结果写入不阻塞，用 emitter 封口保证迟到事件不再调用用户 sink 或写日志。因此组件作者**仍必须让 `Up` 和 `Down` 尊重预算**。
+- **超时放弃的 goroutine 可能仍在后台运行**：任何 Go 框架都无法强杀一个无视 ctx 的 goroutine。orbit 的取舍是：保证 `Run` 在预算内返回（上界见下），用带缓冲 channel 保证迟到的结果写入不阻塞，用 emitter 封口保证迟到事件不再调用用户 sink 或写日志。因此组件作者**仍必须让 `Up` 和 `Down` 尊重预算**。
 - **返回时间上界**（自阶段 1 摘流起算，设 `W = DrainTimeout`，`F = 有非 nil drain 函数时的 DrainFuncTimeout 否则 0`）：优雅路径 `max(W, F) + ShutdownTimeout + CloseTimeout`；自然完成 `F + ShutdownTimeout + CloseTimeout`；异常失败 `ShutdownTimeout + CloseTimeout`。默认参数下（有注销函数、优雅退出）典型上界为 `max(0, 3s) + 10s + 5s = 18s`，且**与 unit 数量无关** —— 这正是与 lynx `Σ StopTimeout` 随服务数线性膨胀的关键区别。
 
 ## 5. 错误与归一化
@@ -335,14 +335,14 @@ StateStarting ──Run 开始──▶ StateRunning ──摘流──▶ State
 
 ## 7. 参考适配器：`contrib/builtin/http`
 
-**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"`；包内实现用 `nethttp` 引用标准库）。
+**包名就是 `http`，不加后缀**。与标准库 `net/http` 同名带来的唯一代价是：同一文件同时 import 两者时，调用方需给其中一个起别名（文档示例统一写 `orbithttp "github.com/deeplooplabs/orbit/contrib/builtin/http"`；包内实现用 `nethttp` 引用标准库）。
 
 类型命名与构造函数约定（`contrib/grpc` 未来同样遵守）：
 - 适配器类型叫 **`Unit`** 而不叫 `Server` —— 避免 `http.Server` / `grpc.Server` 被误认成标准库或官方包的类型；
 - 构造函数统一 **`New(srv, ln) *Unit`**（包名已表达技术栈，不需要 `NewServer`/`NewUnit` 之类重复词）。`http.New` / `grpc.New` 不返回 error：nil 的 `srv` / `ln` 在 `Up` 时报错，`Down` 对 nil 的 `srv` 返回 nil（关停阶段不因装配错误失败）。这是 §15 约定 3 的成文例外。
 
 ```go
-package http // github.com/deeplooplabs/igniti/contrib/builtin/http
+package http // github.com/deeplooplabs/orbit/contrib/builtin/http
 
 import (
 	"context"
@@ -357,7 +357,7 @@ type Unit struct {
 	ln  net.Listener
 }
 
-// New 返回一个满足 igniti.Unit 的 HTTP 服务单元（不 import igniti，结构化类型）。
+// New 返回一个满足 orbit.Unit 的 HTTP 服务单元（不 import orbit，结构化类型）。
 func New(srv *nethttp.Server, ln net.Listener) *Unit { return &Unit{srv: srv, ln: ln} }
 
 func (u *Unit) Up(ctx context.Context) error {
@@ -382,7 +382,7 @@ func (u *Unit) Down(ctx context.Context) error {
 
 ## 8. 组件作者 checklist
 
-1. **不需要 import igniti**：有 `Up(ctx) error` + `Down(ctx) error` 两个方法即可。
+1. **不需要 import orbit**：有 `Up(ctx) error` + `Down(ctx) error` 两个方法即可。
 2. `Up`：阻塞；ctx 取消 = 停止接收新工作；不 panic、不 `os.Exit`、不改全局、不读 `os.Args`；想知道"为什么停"用 `context.Cause(ctx)`。
 3. 在途工作若必须完成 → `context.WithoutCancel(ctx)` 自己持有，在 `Down` 里等。
 4. `Down`：处理与 `Up` 并发交错；框架保证每个传入元素恰好调用一次（不要求幂等，同一实例勿重复传入 `units`）；尊重 ctx 预算，耗尽要强制收尾并报错。收尾逻辑只放在 `Down` 或 `Up` 取消分支的一处，不重复释放。
@@ -394,7 +394,7 @@ func (u *Unit) Down(ctx context.Context) error {
 ## 9. 明确不做（Non-goals）
 
 - 不做 DI 容器 / 服务定位器 / 自动装配 / 接口断言自动报名。
-- 不做全局默认实例（无 `igniti.Get()`、无 `Default()`）；`ctx` 不携带应用级资源。
+- 不做全局默认实例（无 `orbit.Get()`、无 `Default()`）；`ctx` 不携带应用级资源。
 - 不读 `os.Args`、不搜当前目录配置文件。
 - **核心不感知配置**：静态加载与动态更新都在 `contrib/config`（见 [CONFIG.md](./CONFIG.md)）。
 - 不向业务消息总线发框架生命周期事件（事件由 Emitter 上的强类型 Topic 投递，见 §13）。
@@ -409,7 +409,7 @@ func (u *Unit) Down(ctx context.Context) error {
 |---|---|---|
 | — | 运行单元命名 | `Unit`（拒绝 `Actor` / `Service` / `Task` / `Runner`） |
 | — | 入口签名 | `Run(ctx, units []Unit, opts ...Option)` —— 函数式选项能区分"未设置"与"显式 0"，避免 lynx `Timeout=0` 折叠成默认值的歧义 |
-| — | `Unit` 方法命名 | `Up` / `Down`（短且对称；`Up` 阻塞运行，`Down` 优雅关停；避免与包级 `igniti.Run` 及 `Closer.Close` 撞名） |
+| — | `Unit` 方法命名 | `Up` / `Down`（短且对称；`Up` 阻塞运行，`Down` 优雅关停；避免与包级 `orbit.Run` 及 `Closer.Close` 撞名） |
 | — | 预算模型 | 停止 `ShutdownTimeout`(10s) 与关资源 `CloseTimeout`(5s) 独立；drain 拆为 `DrainTimeout`（传播窗口，默认 0，仅优雅路径等待）+ `DrainFuncTimeout`（drain 函数预算，默认 3s），两者并行，阶段上界为 `max(...)`；核心的四个 timeout Option 显式 `0` 生效、负数忽略（contrib 的约定见 §15.2） |
 | — | `Health` | 状态 + check 注册表留核心（`Register` 返回 error 防重名/空值、`Check` + `Report` 均严格响应 ctx 超时、状态 CAS 单调不回退），`Liveness`/`Readiness` handler 移出到 `contrib/builtin/health`（输出逐项 `checks`） |
 | — | `Unit.Down` 幂等 | **不要求幂等**：框架对每个传入元素恰好调用一次 `Down`（同一实例不要在 `units` 里重复传）；组件需处理与 `Up` 并发交错，收尾逻辑只写一处 |
@@ -418,16 +418,16 @@ func (u *Unit) Down(ctx context.Context) error {
 | — | `gRPC` 适配器 | `contrib/grpc`，`package grpc`，`New(srv, ln) *Unit`；独立 module（有 `google.golang.org/grpc` 依赖） |
 | — | contrib 包命名 | 包名直接用技术栈名（`http`/`grpc`），不加 `x`/`unit` 后缀；与标准库或官方库同名时由调用方 import 别名解决 |
 | — | module 边界 | 按依赖边界切，不按目录一刀切：纯标准库薄适配/小工具（`http`/`health`/`ordered`/`debug`/`log`/`wire`/`clock`）合并进核心扩展 module `contrib/builtin`；有第三方依赖（`config` 的 yaml、`grpc`、`schedule` 的 cron、日志后端 `log-zap` / `log-zerolog` 的 zap / zerolog）或需独立演进的（`messaging`/`registry`/`cluster`，以及眼下零第三方、但预期引入更多依赖的 `web`）各自独立 `go.mod`（见 §12） |
-| — | 日志后端接线 | zap / zerolog 各自独立 module（`contrib/log/zap`、`contrib/log/zerolog`），不进 `contrib/builtin`。只提供签名匹配 `ignitilog.NewHandler` 之 build 参数的 `JSON` / `Console`，基于官方 slog handler；`Config` 归一化与 `Flushable` 仍由 `log` 包负责，三个后端可互换（见 §14） |
+| — | 日志后端接线 | zap / zerolog 各自独立 module（`contrib/log/zap`、`contrib/log/zerolog`），不进 `contrib/builtin`。只提供签名匹配 `orbitlog.NewHandler` 之 build 参数的 `JSON` / `Console`，基于官方 slog handler；`Config` 归一化与 `Flushable` 仍由 `log` 包负责，三个后端可互换（见 §14） |
 | — | `Named` | 保持"纯包装器"，仅用于日志与事件归属，不改变契约 |
 | — | 停止原因 | `context.WithCancelCause`，unit 用 `context.Cause(ctx)` 读 |
 | — | 信号 | `WithSignals()` 不传 = 关闭内建信号处理 |
 | D1 | `config` / `messaging` 归属 | 都进 `contrib/`（`contrib/config`、`contrib/messaging`） |
 | D2 | 顺序启动 | 做 `contrib/builtin/ordered` |
 | D3 | 时间接缝 | 做 `contrib/builtin/clock`（接口 + **公开** Fake） |
-| D4 | 测试辅助 | 做 `ignititest`（放仓库根目录：它是核心的测试配套，不是外部集成） |
+| D4 | 测试辅助 | 做 `orbittest`（放仓库根目录：它是核心的测试配套，不是外部集成） |
 | D5 | 有意削减 | 配置动态更新**保留**，改为 `contrib/config` 的 `Store[T]` 快照模型（见 CONFIG.md）；生命周期事件**保留**，改为同步 sink（见 §13）；Wire 支持**保留**为 `contrib/builtin/wire`；其余（全局槽、`AppContext`、`lynxtest` L1 fake、键级配置查找）确认削减 |
-| — | `Plan` 装配器 | **不引入**。它不解锁任何新能力（`[]Unit` + `[]Option` 全能表达），却是第二条入口路径，且把配置从"一个调用点可见"退化为"分散在各处的 `p.Add`/`p.Drain`/`p.Check`"——与第一条硬规矩冲突，也与反对胖 App 的论证自相矛盾。**约定**：模块只贡献 `[]igniti.Unit`；跨切面的三件事（健康检查、摘流动作、closers）集中在装配点显式列出。迁移示例见 [MIGRATION.md](./MIGRATION.md) |
+| — | `Plan` 装配器 | **不引入**。它不解锁任何新能力（`[]Unit` + `[]Option` 全能表达），却是第二条入口路径，且把配置从"一个调用点可见"退化为"分散在各处的 `p.Add`/`p.Drain`/`p.Check`"——与第一条硬规矩冲突，也与反对胖 App 的论证自相矛盾。**约定**：模块只贡献 `[]orbit.Unit`；跨切面的三件事（健康检查、摘流动作、closers）集中在装配点显式列出。迁移示例见 [MIGRATION.md](./MIGRATION.md) |
 | — | 时长与数值选项 | `XxxTimeout` 的 0 生效（零预算或自然含义）；`XxxInterval` / `XxxTTL` 的 0 仅在写明"0 = 关闭"时合法；其余 0 与一切负数在构造期报错。规则与成文例外见 §15.2 |
 | — | logger 默认 | 未注入（未传或 nil）一律读 `slog.Default()`，任何包都不写它（§15.1） |
 | — | drain 词汇 | `drain` 只指核心的摘流（取消 `workCtx` 之前的窗口）；取消后等在途的预算叫 inflight（`WithInflightTimeout`），中文叫排空（§15.5） |
@@ -437,11 +437,11 @@ func (u *Unit) Down(ctx context.Context) error {
 
 ## 11. 与 oklog/run 的关系
 
-`oklog/run` 的全部监督逻辑是 10 行：并发跑 → 等第一个返回 → 对全部 actor 调 `interrupt(err)` → 等全部退出 → 返回第一个 error。**igniti 的监督循环与它同构，这是刻意的**（内核能被一句话说清、且有长期验证的先例）。README 可以直接写：`igniti.Run` ≈ oklog/run + context + 有界关停 + 摘流 + 资源层 + 健康状态 + 事件。
+`oklog/run` 的全部监督逻辑是 10 行：并发跑 → 等第一个返回 → 对全部 actor 调 `interrupt(err)` → 等全部退出 → 返回第一个 error。**orbit 的监督循环与它同构，这是刻意的**（内核能被一句话说清、且有长期验证的先例）。README 可以直接写：`orbit.Run` ≈ oklog/run + context + 有界关停 + 摘流 + 资源层 + 健康状态 + 事件。
 
 但两条语义必须刻意**不继承**：
 
-| 维度 | oklog/run | igniti |
+| 维度 | oklog/run | orbit |
 |---|---|---|
 | 停止信号 | `interrupt(error)` | `Down(ctx)`：永不取消，只有 deadline |
 | 有界性 | **无**（不守 interrupt 就永久阻塞） | `Drain + Down + Close` 内必返回 |
@@ -461,9 +461,9 @@ func (u *Unit) Down(ctx context.Context) error {
 **目录与依赖边界**（每个 `go.mod` 行标注了模块归属；module path 一律等于目录路径）：
 
 ```
-igniti/                module github.com/deeplooplabs/igniti（核心 + ignititest；require 为空）
+orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest；require 为空）
 ├─ *.go                核心：Unit / Closer / Health / Emitter / Topic / Run / options
-├─ ignititest/         核心的测试配套（同属核心 module）
+├─ orbittest/         核心的测试配套（同属核心 module）
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
 ├─ scripts/            test.sh：逐 module 跑测试（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）；
 │                      kafka-it.sh：真实 Kafka 集成测试；doc-check.sh：文档标识符核对
@@ -472,8 +472,8 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 │                      module path == 目录路径，只 require 自己用到的模块；
 │                      _ 前缀使根 module ./... 天然忽略它们，scripts/test.sh 自动发现并逐模块测试）
 └─ contrib/
-   ├─ builtin/       module github.com/deeplooplabs/igniti/contrib/builtin（核心扩展 module）
-   │  │                require：仅核心 igniti（零第三方）
+   ├─ builtin/       module github.com/deeplooplabs/orbit/contrib/builtin（核心扩展 module）
+   │  │                require：仅核心 orbit（零第三方）
    │  ├─ http/         *http.Server → Unit 适配器（package http）   ┐
    │  ├─ health/       Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
    │  ├─ ordered/      顺序启动组合子（不 import 核心）              │
@@ -485,7 +485,7 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
    │  ├─ otel/          独立 module（go.mod）：require 本地 messaging + OTel（publish/subscribe 埋点中间件，显式 providers，不装全局）
    │  ├─ kafka/         独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
-   │  └─ topicbridge/   独立 module（go.mod）：require 本地核心 + messaging，`igniti.Topic` 与 messaging 的双向薄桥接（只做编解码与转发，不是可靠消息桥）
+   │  └─ topicbridge/   独立 module（go.mod）：require 本地核心 + messaging，`orbit.Topic` 与 messaging 的双向薄桥接（只做编解码与转发，不是可靠消息桥）
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc，Server Unit：Down 先 GracefulStop、预算耗尽 Stop）
    │  ├─ otel/          独立 module（go.mod）：require 本地 grpc + OTel（NewServerOption / NewDialOption，payload 不入 span）
    │  └─ client/        同 module 子包（无新 go.mod）：opt-in unary 重试/熔断 interceptor（NewUnaryInterceptor + RetrySafe 双开关；
@@ -530,16 +530,16 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
    - **「被多个独立 module 共用」不是拆 module 的理由**：共用越广的基础件越该放进公共底座；只要它零第三方，就留在 `contrib/builtin`，不单独拆（`clock` 曾因"被共用"单独成 module，已并回——那个口子会让每个共用的小 helper 都长成一个 module）。
    - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端；`log-zap` / `log-zerolog` 引 zap / zerolog）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
    - **预期会引入更多依赖的扩展方向提前独立，哪怕它眼下零第三方（`web`）**：`web` 是 web 开发的主要扩展，后续的依赖落在这里，不进入全部 `contrib/builtin` 用户的模块图。
-2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/builtin/http` 属于 module `.../igniti/contrib/builtin`，import path 就是 `.../igniti/contrib/builtin/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../igniti/contrib/config`。
+2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/builtin/http` 属于 module `.../orbit/contrib/builtin`，import path 就是 `.../orbit/contrib/builtin/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../orbit/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
    - 实测教训：只写 `use` 不够 —— `use` 声明主模块，但 MVS 在模块图里仍会按 `require` 的版本号去远端拉 `go.mod`（未发布版本直接失败）；而不带版本号的 `replace` 在 `go.work` 里也不合法（Go 会拒绝"对 workspace 模块的所有版本替换"）。
 4. **`go` 指令只写主.次版本**（`go 1.25`），不写 patch 版本（避免 lynx 全部 `go 1.26.5` 那种"强制所有用户升级工具链"的效果）。
 
 **tag 与发布规则**：
 
-- **子目录 module 的 tag 必须带目录前缀**：核心 `igniti` 打 `vX.Y.Z`；`contrib/builtin` 扩展打 `contrib/builtin/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
+- **子目录 module 的 tag 必须带目录前缀**：核心 `orbit` 打 `vX.Y.Z`；`contrib/builtin` 扩展打 `contrib/builtin/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
 - **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/builtin` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）→ 同时 require 两者的 `contrib/web` 排在它们之后；`schedule` / `cluster` / `registry` / `log-zap` / `log-zerolog` 只 require `contrib/builtin`，也排在 `contrib/builtin` 之后。`config`（只依赖 yaml）、`messaging` 与 `sql`（零依赖）不依赖核心 tag，可随时独立发版。
-- **`require` 是最低版本，不是锁定**：子模块 `require igniti v0.1.0` 不会阻止用户用 `igniti v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 igniti 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
+- **`require` 是最低版本，不是锁定**：子模块 `require orbit v0.1.0` 不会阻止用户用 `orbit v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 orbit 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
 
@@ -551,7 +551,7 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 
 - lynx 有 11 个 `go.mod`，子模块 `require` 全部锁在根 `v1.22.0`，且 10 个模块 `go.mod` 里写了 `replace => ../../`（下游忽略 → 本地源码与下游依赖版本可能不一致）；`contrib/schedule` 只因 import 根包，`go.mod` 就带进了 **33 个 indirect 依赖**（viper/otel/grpc 全套）。
 - lynx 的子模块 tag 各自为政且不齐：`contrib/schedule` 有 42 个 tag 到 `v1.22.0`，`contrib/messaging` **只有 `v1.22.0` 一个 tag**，`contrib/log/zap` 停在 `v0.4.0` 自成一系 → 按根版本号 pin 子模块不可行。
-- 结论：lynx 的"多模块"既没有换来依赖隔离（核心太重），又付上了版本/tag 碎片化成本。igniti 用"**轻的无依赖包合并 + 重的按依赖边界独立 + 零 replace + 统一测试脚本**"同时拿到两头。
+- 结论：lynx 的"多模块"既没有换来依赖隔离（核心太重），又付上了版本/tag 碎片化成本。orbit 用"**轻的无依赖包合并 + 重的按依赖边界独立 + 零 replace + 统一测试脚本**"同时拿到两头。
 - 另外：`yaml.v3` 自身 `go.mod` 没有 `go` 指令（非裁剪模块），会把它测试用的 `gopkg.in/check.v1` 也带进模块图（体现在 `contrib/config/go.sum` 里）——这正是把 `config` 独立成 module 的理由：不让不用配置模块的人承担这点噪音。
 
 ## 13. 生命周期事件
@@ -567,8 +567,8 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 ```go
 type TaskExecutedEvent struct{ TaskID string }
 
-em := igniti.NewEmitter()
-taskExecuted, err := igniti.NewTopic[TaskExecutedEvent](em, "schedule.task.executed")
+em := orbit.NewEmitter()
+taskExecuted, err := orbit.NewTopic[TaskExecutedEvent](em, "schedule.task.executed")
 if err != nil {
     return err
 }
@@ -577,7 +577,7 @@ taskExecuted.Subscribe(func(ctx context.Context, ev TaskExecutedEvent) {
 })
 taskExecuted.Publish(ctx, TaskExecutedEvent{TaskID: "task-42"})
 
-err = igniti.Run(ctx, units, igniti.WithEmitter(em))
+err = orbit.Run(ctx, units, orbit.WithEmitter(em))
 ```
 
 `em.AppStarting()`、`em.UnitUpInvoked()` 等访问器返回对应的 `*Topic[AppStartingEvent]`、`*Topic[UnitUpInvokedEvent]`；载荷是独立值类型，各自直接暴露自己的字段，不需要类型断言或 `Kind` 分支。自定义 Topic 应由 module/app 实例创建并复用，不要把已绑定 Emitter 的 Topic 放进包级全局。Topic 名是日志标签，不要求唯一也不做格式校验；同名 Topic 的身份仍由指针区分。`NewTopic(nil, kind)` 返回错误。外部可订阅框架 Topic，但调用其 `Publish` 会 panic。
@@ -590,7 +590,7 @@ err = igniti.Run(ctx, units, igniti.WithEmitter(em))
 4. `WithAsyncDelivery()` 让该 Topic 的 `Publish` 入队并立即返回，由 Topic 自己的 worker 按 FIFO 处理。
 5. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
 6. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller cancel 后 drain/close 回调仍可执行 I/O。
-7. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`，或显式使用 `contrib/messaging/topicbridge` 的 `topicbridge.Forward` / `topicbridge.Handler`（薄桥接契约见 `MESSAGING.md` §13）。
+7. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`orbit.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`，或显式使用 `contrib/messaging/topicbridge` 的 `topicbridge.Forward` / `topicbridge.Handler`（薄桥接契约见 `MESSAGING.md` §13）。
 8. 所有 closers 完成后，`Run` 封口 Emitter 并关闭 `Emitter.Sealed()`，随后等待已准入的发布和所有 Topic handlers 排空，再取消 Run-scoped ctx 并返回。封口只表示不再接收新事件；它不表示其他 handlers 已完成，也不携带最终 `Run` error。在 `Run` 同步等待的 handler 中不得等待此信号，否则会阻止 Run 进入封口阶段。封口后的发布会丢弃；超时后才返回的 unit 不能在 `Run` 返回后触碰用户回调或 logger。
 
 **生命周期顺序保证（确定性部分）**：
@@ -611,7 +611,7 @@ Unit 事件按框架实际观察到的调用边界命名，并直接带上方法
 
 ### 13.4 默认免费的那一层：结构化日志
 
-即使不订阅任何生命周期 Topic，框架也会在每个生命周期节点打 `slog` 记录（固定 attr：`igniti.event` / 可选 `unit` / 可选 `err`）。80% 的监控与审计需求用这一层就够了，零订阅代码、零丢失风险。需要在代码里响应或断言时，订阅该 Emitter 上对应的强类型 Topic。
+即使不订阅任何生命周期 Topic，框架也会在每个生命周期节点打 `slog` 记录（固定 attr：`orbit.event` / 可选 `unit` / 可选 `err`）。80% 的监控与审计需求用这一层就够了，零订阅代码、零丢失风险。需要在代码里响应或断言时，订阅该 Emitter 上对应的强类型 Topic。
 
 ### 13.5 为什么在核心而不是 contrib
 
@@ -626,23 +626,23 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 | `contrib/builtin/wire`（核心扩展 module 内） | `wire.NewCleanup(fn func()) *wire.Cleanup`（`Close(ctx) error`） | **已修正旧草案**：撤销原先的 `wireapp.App{...}` / `wireapp.Run` 聚合对象设计（与"不加 App/Plan 装配器"决议一致）。只提供 `sync.Once` 保护的 `func()` cleanup → Closer 适配器（避免同时 `defer` 和 `WithClosers` 时重复调用）+ `wire.Build` provider 模板文档。**不提供 lynx 式 `Bootstrap`、不把 cleanup 挂到框架 hook** |
 | `contrib/config` | `Load[T]`、`Store[T]`、`Source`、`NewFileSource(...) (*FileSource, error)`、`WithLogger`、`WatchUnit` | 见 [CONFIG.md](./CONFIG.md) |
 | `contrib/messaging`（独立 module，含子包 `memory`） | `Topic`（`NewTopic(logical, physical)` 固定双参）、`Publishers`（`Close(ctx)`）/`Publisher`（`Publish`/`MarshalAndPublish`）、`Subscriptions`（`Up`/`Down`，`Subscribe` 只返回 `error`）、`Sender`/`Receiver` 泵 SPI、`SubscribeTyped`/`HandleTyped`、`Retry`/`DLQErrorHandler` | **分层契约自建（不 import 也不依赖私有 `messaging-go`）**：详见 [MESSAGING.md](./MESSAGING.md)。`Group` 在 `Receiver` 配置固定（无 `WithGroup`/跨调用合并 fanout），一个逻辑 topic 一条订阅；驱动只产出无缓冲单流并绑单方法 `Acknowledger`；核心 runner 负责 `WithConcurrency`/`OrderAuto/Key/Partition` 派发（纯背压，无 `OverflowDrop`）、先排空后关 `Receiver`、`WithInflightTimeout`（取消后等在途的预算）、`AckAuto/AckManual`（仅 `Ack` 无 `Nack`）+ `Retry` 中间件 + `ErrorHandler`（默认失败不 Ack 停订阅保至少一次）；公开哨兵仅 6 个（其余返回带上下文普通 error）；零第三方、零根包 require（结构化满足 `Unit`/`Closer`），不提供自动写 header 开关、未注入 logger 时读 `slog.Default()`、从不修改它；`memory` 子包实现与 Kafka 同构的组位点/连续确认/重投语义 |
-| `contrib/messaging/kafka`（独立 module） | `kafka.NewBroker(Config, ...)`（`Broker.Close(ctx)`/`Ping(ctx)`）、`Broker.NewSender(ProducerConfig)`、`Broker.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`，导入路径 `github.com/deeplooplabs/igniti/contrib/messaging/kafka`，建议显式 `import kafka "..."`）。显式 `Broker` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；连续已确认前缀位点簿记（内部类型 `offsetTracker`） + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算（消费者绝不主动 `CreateTopics`，`ConsumerConfig` 无自动建 topic 字段；生产端 `AllowAutoTopicCreation` 为普通 `bool` 默认 false）；自起的 goroutine 都有 panic 兜底（§15.4）；已通过 Docker 真实 Kafka 3.8.1 集成测试（`scripts/kafka-it.sh`） |
+| `contrib/messaging/kafka`（独立 module） | `kafka.NewBroker(Config, ...)`（`Broker.Close(ctx)`/`Ping(ctx)`）、`Broker.NewSender(ProducerConfig)`、`Broker.NewReceiver(ConsumerConfig)` | 基于公开 `segmentio/kafka-go v0.4.51`（`package kafka`，导入路径 `github.com/deeplooplabs/orbit/contrib/messaging/kafka`，建议显式 `import kafka "..."`）。显式 `Broker` 持有共享 `Transport`（无包级全局池），单物理 topic 句柄；`Group` 构造必填非空；连续已确认前缀位点簿记（内部类型 `offsetTracker`） + 串行同步 `CommitMessages`（`CommitInterval=0`），失败重试与关闭 `Flush` 晚于排空；泵内可恢复错误退避重试不退出、认证/协议致命错误走 `errCh`；topic 探测用 `Metadata`（避开 `ReadPartitions` 硬编码自动建 topic）+ 有界就绪预算（消费者绝不主动 `CreateTopics`，`ConsumerConfig` 无自动建 topic 字段；生产端 `AllowAutoTopicCreation` 为普通 `bool` 默认 false）；自起的 goroutine 都有 panic 兜底（§15.4）；已通过 Docker 真实 Kafka 3.8.1 集成测试（`scripts/kafka-it.sh`） |
 | `contrib/builtin/health` | `LivenessHandler(h)`、`ReadinessHandler(h, opts...) (http.Handler, error)` | 默认 JSON（含逐项 `checks` map，`WithCheckTimeout` 默认 2s，卡死检查项也会按预算返回 503） |
 | `contrib/web`（独立 module） | `Chain(h, mws...)`、`Middleware`、`RequestID()`/`RequestIDFromContext(ctx)`、`AccessLog(logger)`、`Recover(logger)`、`MaxBody(n)`、`Timeout(d)`、`JSON(w, status, v)`、`Decode(r, dst)`、`Problem`/`Errorf`/`DefaultErrorMapper`/`ErrorMapper`、`Handler`/`Handle(fn, opts...)`（`WithErrorMapper`/`WithHandlerLogger`）、`NewServer(handler, opts...) (*http.Server, error)`（`WithReadHeaderTimeout`/`WithReadTimeout`/`WithWriteTimeout`/`WithIdleTimeout`）、`MountHealth(mux, h)` | 标准库 `net/http` 形状（`Middleware` 即 `func(http.Handler) http.Handler`，零第三方，可与 chi/otelhttp 等混用）；`Chain` 首个参数最外层、nil 中间件跳过；`Problem` 为 RFC 9457 `application/problem+json` 且实现 `error`；`Decode` 严格（未知字段/多值/空体拒绝，不查 Content-Type、不设上限——上限用 `MaxBody`，超限→413）；`DefaultErrorMapper`：`*Problem` 原样、`*http.MaxBytesError`→413、`context.DeadlineExceeded`→504、其余→500 且不泄漏 detail（`Handle` 记 5xx 原始 error 日志，已写响应则不再改写）；`Timeout` 同标准库 `TimeoutHandler` 缓冲整响应、超时写 503 Problem、`d<=0` 透传，不支持 Flusher/Hijacker（流式/WebSocket 路由别套）；超时分支返回后才到达的 handler panic 记 Error 日志；`Recover` 已写响应时记日志后重 panic `http.ErrAbortHandler`；`NewServer` 默认 `ReadHeaderTimeout=10s`/`IdleTimeout=120s`、nil handler→404；`MountHealth` 挂 `GET /healthz/live` 与 `GET /healthz/ready`；不造路由器、不做绑定校验/鉴权/限流、不读全局；`MaxBody(n)` 的 `n < 0` 透传是 §15.2 的成文例外 |
-| `contrib/builtin/http`（扩展 module 内） | `ignitihttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
-| `contrib/grpc`（独立 module） | `ignitigrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Up` 调 `Serve`（归一化 `ErrServerStopped`）；`Down` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Down` 的 ctx 决定优雅预算，重复/并发幂等 |
+| `contrib/builtin/http`（扩展 module 内） | `orbithttp.New(srv, ln) *http.Unit`（包名 `http`） | 见 §7 |
+| `contrib/grpc`（独立 module） | `orbitgrpc.New(srv, ln) *grpc.Unit`（包名 `grpc`） | `Up` 调 `Serve`（归一化 `ErrServerStopped`）；`Down` 先 `GracefulStop`，预算耗尽强制 `Stop` 并返回 `DeadlineExceeded`；首次 `Down` 的 ctx 决定优雅预算，重复/并发幂等 |
 | `contrib/schedule`（独立 module） | `schedule.New(opts...) (*Scheduler, error)`、`s.Cron(spec, fn, taskOpts...)`、`s.Every(d, fn, ...)`、`Remove(id)` | `Scheduler` 本身是 Unit（一次 Up）；无 `Init`；任务 ctx 派生自 Up 的 ctx（Down 先停触发 → 取消任务 ctx → 在预算内等在途）；`WithExclusive` 本实例跳过重叠、`WithImmediate` 首次立即执行、`WithInflightTimeout` 取消后等在途的预算、`WithLock(Locker, key)` 显式跨实例互斥；cron 解析用 `robfig/cron/v3`（零传递依赖），时间源用 `clock.Clock`（Fake 可确定性测试） |
 | `contrib/registry`（独立 module） | `NewRegistrar(backend, inst, opts...) (*Registrar, error)`（`Up`/`Down` + `Deregister(ctx)`）、`Backend`/`Discovery`/`Watcher`、`NewMemory()`；endpoint 模型与客户端解析栈：`Endpoint{Protocol, Addr}`、`Instance.Endpoints`/`Status`、`Validate`（放宽为「`Addr` 与 `Endpoints` 至少其一非空」）、`Filter{Protocol, IncludeUnhealthy}`、`MatchFilter(f, inst)`、`EndpointOf(inst, protocol)`、哨兵 `ErrBadName`/`ErrNotRegistered`/`ErrNoInstance`/`ErrResolverClosed`；`NewResolver(d, opts...) (*Resolver, error)`（`Get`/`GetAll`/`Subscribe`/`Close`；`WithPicker`/`WithStaleMaxAge`/`WithPollInterval`/`WithResolverLogger`/`WithResolverClock`）、`WatcherBase[T]` 泛型推送骨架、`Picker`/`KeyedPicker`（`RandomPicker`/`RoundRobinPicker`/`RendezvousPicker`） | Registrar 本身是 Unit；注销幂等且 `WithDrain(reg.Deregister)` 与 `Down` 共享同一次执行，注销开始后立刻停发心跳；`inst.Addr` 装配时给定（提前 Listen，无轮询）；`Backend` 显式要求 Register/Deregister 幂等。`Addr` 是实例**主端点**，`Endpoints` 是按协议的附加端点（两者无隐式回退：`EndpointOf` 无匹配返回 `ErrNoInstance`）。Resolver 每服务名一条缓存 + 一个后台 watch goroutine（`Discovery` 无 Filter 参数：缓存恒为全量快照，调用方 `Filter` 在读路径经 `MatchFilter` 应用，不同 Filter 共享缓存）；Watch 断开按 1s–30s 指数退避重连、建立失败回退 `WithPollInterval`（默认 15s）轮询；stale-while-revalidate：断连期供应最后快照，超过 `WithStaleMaxAge`（默认 60s）丢弃并 `ErrNoInstance`，订阅者不通知（last-known）。`Status` 为零值（Unknown）的实例会被默认 Filter 过滤——注册方显式设置 `StatusPassing` 或用 `IncludeUnhealthy`。Rendezvous 映射冻结：score = FNV-1a 64(key + "\\x00" + ID)，并列取 ID 字典序较小者（冻结测试向量钉死，跨服务/跨语言分布契约禁止改动）。时间源经 `contrib/builtin/clock`（Fake 确定性断言 stale 边界） |
-| `contrib/registry/redis`（独立 module） | `registryredis.New(rdb redis.UniversalClient, opts...) *Client`（选项 `WithKeyPrefix` / `WithTTL` / `WithWatchFallbackInterval` / `WithLogger`） | `Client` 同时实现 `Backend` 与 `Discovery`。Register 是同 ID 覆盖更新的 upsert（实例键 `SET EX` + 索引 `SADD` + 通知 `PUBLISH` 同一 pipeline）；Heartbeat 用 Lua 条件 `PEXPIRE` 续命，实例键已过期返回 `registry.ErrNotRegistered`（Consul TTL check 失败同语义）；Deregister 对不存在的键/成员天然 no-op（幂等）。存储模型（默认前缀 `igniti/registry/`）：`instance/{svc}/{id}` 存 Instance 整体 JSON（模型加字段随整体编解码自然透传，TTL 键过期即下线）、`service/{svc}` 为实例 ID 索引 SET（过期成员读路径惰性 `SREM`、损坏成员 Warn 后移出）、`events/{svc}` 为通知频道。Watch：复用 `registry.WatcherBase` 推送骨架——订阅事件频道，事件消息或兜底轮询（默认 15s，覆盖键静默过期与 Pub/Sub 断线丢消息两个盲区）触发重拉全量快照 `Push`（缓冲 1 最新替换，快速变更合并不排队陈旧推送），首次 `Next` 立即查询（先排空积压）；Watcher 生命周期归 `Close`，不随 `Watch` 调用方的 ctx 取消。**「caller-built client 不负责关闭」**：`Close` 只停全部 watch 会话并拒绝后续读写（`registry.ErrClosed`），绝不关闭注入的 `redis.UniversalClient`——连接生命周期归调用方，三层显式 teardown（resolver→disc→client）依赖该契约 |
+| `contrib/registry/redis`（独立 module） | `registryredis.New(rdb redis.UniversalClient, opts...) *Client`（选项 `WithKeyPrefix` / `WithTTL` / `WithWatchFallbackInterval` / `WithLogger`） | `Client` 同时实现 `Backend` 与 `Discovery`。Register 是同 ID 覆盖更新的 upsert（实例键 `SET EX` + 索引 `SADD` + 通知 `PUBLISH` 同一 pipeline）；Heartbeat 用 Lua 条件 `PEXPIRE` 续命，实例键已过期返回 `registry.ErrNotRegistered`（Consul TTL check 失败同语义）；Deregister 对不存在的键/成员天然 no-op（幂等）。存储模型（默认前缀 `orbit/registry/`）：`instance/{svc}/{id}` 存 Instance 整体 JSON（模型加字段随整体编解码自然透传，TTL 键过期即下线）、`service/{svc}` 为实例 ID 索引 SET（过期成员读路径惰性 `SREM`、损坏成员 Warn 后移出）、`events/{svc}` 为通知频道。Watch：复用 `registry.WatcherBase` 推送骨架——订阅事件频道，事件消息或兜底轮询（默认 15s，覆盖键静默过期与 Pub/Sub 断线丢消息两个盲区）触发重拉全量快照 `Push`（缓冲 1 最新替换，快速变更合并不排队陈旧推送），首次 `Next` 立即查询（先排空积压）；Watcher 生命周期归 `Close`，不随 `Watch` 调用方的 ctx 取消。**「caller-built client 不负责关闭」**：`Close` 只停全部 watch 会话并拒绝后续读写（`registry.ErrClosed`），绝不关闭注入的 `redis.UniversalClient`——连接生命周期归调用方，三层显式 teardown（resolver→disc→client）依赖该契约 |
 | `contrib/cluster`（独立 module） | `NewSingleton(name, elector, term TermFunc, opts...) (*Singleton, error)`、`Elector`/`Lease` 接口、`NewMemoryElector(...) (*MemoryElector, error)`（含 TTL 与 fencing） | Singleton 是 Unit。每次当选**全新调用** `term(termCtx)`（局部状态天然全新，杜绝跨任期 `doneOnce`/`taskCtx` 残留）；丢租约先取消 termCtx **并 join 任期退出**再竞选，结构上消除脑裂双跑；term 自然返回 nil → 释放租约并返回 nil；panic recover 成错误；Down 有预算上界 |
 | `contrib/builtin/debug`（扩展 module 内） | `debug.New(opts...) *debug.Handler`（`WithVersion` / `WithLevelVar` / `WithPprof`） | pprof（显式挂在私有 mux，不用 DefaultServeMux）、`GET/PUT /loglevel`（另有等价的 `POST /loglevel` 别名，兼容只支持 POST 的运维脚本；直接操作 `slog.LevelVar`，严格 JSON 字段校验）、`GET /version` |
-| `contrib/builtin/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`（`*os.File` 只对普通文件 fsync：管道 / 终端 / 设备上 fsync 必然失败且无物可刷，视为成功——容器里的 `os.Stderr` 就是管道，否则 `Closer` 会把干净关停变成非零退出）；`Closer{F}` 不 import 核心、结构化满足 `igniti.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `ignitilog` |
-| `contrib/log/zap`（独立 module） | `ignitizap.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizap.Console(cfg)`（包名 `zap`，建议别名 `ignitizap`） | 签名即 `ignitilog.NewHandler` 的 build 参数，与 `StdlibJSON` / `StdlibText` 可互换。基于 zap 官方 `zapslog`：字段键跟 zap 预设（JSON：`level` / `ts` / `msg` / `caller`；Console：`L` / `T` / `M` / `C`），值的编码跟 slog（时间 RFC3339Nano、duration 纳秒整数——与 `StdlibJSON` 逐字段一致，换后端不改变量的单位）；级别门直接读 `Config.LevelVar`（运行时改即时生效，低于门槛不记；zap 没有 trace，门槛放到 Debug 以下时更低的自定义级别以 debug 写出）；`AddSource` 输出 `caller`（`包目录/文件:行`）；关掉 zapslog 默认的 Error 堆栈；Writer 不要求并发安全（handler 内加锁）；不做采样 / hooks / 多路输出——需要时自建 `zapcore.Core` 直接用 `zapslog.NewHandler` |
-| `contrib/log/zerolog`（独立 module） | `ignitizerolog.JSON(cfg ignitilog.Config) (slog.Handler, error)`、`ignitizerolog.Console(cfg)`（包名 `zerolog`，建议别名 `ignitizerolog`） | 签名同上，基于 zerolog 官方 `zerolog.NewSlogHandler`（v1.35 起）。输出格式跟 zerolog 的包级变量（字段 `level` / `time` / `message`，时间按 `zerolog.TimeFieldFormat` 默认 RFC3339 秒级），与 `StdlibJSON` 的差异都是 zerolog 自己的约定：duration 毫秒整数、`[]byte` 为 JSON 字符串、组展平成点号键（`http.method`）；低于 Debug 的级别记为 `trace`，Error 及以上一律 `error`（永不映射到会 `os.Exit` 的 fatal / panic）；级别门直接读 `Config.LevelVar`；`AddSource` 用 zerolog 的 `CallerMarshalFunc` 输出 `caller`；组语义由本包持有——上游 v1.35.1 会把 `WithGroup` 之前的 `WithAttrs` 也塞进组里，违反 slog 契约；Console 无 ANSI 颜色、时间 RFC3339；zerolog 的全局级别（`zerolog.SetGlobalLevel`）照常生效 |
-| `contrib/sql`（独立 module） | `Config`（`Driver` / `DSN` / 连接池四字段，零值 = 未设置、负数 `Validate` 报错）、`Open(cfg, opts...)`、`OpenConnector(cfg, opts...)`、`WithHook(hooks ...Hook)`（可重复、先传入者最外层）、`WrapConnector(base, hooks...)`、`DriverConn(c)`（拆开 `Raw` 拿到的包装连接）、`Hook`（六个中间件字段 `Prepare` / `Query` / `Exec` / `BeginTx` / `Commit` / `Rollback`，零值 = 不拦）、六对 `XFunc` / `XMiddleware`（`QueryFunc` / `QueryMiddleware` … `RollbackFunc` / `RollbackMiddleware`）、`Logging(opts...) (Hook, error)`（`WithLogger` / `WithSlowThreshold` / `WithArgs`） | 包名 `sql`，建议别名 `ignitisql`，零第三方、不 import 核心。`Open` 无中间件时等价于标准库 `sql.Open` + 连接池设置（只对 >0 的字段调 setter）；有中间件时走 `OpenConnector`（探测性打开取驱动、自建 connector 再 `OpenDB` 接包装层，DSN 会被驱动解析两次），DSN 非法在构造期报错；`OpenConnector` 也是手动装配入口（自己 OpenDB，或叠一层外层包装如 otelsql.OpenDB）。驱动层中间件与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：`XMiddleware` 即 `func(next XFunc) XFunc`，`XFunc` 的签名就是标准库调驱动用的接口方法（提交 / 回滚不带 ctx——`driver.Tx` 就没有）；只拦数据面六种形状（query / exec / prepare / begin / commit / rollback），改写入参、拒绝（不调 `next`）、重试、包装 `driver.Rows` / `driver.Tx` 都是普通函数调用，没有相位与否决约定；经预编译语句执行时 query 是应用原文、只读（要改写在 Prepare 里做）；池管理面（`Ping` / `IsValid` / `ResetSession`）与 `Connect` / `Close` 透传不打扰中间件（就绪探针不刷屏）。包装层必须透明——驱动的可选接口（`NamedValueChecker`、`ColumnConverter`、`Pinger` 等、连接器 `Close`）加了中间件照样生效，`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开（对 `*pgx.Conn` 这类驱动特有类型的断言不断）；只有 legacy 接口的老驱动由包装层回退，回退规则与标准库逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝），由「有无中间件两组结果逐项对照」的测试钉住。`Logging`：成功记 Debug、超 `WithSlowThreshold`（默认关闭；0 = 关闭判定、负数构造期报错）记 Warn 附 threshold、失败记 Error 附 err；args 默认不记（敏感数据）；耗时量的是 `next`，与其他中间件一起用时先传入（最外层） |
-| `ignititest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events()`、`RecordLifecycle(em)`、`Record(rec, topic)`、`Of(rec, topic)` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 typed Topic 值（`All`/`Kinds`/`Wait`/`Reset`），`Of[T]` 按 Topic 身份返回强类型事件；包内已含自测 |
+| `contrib/builtin/log`（扩展 module 内） | `Config{Level, LevelVar, Writer, AddSource}`、`ParseLevel`、`NewHandler(build, cfg)`、`StdlibJSON`/`StdlibText`、`Flushable`、`Closer{F}`、`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` | 显式配置（零隐式环境读取：不读 env / `os.Args` / 配置文件，不调 `slog.SetDefault`）；`Writer` 为 nil 默认 `os.Stderr`；`Level` 空默认 `info`（提供 `LevelVar` 时保留其当前级别，非空 `Level` 写入该 `LevelVar`）；`NewHandler` 归一化 Config 后调用 `build`，按「handler → Writer 的 `Flush`/`Sync` → no-op」返回恒非 nil 的 `Flushable`（`*os.File` 只对普通文件 fsync：管道 / 终端 / 设备上 fsync 必然失败且无物可刷，视为成功——容器里的 `os.Stderr` 就是管道，否则 `Closer` 会把干净关停变成非零退出）；`Closer{F}` 不 import 核心、结构化满足 `orbit.Closer`（`Close(ctx)` 刷出，F 为 nil 为 no-op）；`WithAttrs`/`AttrsFrom` 只传请求级 `[]slog.Attr`（同 key 后写覆盖、批内去重，`AttrsFrom` 返回副本），`NewAttrsHandler` 显式包装 handler 注入（不自动包装、无 OTel trace 注入）；不提供 logger-in-ctx；不做 Multi/Redact/Buffered/Sample；包名 `log`，建议别名 `orbitlog` |
+| `contrib/log/zap`（独立 module） | `orbitzap.JSON(cfg orbitlog.Config) (slog.Handler, error)`、`orbitzap.Console(cfg)`（包名 `zap`，建议别名 `orbitzap`） | 签名即 `orbitlog.NewHandler` 的 build 参数，与 `StdlibJSON` / `StdlibText` 可互换。基于 zap 官方 `zapslog`：字段键跟 zap 预设（JSON：`level` / `ts` / `msg` / `caller`；Console：`L` / `T` / `M` / `C`），值的编码跟 slog（时间 RFC3339Nano、duration 纳秒整数——与 `StdlibJSON` 逐字段一致，换后端不改变量的单位）；级别门直接读 `Config.LevelVar`（运行时改即时生效，低于门槛不记；zap 没有 trace，门槛放到 Debug 以下时更低的自定义级别以 debug 写出）；`AddSource` 输出 `caller`（`包目录/文件:行`）；关掉 zapslog 默认的 Error 堆栈；Writer 不要求并发安全（handler 内加锁）；不做采样 / hooks / 多路输出——需要时自建 `zapcore.Core` 直接用 `zapslog.NewHandler` |
+| `contrib/log/zerolog`（独立 module） | `orbitzerolog.JSON(cfg orbitlog.Config) (slog.Handler, error)`、`orbitzerolog.Console(cfg)`（包名 `zerolog`，建议别名 `orbitzerolog`） | 签名同上，基于 zerolog 官方 `zerolog.NewSlogHandler`（v1.35 起）。输出格式跟 zerolog 的包级变量（字段 `level` / `time` / `message`，时间按 `zerolog.TimeFieldFormat` 默认 RFC3339 秒级），与 `StdlibJSON` 的差异都是 zerolog 自己的约定：duration 毫秒整数、`[]byte` 为 JSON 字符串、组展平成点号键（`http.method`）；低于 Debug 的级别记为 `trace`，Error 及以上一律 `error`（永不映射到会 `os.Exit` 的 fatal / panic）；级别门直接读 `Config.LevelVar`；`AddSource` 用 zerolog 的 `CallerMarshalFunc` 输出 `caller`；组语义由本包持有——上游 v1.35.1 会把 `WithGroup` 之前的 `WithAttrs` 也塞进组里，违反 slog 契约；Console 无 ANSI 颜色、时间 RFC3339；zerolog 的全局级别（`zerolog.SetGlobalLevel`）照常生效 |
+| `contrib/sql`（独立 module） | `Config`（`Driver` / `DSN` / 连接池四字段，零值 = 未设置、负数 `Validate` 报错）、`Open(cfg, opts...)`、`OpenConnector(cfg, opts...)`、`WithHook(hooks ...Hook)`（可重复、先传入者最外层）、`WrapConnector(base, hooks...)`、`DriverConn(c)`（拆开 `Raw` 拿到的包装连接）、`Hook`（六个中间件字段 `Prepare` / `Query` / `Exec` / `BeginTx` / `Commit` / `Rollback`，零值 = 不拦）、六对 `XFunc` / `XMiddleware`（`QueryFunc` / `QueryMiddleware` … `RollbackFunc` / `RollbackMiddleware`）、`Logging(opts...) (Hook, error)`（`WithLogger` / `WithSlowThreshold` / `WithArgs`） | 包名 `sql`，建议别名 `orbitsql`，零第三方、不 import 核心。`Open` 无中间件时等价于标准库 `sql.Open` + 连接池设置（只对 >0 的字段调 setter）；有中间件时走 `OpenConnector`（探测性打开取驱动、自建 connector 再 `OpenDB` 接包装层，DSN 会被驱动解析两次），DSN 非法在构造期报错；`OpenConnector` 也是手动装配入口（自己 OpenDB，或叠一层外层包装如 otelsql.OpenDB）。驱动层中间件与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：`XMiddleware` 即 `func(next XFunc) XFunc`，`XFunc` 的签名就是标准库调驱动用的接口方法（提交 / 回滚不带 ctx——`driver.Tx` 就没有）；只拦数据面六种形状（query / exec / prepare / begin / commit / rollback），改写入参、拒绝（不调 `next`）、重试、包装 `driver.Rows` / `driver.Tx` 都是普通函数调用，没有相位与否决约定；经预编译语句执行时 query 是应用原文、只读（要改写在 Prepare 里做）；池管理面（`Ping` / `IsValid` / `ResetSession`）与 `Connect` / `Close` 透传不打扰中间件（就绪探针不刷屏）。包装层必须透明——驱动的可选接口（`NamedValueChecker`、`ColumnConverter`、`Pinger` 等、连接器 `Close`）加了中间件照样生效，`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开（对 `*pgx.Conn` 这类驱动特有类型的断言不断）；只有 legacy 接口的老驱动由包装层回退，回退规则与标准库逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝），由「有无中间件两组结果逐项对照」的测试钉住。`Logging`：成功记 Debug、超 `WithSlowThreshold`（默认关闭；0 = 关闭判定、负数构造期报错）记 Warn 附 threshold、失败记 Error 附 err；args 默认不记（敏感数据）；耗时量的是 `next`，与其他中间件一起用时先传入（最外层） |
+| `orbittest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events()`、`RecordLifecycle(em)`、`Record(rec, topic)`、`Of(rec, topic)` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 typed Topic 值（`All`/`Kinds`/`Wait`/`Reset`），`Of[T]` 按 Topic 身份返回强类型事件；包内已含自测 |
 
-`ignititest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
+`orbittest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
 
 ## 15. 约定与术语
 
@@ -676,7 +676,7 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 ### 15.3 构造函数
 
 - **接受会校验的选项的构造函数返回 `(T, error)`**，非法值在构造期报错（§15.2）：`schedule.New`、`web.NewServer`、`health.ReadinessHandler`、`config.NewFileSource`、`registry.NewRegistrar`、`registry.NewResolver`、`cluster.NewSingleton`、`memory.NewBroker`。
-- **命名**：包内只有一个主角用裸 `New`，否则用 `NewXxx`；构造的是功能而不是自有类型时用角色名（`web.Recover`、`messaging.Retry`、`log.StdlibJSON`）。先于本约定存在且读得通的名字不改：`wire.NewCleanup`、`clock.Real()`、`ignititest.Events()`。
+- **命名**：包内只有一个主角用裸 `New`，否则用 `NewXxx`；构造的是功能而不是自有类型时用角色名（`web.Recover`、`messaging.Retry`、`log.StdlibJSON`）。先于本约定存在且读得通的名字不改：`wire.NewCleanup`、`clock.Real()`、`orbittest.Events()`。
 - **选项类型按被配置对象命名**：包内只有一族用 `Option`，多族用 `XxxOption`（`TaskOption`、`ServerOption`、`SubscribeOption`）。
 
 **成文例外**：`http.New` / `grpc.New` / `ordered.New` 不返回 error，非法入参在 `Up` 时报错（§7）。
@@ -685,7 +685,7 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 
 - **格式 `<包名>: <说明>`**，包装下层错误时写 `<包名>: <动作>: %w`：`config: empty file path`、`cluster: acquire "orders": …`、`http: shutdown: …`。
 - **前缀用包名，不是导入路径的末段**：`contrib/messaging/kafka` 下的包写 `kafka: …`，`contrib/messaging/memory` 写 `memory: …`。
-- 核心的运行期错误以对象标签开头（`unit <label>: …`、`closer <下标>: …`），装配与汇总类错误用 `igniti: …`。
+- 核心的运行期错误以对象标签开头（`unit <label>: …`、`closer <下标>: …`），装配与汇总类错误用 `orbit: …`。
 - **包内自起的 goroutine 出了 panic，既不让它打崩进程，也不静默吞掉。** 归某次调用所有的，recover 成带堆栈的错误交还调用方（核心 `safeUp`、`ordered` 的子 unit、`cluster` 的任期、kafka 驱动的泵——经 `errCh` 上报）；不归某次调用所有的常驻循环，记带堆栈的 Error 日志并结束该循环（`schedule` 的触发循环、kafka 驱动的提交循环）。
 
 ### 15.5 术语表

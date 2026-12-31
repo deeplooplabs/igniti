@@ -1,4 +1,4 @@
-package igniti_test
+package orbit_test
 
 import (
 	"io"

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
-	"github.com/deeplooplabs/igniti/ignititest"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 func TestPlanOrdersEndpointsByLogicalNameAndSharesACluster(t *testing.T) {
@@ -158,7 +158,7 @@ func TestPlanRejectsInvalidEndpoints(t *testing.T) {
 func TestOpenRejectsBadConfigWithoutConnecting(t *testing.T) {
 	_, cleanup, err := Open(context.Background(), Endpoints{
 		"order.created": {Topic: "orders-v1", Producer: &driver.ProducerConfig{}}, // 没写 brokers
-	}, ignititest.Logger(t))
+	}, orbittest.Logger(t))
 	if cleanup != nil {
 		t.Error("Open returned a cleanup on failure, want nil")
 	}

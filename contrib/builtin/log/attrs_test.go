@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
+	orbitlog "github.com/deeplooplabs/orbit/contrib/builtin/log"
 )
 
 func attrsEqual(a, b []slog.Attr) bool {
@@ -76,12 +76,12 @@ func TestWithAttrs(t *testing.T) {
 			ctx := context.Background()
 			for _, batch := range tt.batches {
 				prev := ctx
-				ctx = ignitilog.WithAttrs(ctx, batch.attrs...)
+				ctx = orbitlog.WithAttrs(ctx, batch.attrs...)
 				if batch.wantSameCtx && ctx != prev {
 					t.Error("WithAttrs() with no attrs should return the same context")
 				}
 			}
-			got := ignitilog.AttrsFrom(ctx)
+			got := orbitlog.AttrsFrom(ctx)
 			if !attrsEqual(got, tt.want) {
 				t.Errorf("AttrsFrom() = %v, want %v", got, tt.want)
 			}
@@ -90,32 +90,32 @@ func TestWithAttrs(t *testing.T) {
 }
 
 func TestAttrsFromIsolationAndCopy(t *testing.T) {
-	if got := ignitilog.AttrsFrom(context.Background()); got != nil {
+	if got := orbitlog.AttrsFrom(context.Background()); got != nil {
 		t.Fatalf("AttrsFrom(background) = %v, want nil", got)
 	}
 
-	parent := ignitilog.WithAttrs(context.Background(), slog.String("a", "1"))
-	child := ignitilog.WithAttrs(parent, slog.String("b", "2"))
+	parent := orbitlog.WithAttrs(context.Background(), slog.String("a", "1"))
+	child := orbitlog.WithAttrs(parent, slog.String("b", "2"))
 
-	if got := ignitilog.AttrsFrom(parent); !attrsEqual(got, []slog.Attr{slog.String("a", "1")}) {
+	if got := orbitlog.AttrsFrom(parent); !attrsEqual(got, []slog.Attr{slog.String("a", "1")}) {
 		t.Errorf("parent attrs mutated by child: %v", got)
 	}
-	if got := ignitilog.AttrsFrom(child); !attrsEqual(got, []slog.Attr{
+	if got := orbitlog.AttrsFrom(child); !attrsEqual(got, []slog.Attr{
 		slog.String("a", "1"),
 		slog.String("b", "2"),
 	}) {
 		t.Errorf("child attrs = %v", got)
 	}
 
-	view := ignitilog.AttrsFrom(parent)
+	view := orbitlog.AttrsFrom(parent)
 	view[0] = slog.String("a", "mutated")
-	if got := ignitilog.AttrsFrom(parent); !attrsEqual(got, []slog.Attr{slog.String("a", "1")}) {
+	if got := orbitlog.AttrsFrom(parent); !attrsEqual(got, []slog.Attr{slog.String("a", "1")}) {
 		t.Errorf("AttrsFrom() result mutation leaked into context: %v", got)
 	}
 }
 
 func TestNewAttrsHandlerNil(t *testing.T) {
-	if h := ignitilog.NewAttrsHandler(nil); h != nil {
+	if h := orbitlog.NewAttrsHandler(nil); h != nil {
 		t.Fatalf("NewAttrsHandler(nil) = %v, want nil", h)
 	}
 }
@@ -131,10 +131,10 @@ func TestNewAttrsHandler(t *testing.T) {
 		{
 			name: "injects request attrs from context",
 			build: func(buf *bytes.Buffer) slog.Handler {
-				return ignitilog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
+				return orbitlog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
 			},
 			ctx: func() context.Context {
-				return ignitilog.WithAttrs(context.Background(),
+				return orbitlog.WithAttrs(context.Background(),
 					slog.String("request_id", "rid-1"),
 					slog.String("user_id", "u1"),
 				)
@@ -152,7 +152,7 @@ func TestNewAttrsHandler(t *testing.T) {
 		{
 			name: "no context attrs passes through",
 			build: func(buf *bytes.Buffer) slog.Handler {
-				return ignitilog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
+				return orbitlog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
 			},
 			ctx: context.Background,
 			log: func(l *slog.Logger, ctx context.Context) { l.InfoContext(ctx, "hello") },
@@ -168,10 +168,10 @@ func TestNewAttrsHandler(t *testing.T) {
 		{
 			name: "duplicate key in batch emits once with later value",
 			build: func(buf *bytes.Buffer) slog.Handler {
-				return ignitilog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
+				return orbitlog.NewAttrsHandler(slog.NewJSONHandler(buf, nil))
 			},
 			ctx: func() context.Context {
-				return ignitilog.WithAttrs(context.Background(),
+				return orbitlog.WithAttrs(context.Background(),
 					slog.String("request_id", "old"),
 					slog.String("request_id", "new"),
 				)
@@ -189,11 +189,11 @@ func TestNewAttrsHandler(t *testing.T) {
 		{
 			name: "WithAttrs on decorated handler preserves injection",
 			build: func(buf *bytes.Buffer) slog.Handler {
-				return ignitilog.NewAttrsHandler(slog.NewJSONHandler(buf, nil)).
+				return orbitlog.NewAttrsHandler(slog.NewJSONHandler(buf, nil)).
 					WithAttrs([]slog.Attr{slog.String("component", "api")})
 			},
 			ctx: func() context.Context {
-				return ignitilog.WithAttrs(context.Background(), slog.String("request_id", "rid-1"))
+				return orbitlog.WithAttrs(context.Background(), slog.String("request_id", "rid-1"))
 			},
 			log: func(l *slog.Logger, ctx context.Context) { l.InfoContext(ctx, "hello") },
 			check: func(t *testing.T, m map[string]any, _ string) {
@@ -208,10 +208,10 @@ func TestNewAttrsHandler(t *testing.T) {
 		{
 			name: "WithGroup nests injected attrs in current group",
 			build: func(buf *bytes.Buffer) slog.Handler {
-				return ignitilog.NewAttrsHandler(slog.NewJSONHandler(buf, nil)).WithGroup("req")
+				return orbitlog.NewAttrsHandler(slog.NewJSONHandler(buf, nil)).WithGroup("req")
 			},
 			ctx: func() context.Context {
-				return ignitilog.WithAttrs(context.Background(), slog.String("request_id", "rid-1"))
+				return orbitlog.WithAttrs(context.Background(), slog.String("request_id", "rid-1"))
 			},
 			log: func(l *slog.Logger, ctx context.Context) { l.InfoContext(ctx, "hello") },
 			check: func(t *testing.T, m map[string]any, _ string) {
@@ -262,7 +262,7 @@ func TestNewAttrsHandlerEnabledDelegates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			base := slog.NewJSONHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: tt.baseLevel})
-			h := ignitilog.NewAttrsHandler(base)
+			h := orbitlog.NewAttrsHandler(base)
 			ctx := context.Background()
 			if got := h.Enabled(ctx, slog.LevelInfo); got != tt.wantInfo {
 				t.Errorf("Enabled(INFO) = %v, want %v", got, tt.wantInfo)
@@ -281,15 +281,15 @@ func TestNewHandlerWithAttrsHandlerExplicitComposition(t *testing.T) {
 	for _, b := range stdlibBuilders {
 		t.Run(b.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			h, flush, err := ignitilog.NewHandler(b.build, ignitilog.Config{Level: "info", Writer: &buf})
+			h, flush, err := orbitlog.NewHandler(b.build, orbitlog.Config{Level: "info", Writer: &buf})
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
 			if flush == nil {
 				t.Fatal("Flushable = nil")
 			}
-			logger := slog.New(ignitilog.NewAttrsHandler(h))
-			ctx := ignitilog.WithAttrs(context.Background(), slog.String("request_id", "rid-9"))
+			logger := slog.New(orbitlog.NewAttrsHandler(h))
+			ctx := orbitlog.WithAttrs(context.Background(), slog.String("request_id", "rid-9"))
 			logger.InfoContext(ctx, "hello", "k", 7)
 			out := buf.String()
 
@@ -319,7 +319,7 @@ func TestNewHandlerWithAttrsHandlerExplicitComposition(t *testing.T) {
 
 func TestAttrsHandlerConcurrent(t *testing.T) {
 	var buf bytes.Buffer
-	logger := slog.New(ignitilog.NewAttrsHandler(slog.NewJSONHandler(&buf, nil)))
+	logger := slog.New(orbitlog.NewAttrsHandler(slog.NewJSONHandler(&buf, nil)))
 
 	const goroutines = 8
 	const perGoroutine = 25
@@ -329,7 +329,7 @@ func TestAttrsHandlerConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx := ignitilog.WithAttrs(context.Background(), slog.Int("worker", g))
+			ctx := orbitlog.WithAttrs(context.Background(), slog.Int("worker", g))
 			for i := 0; i < perGoroutine; i++ {
 				logger.InfoContext(ctx, "work", "i", i)
 			}

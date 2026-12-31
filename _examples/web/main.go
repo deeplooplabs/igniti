@@ -1,4 +1,4 @@
-// 命令 web 演示一个标准 igniti HTTP 微服务：
+// 命令 web 演示一个标准 orbit HTTP 微服务：
 // 配置加载 → 提前监听 → contrib/web 中间件链（请求 ID / 访问日志 / panic 恢复 / 请求体上限 / 请求超时）
 // 与 JSON、Problem 响应 → 健康探针 → contrib/builtin/log 日志接线 → 独立运维端口 → 摘流传播窗口 → 优雅关停 → 被动资源 LIFO 关闭。
 package main
@@ -15,12 +15,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/builtin/debug"
-	ignitihttp "github.com/deeplooplabs/igniti/contrib/builtin/http"
-	ignitilog "github.com/deeplooplabs/igniti/contrib/builtin/log"
-	"github.com/deeplooplabs/igniti/contrib/config"
-	"github.com/deeplooplabs/igniti/contrib/web"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/builtin/debug"
+	orbithttp "github.com/deeplooplabs/orbit/contrib/builtin/http"
+	orbitlog "github.com/deeplooplabs/orbit/contrib/builtin/log"
+	"github.com/deeplooplabs/orbit/contrib/config"
+	"github.com/deeplooplabs/orbit/contrib/web"
 )
 
 // Config 是可热改配置（端口等静态项改了也不生效，需重启进程）。
@@ -58,29 +58,29 @@ func (s *store) Close(ctx context.Context) error {
 	return nil
 }
 
-func subscribeLifecycleLogs(em *igniti.Emitter, logger *slog.Logger) {
+func subscribeLifecycleLogs(em *orbit.Emitter, logger *slog.Logger) {
 	log := func(ctx context.Context, kind, unit string, err error) {
 		logger.DebugContext(ctx, "lifecycle", "kind", kind, "unit", unit, "err", err)
 	}
-	em.AppStarting().Subscribe(func(ctx context.Context, _ igniti.AppStartingEvent) {
+	em.AppStarting().Subscribe(func(ctx context.Context, _ orbit.AppStartingEvent) {
 		log(ctx, em.AppStarting().Kind(), "", nil)
 	})
-	em.UnitUpInvoking().Subscribe(func(ctx context.Context, ev igniti.UnitUpInvokingEvent) {
+	em.UnitUpInvoking().Subscribe(func(ctx context.Context, ev orbit.UnitUpInvokingEvent) {
 		log(ctx, em.UnitUpInvoking().Kind(), ev.Unit, nil)
 	})
-	em.AppDraining().Subscribe(func(ctx context.Context, _ igniti.AppDrainingEvent) {
+	em.AppDraining().Subscribe(func(ctx context.Context, _ orbit.AppDrainingEvent) {
 		log(ctx, em.AppDraining().Kind(), "", nil)
 	})
-	em.AppStopping().Subscribe(func(ctx context.Context, _ igniti.AppStoppingEvent) {
+	em.AppStopping().Subscribe(func(ctx context.Context, _ orbit.AppStoppingEvent) {
 		log(ctx, em.AppStopping().Kind(), "", nil)
 	})
-	em.UnitDownInvoking().Subscribe(func(ctx context.Context, ev igniti.UnitDownInvokingEvent) {
+	em.UnitDownInvoking().Subscribe(func(ctx context.Context, ev orbit.UnitDownInvokingEvent) {
 		log(ctx, em.UnitDownInvoking().Kind(), ev.Unit, nil)
 	})
-	em.UnitDownInvoked().Subscribe(func(ctx context.Context, ev igniti.UnitDownInvokedEvent) {
+	em.UnitDownInvoked().Subscribe(func(ctx context.Context, ev orbit.UnitDownInvokedEvent) {
 		log(ctx, em.UnitDownInvoked().Kind(), ev.Unit, ev.Err)
 	})
-	em.AppClosing().Subscribe(func(ctx context.Context, _ igniti.AppClosingEvent) {
+	em.AppClosing().Subscribe(func(ctx context.Context, _ orbit.AppClosingEvent) {
 		log(ctx, em.AppClosing().Kind(), "", nil)
 	})
 }
@@ -90,7 +90,7 @@ func main() {
 		HTTPAddr:     "127.0.0.1:18080",
 		OpsAddr:      "127.0.0.1:19091",
 		DrainTimeout: 2 * time.Second,
-		Greeting:     "hello from igniti",
+		Greeting:     "hello from orbit",
 	}
 	// CONFIG_FILE 显式指定路径；未设置时 WithFile("") 跳过文件，框架绝不自动搜当前目录，也不解析 os.Args。
 	cfg, err := config.Load(defaults, config.WithFile(os.Getenv("CONFIG_FILE")))
@@ -103,12 +103,12 @@ func main() {
 	// 运维端点改级别直接作用到业务 logger）；flush 交给 run 注册为 Closer，在关停末尾刷出。
 	lv := new(slog.LevelVar)
 	lv.Set(slog.LevelInfo)
-	h, flush, err := ignitilog.NewHandler(ignitilog.StdlibJSON, ignitilog.Config{LevelVar: lv, Writer: os.Stderr})
+	h, flush, err := orbitlog.NewHandler(orbitlog.StdlibJSON, orbitlog.Config{LevelVar: lv, Writer: os.Stderr})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "build logger:", err)
 		os.Exit(1)
 	}
-	logger := slog.New(ignitilog.NewAttrsHandler(h))
+	logger := slog.New(orbitlog.NewAttrsHandler(h))
 
 	if err := run(context.Background(), cfg, logger, lv, flush, nil); err != nil {
 		logger.Error("exited with error", "err", err)
@@ -116,16 +116,16 @@ func main() {
 	}
 }
 
-// run 完成同步装配并调用 igniti.Run。flush 是日志刷出句柄（注册为 Closer；测试传 nil）。
+// run 完成同步装配并调用 orbit.Run。flush 是日志刷出句柄（注册为 Closer；测试传 nil）。
 // onReady 在监听器就绪后立刻回调实际地址（测试传 nil 以外的回调以使用 ":0" 端口）。
-// extraOpts 追加在内建选项之后（后写覆盖先写）：测试传 igniti.WithSignals() 关闭内建信号处理。
-func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar, flush ignitilog.Flushable, onReady func(httpAddr, opsAddr string), extraOpts ...igniti.Option) error {
+// extraOpts 追加在内建选项之后（后写覆盖先写）：测试传 orbit.WithSignals() 关闭内建信号处理。
+func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar, flush orbitlog.Flushable, onReady func(httpAddr, opsAddr string), extraOpts ...orbit.Option) error {
 	// 1) 提前 net.Listen：端口冲突当场同步报错，ln.Addr() 立即可知（无需 Ready 探针或轮询猜端口）。
 	httpLn, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen http %s: %w", cfg.HTTPAddr, err)
 	}
-	// igniti.Run 接管后 Down 会关闭监听器，这里的 defer 只兜底 igniti.Run 之前/之中的提前返回，重复 Close 忽略错误即可。
+	// orbit.Run 接管后 Down 会关闭监听器，这里的 defer 只兜底 orbit.Run 之前/之中的提前返回，重复 Close 忽略错误即可。
 	defer func() { _ = httpLn.Close() }()
 
 	opsLn, err := net.Listen("tcp", cfg.OpsAddr)
@@ -139,7 +139,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	}
 
 	st := &store{logger: logger}
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	if err := h.Register("store", st.Ping); err != nil {
 		return err
 	}
@@ -186,9 +186,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 		return fmt.Errorf("build ops server: %w", err)
 	}
 
-	units := []igniti.Unit{
-		igniti.Named("http", ignitihttp.New(httpSrv, httpLn)),
-		igniti.Named("ops", ignitihttp.New(opsSrv, opsLn)),
+	units := []orbit.Unit{
+		orbit.Named("http", orbithttp.New(httpSrv, httpLn)),
+		orbit.Named("ops", orbithttp.New(opsSrv, opsLn)),
 	}
 
 	// 摘流动作：注销注册中心/LB（drain 函数与传播窗口并行，优雅关停和自然完成都会执行；异常失败跳过）。
@@ -200,26 +200,26 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, lv *slog.LevelVar
 	// 被动资源（WithClosers 按 LIFO、注册逆序关闭）：先注册日志刷出，再注册 store，
 	// 关停时因此 store 先关、日志刷出最后执行——store 的 Close 会写日志，刷出必须在其之后，
 	// 换成带缓冲的日志 Writer（如 *bufio.Writer）时也不会丢掉最后那批日志。
-	var closers []igniti.Closer
+	var closers []orbit.Closer
 	if flush != nil {
-		closers = append(closers, ignitilog.Closer{F: flush})
+		closers = append(closers, orbitlog.Closer{F: flush})
 	}
 	closers = append(closers, st)
 
 	logger.Info("starting", "http", httpLn.Addr().String(), "ops", opsLn.Addr().String())
-	em := igniti.NewEmitter()
+	em := orbit.NewEmitter()
 	subscribeLifecycleLogs(em, logger)
-	opts := []igniti.Option{
-		igniti.WithLogger(logger),
-		igniti.WithHealth(h), // 框架自动流转：启动→Running（ready 200），停机→Draining（ready 立即 503）
-		igniti.WithDrain(deregister),
-		igniti.WithDrainTimeout(cfg.DrainTimeout), // LB/调用方缓存传播窗口，让摘流先生效再断流量
+	opts := []orbit.Option{
+		orbit.WithLogger(logger),
+		orbit.WithHealth(h), // 框架自动流转：启动→Running（ready 200），停机→Draining（ready 立即 503）
+		orbit.WithDrain(deregister),
+		orbit.WithDrainTimeout(cfg.DrainTimeout), // LB/调用方缓存传播窗口，让摘流先生效再断流量
 		// closers 在关资源阶段（所有 Unit 停止后）才按逆序关闭，
 		// 保证 HTTP 停机预算内处理在途请求时 store 仍然可用、日志最后刷出！
-		igniti.WithClosers(closers...),
-		igniti.WithEmitter(em),
-		igniti.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听信号；WithSignals() 空参则关闭信号处理
+		orbit.WithClosers(closers...),
+		orbit.WithEmitter(em),
+		orbit.WithSignals(os.Interrupt, syscall.SIGTERM), // 显式声明监听信号；WithSignals() 空参则关闭信号处理
 	}
 	opts = append(opts, extraOpts...)
-	return igniti.Run(ctx, units, opts...)
+	return orbit.Run(ctx, units, opts...)
 }

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	"github.com/deeplooplabs/orbit/contrib/builtin/clock"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 // start 是所有用例里假时钟的起点：relay 报告的时刻都相对它。
@@ -163,7 +163,7 @@ func TestRunDispatchesOnStartThenOnEachInterval(t *testing.T) {
 	)
 	// 零值配置：间隔与批量都取默认值。
 	store.add(1)
-	clk := startRelay(t, &store, &pubs, outbox.Config{}, ignititest.Logger(t))
+	clk := startRelay(t, &store, &pubs, outbox.Config{}, orbittest.Logger(t))
 
 	// 启动时的第一遍投递不等时钟：假时钟一步都没走，事件已经投出。
 	if got := clk.nextTick(t); !got.at.Equal(start) || got.wait != outbox.DefaultInterval {
@@ -188,7 +188,7 @@ func TestRunUsesConfiguredIntervalAndBatch(t *testing.T) {
 		pubs  fakePublisher
 	)
 	store.add(2)
-	clk := startRelay(t, &store, &pubs, outbox.Config{Interval: time.Second, Batch: 7}, ignititest.Logger(t))
+	clk := startRelay(t, &store, &pubs, outbox.Config{Interval: time.Second, Batch: 7}, orbittest.Logger(t))
 
 	// 间隔与批量都是配置的值，不是默认值。
 	if got := clk.nextTick(t); got.wait != time.Second {
@@ -252,7 +252,7 @@ func TestNewRelayRejectsNegativeConfig(t *testing.T) {
 		"negative interval": {Interval: -time.Second},
 		"negative batch":    {Batch: -1},
 	} {
-		if _, err := outbox.NewRelay(&fakeStore{}, &fakePublisher{}, cfg, clock.Real(), ignititest.Logger(t)); err == nil {
+		if _, err := outbox.NewRelay(&fakeStore{}, &fakePublisher{}, cfg, clock.Real(), orbittest.Logger(t)); err == nil {
 			t.Errorf("NewRelay with %s succeeded, want error", name)
 		}
 	}

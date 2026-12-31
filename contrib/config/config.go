@@ -1,16 +1,16 @@
-// Package config 提供 igniti 的配置契约：
+// Package config 提供 orbit 的配置契约：
 //
 //   - 静态配置：Load 把默认值、文件、环境变量一次性合并成强类型的不可变值。
 //     环境变量有两个入口：YAML 值里的 ${VAR} 占位符（文件引用变量，见 placeholder.go）与
 //     struct tag env:"APP_HTTP_ADDR"（变量覆盖键，没有文件也能用）。
 //   - 动态配置：Store[T] 持有不可变快照，可原子替换；Source 负责监听来源，
-//     WatchUnit 把"监听 + 解码 + 校验 + 替换"包成一个 igniti.Unit。
+//     WatchUnit 把"监听 + 解码 + 校验 + 替换"包成一个 orbit.Unit。
 //
 // 判定标准只有一条：这个值变了需要重建组件吗？需要 → 静态（端口、DSN、broker）；
 // 不需要 → 动态（日志级别、限流阈值、超时、特性开关）。
 // 静态传 T、动态传 *Store[T]，在构造函数签名上就能看出来。
 //
-// 不 import igniti：WatchUnit 返回的具体类型只要有 Up/Down 就满足 Unit。
+// 不 import orbit：WatchUnit 返回的具体类型只要有 Up/Down 就满足 Unit。
 package config
 
 import (

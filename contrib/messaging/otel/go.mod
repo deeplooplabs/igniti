@@ -1,9 +1,9 @@
-module github.com/deeplooplabs/igniti/contrib/messaging/otel
+module github.com/deeplooplabs/orbit/contrib/messaging/otel
 
 go 1.25.0
 
 require (
-	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0
+	github.com/deeplooplabs/orbit/contrib/messaging v0.4.0
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/sdk v1.46.0
 	go.opentelemetry.io/otel/trace v1.46.0

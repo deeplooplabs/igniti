@@ -1,4 +1,4 @@
-// Package otel provides explicitly configured OpenTelemetry instrumentation for Igniti's web module.
+// Package otel provides explicitly configured OpenTelemetry instrumentation for Orbit's web module.
 package otel
 
 import (
@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/deeplooplabs/igniti/contrib/web"
+	"github.com/deeplooplabs/orbit/contrib/web"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"

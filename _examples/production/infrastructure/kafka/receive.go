@@ -3,7 +3,7 @@ package kafka
 import (
 	"fmt"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
 // NewReceivers 为每个带 consumer 的端点建一个 Receiver。

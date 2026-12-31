@@ -1,17 +1,17 @@
-// Package topicbridge provides explicit, thin bridges between igniti.Topic and
+// Package topicbridge provides explicit, thin bridges between orbit.Topic and
 // messaging.
 //
 // The package is intentionally small: it adapts payload encoding/decoding and
 // delivery handoff, but it does not make the two models equivalent. It provides
 // two directions:
 //
-//   - Forward subscribes to an igniti.Topic at assembly time and forwards each
+//   - Forward subscribes to an orbit.Topic at assembly time and forwards each
 //     event through a *messaging.Publisher. The publisher's encoder and publish
 //     middleware apply. Failures are reported through WithPublishError or the
-//     default error log; they cannot be returned to igniti.Topic.Publish, which
+//     default error log; they cannot be returned to orbit.Topic.Publish, which
 //     returns no error and does not report handler completion.
 //   - Handler returns a messaging.HandlerFunc that decodes a message payload
-//     into T and publishes it to an igniti.Topic. Decode errors are returned as
+//     into T and publishes it to an orbit.Topic. Decode errors are returned as
 //     ordinary handler errors, so Retry, ErrorHandler, and DLQ policies apply.
 //     Delivery into the Topic after a successful decode is fire-and-forget:
 //     handler errors and panics inside the Topic are not visible to messaging,

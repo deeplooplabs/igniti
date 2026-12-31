@@ -8,11 +8,11 @@
 go run .
 ```
 
-`main.go` 在单进程内启动 **两个独立的 `igniti.Run`**（`node-a` 与 `node-b`，共享内存注册中心与内存选主器），自动演示一遍：
+`main.go` 在单进程内启动 **两个独立的 `orbit.Run`**（`node-a` 与 `node-b`，共享内存注册中心与内存选主器），自动演示一遍：
 
 1. 两节点注册到 `order-service`；其中一个抢到租约开始每 500ms 执行 `leader-only job`，另一个待命（待命节点也在注册中心里）；
 2. 选出首任 leader 后稳定运行 2s（日志打印当前 leader 名字）；
-3. 动态停掉【当前真正的 leader】节点（不预设谁一定先抢到）：注销注册中心、停止心跳、等待 `DrainTimeout` 传播窗口、结束当前任期、释放租约，然后完整退出该节点的 `igniti.Run`；接下来 4s 观察另一个节点接管成为唯一 leader；
+3. 动态停掉【当前真正的 leader】节点（不预设谁一定先抢到）：注销注册中心、停止心跳、等待 `DrainTimeout` 传播窗口、结束当前任期、释放租约，然后完整退出该节点的 `orbit.Run`；接下来 4s 观察另一个节点接管成为唯一 leader；
 4. 收尾：停掉剩余节点，最后查询注册中心打印 `最终注册中心剩余实例数: 0`。
 
 中途随时按 `Ctrl+C` 也会立即触发两个节点的优雅摘流退出（信号统一在 `main` 捕获一次，各内层 `runNode` 都用 `WithSignals()` 关闭信号监听）。
@@ -21,7 +21,7 @@ go run .
 
 1. **注册与摘流的正确时机**：
    - `Registrar` 是 `Unit`（`Up` 里 `Register` + 心跳，`Down` 里 `Deregister`）。
-   - `Deregister` 显式挂到 `igniti.WithDrain(reg.Deregister)`：停机第 2 阶段就先注销并**立即停止心跳续期**（`Deregister` 内部关闭 `stopHB`），配合 `WithDrainTimeout` 等待上游服务发现缓存传播。**此时第 3 阶段还没开始，你的 worker / HTTP 请求处理仍在正常跑**，不会把在途流量一刀切断。
+   - `Deregister` 显式挂到 `orbit.WithDrain(reg.Deregister)`：停机第 2 阶段就先注销并**立即停止心跳续期**（`Deregister` 内部关闭 `stopHB`），配合 `WithDrainTimeout` 等待上游服务发现缓存传播。**此时第 3 阶段还没开始，你的 worker / HTTP 请求处理仍在正常跑**，不会把在途流量一刀切断。
    - `Deregister` 本身是幂等的，随后 `Registrar.Down` 再调一次不会重复报错。
 2. **`TermFunc` 每次新建内部组件，不跨任期复用**：
    - `cluster.Singleton` 的 `term` 参数是 `func(ctx context.Context) error`（`TermFunc`），不是 Service 对象。每次抢到租约重新调用一次，`done`/`cancel` 等状态都在栈帧局部。
@@ -29,8 +29,8 @@ go run .
 3. **绝不双跑的保证在 `Singleton` 里**：
    - 租约丢失或外部停机时，`Singleton` 先取消 `termCtx`，然后**阻塞等待 `termFunc` 返回（join）**，之后才释放租约并尝试下一次竞选。因此上一个任期没退出干净，绝不会开启下一个任期。
 4. **内存后端的边界（诚实说明）**：
-   - `registry.Memory` 与 `cluster.MemoryElector` 只在**同一进程内存里**共享状态，所以本示例把两个 `igniti.Run` 放在同一进程才能互相发现/选主。
-   - 生产跨进程部署时，`runNode` **一行都不用改**，把 `NodeDeps.Registry` / `NodeDeps.Elector` 换成实现 `registry.Backend` 与 `cluster.Elector` 接口的分布式后端（如 etcd、Consul、Redis 驱动），每个进程独立跑自己的 `igniti.Run` 即可。
+   - `registry.Memory` 与 `cluster.MemoryElector` 只在**同一进程内存里**共享状态，所以本示例把两个 `orbit.Run` 放在同一进程才能互相发现/选主。
+   - 生产跨进程部署时，`runNode` **一行都不用改**，把 `NodeDeps.Registry` / `NodeDeps.Elector` 换成实现 `registry.Backend` 与 `cluster.Elector` 接口的分布式后端（如 etcd、Consul、Redis 驱动），每个进程独立跑自己的 `orbit.Run` 即可。
 
 ## 测试
 

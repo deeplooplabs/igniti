@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/builtin/clock"
-	"github.com/deeplooplabs/igniti/contrib/builtin/health"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/builtin/clock"
+	"github.com/deeplooplabs/orbit/contrib/builtin/health"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 // 范式 1：用公开 clock.Fake 测时间逻辑，全程零 sleep 赌时间。
@@ -27,7 +27,7 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 
 	deps := Deps{
 		Clock:   fclk,
-		Logger:  ignititest.Logger(t), // 日志接到 t.Log：go test -v 可见，且与普通测试并行互不污染
+		Logger:  orbittest.Logger(t), // 日志接到 t.Log：go test -v 可见，且与普通测试并行互不污染
 		OnArmed: func() { armed <- struct{}{} },
 		OnBeat:  func() { beats <- struct{}{} },
 	}
@@ -35,7 +35,7 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Config{Interval: time.Second}, deps, igniti.WithSignals(), igniti.WithLogger(deps.Logger))
+		done <- run(ctx, Config{Interval: time.Second}, deps, orbit.WithSignals(), orbit.WithLogger(deps.Logger))
 	}()
 
 	for i := 1; i <= 3; i++ {
@@ -63,10 +63,10 @@ func TestHeartbeatWithFakeClock(t *testing.T) {
 	}
 }
 
-// 范式 2：用 httptest + 同一 *igniti.Health 测探针状态机，不用真的监听端口。
-// 同时演示 ignititest.Run 的经典定位：测试期间断言运行状态，测试结束自动取消并断言优雅退出返回 nil。
+// 范式 2：用 httptest + 同一 *orbit.Health 测探针状态机，不用真的监听端口。
+// 同时演示 orbittest.Run 的经典定位：测试期间断言运行状态，测试结束自动取消并断言优雅退出返回 nil。
 func TestHealthStatesWithHttptest(t *testing.T) {
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	var backendDown atomic.Bool
 	readiness, err := health.ReadinessHandler(h) // 默认选项下不可能失败
 	if err != nil {
@@ -78,9 +78,9 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 	assertProbe(t, readiness, http.StatusServiceUnavailable, "starting", "")
 	assertProbe(t, liveness, http.StatusOK, "", "")
 
-	em := igniti.NewEmitter()
-	rec := ignititest.RecordLifecycle(em)
-	ignititest.Run(t, func(ctx context.Context) error {
+	em := orbit.NewEmitter()
+	rec := orbittest.RecordLifecycle(em)
+	orbittest.Run(t, func(ctx context.Context) error {
 		return run(ctx, Config{Interval: time.Hour}, Deps{
 			Health: h,
 			Clock:  clock.Real(), // 本测试 Interval=1h 不会触发心跳
@@ -90,8 +90,8 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 				}
 				return nil
 			},
-			Logger: ignititest.Logger(t),
-		}, igniti.WithSignals(), igniti.WithEmitter(em))
+			Logger: orbittest.Logger(t),
+		}, orbit.WithSignals(), orbit.WithEmitter(em))
 	})
 
 	// 框架在发 app.starting 之前已把 Health 置为 StateRunning，因此等到事件后状态是确定的。
@@ -105,7 +105,7 @@ func TestHealthStatesWithHttptest(t *testing.T) {
 }
 
 // 范式 3：需要断言"关停之后"的最终状态（LIFO 顺序、收尾结果）时，自己持有 ctx/cancel 和 done channel。
-// 原因：ignititest.Run 的 cancel 发生在 t.Cleanup 里（即测试函数体结束之后），测试函数体内拿不到停机后的状态。
+// 原因：orbittest.Run 的 cancel 发生在 t.Cleanup 里（即测试函数体结束之后），测试函数体内拿不到停机后的状态。
 func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	var (
 		mu    sync.Mutex
@@ -117,23 +117,23 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 		mu.Unlock()
 	}
 
-	em := igniti.NewEmitter()
-	evRec := ignititest.RecordLifecycle(em)
+	em := orbit.NewEmitter()
+	evRec := orbittest.RecordLifecycle(em)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignititest.Logger(t),
+			Logger: orbittest.Logger(t),
 			Drain:  func(context.Context) error { appendStep("drain"); return nil },
-			Closers: []igniti.Closer{
-				igniti.CloseFunc(func(context.Context) error { appendStep("close:first"); return nil }),
-				igniti.CloseFunc(func(context.Context) error { appendStep("close:second"); return nil }),
+			Closers: []orbit.Closer{
+				orbit.CloseFunc(func(context.Context) error { appendStep("close:first"); return nil }),
+				orbit.CloseFunc(func(context.Context) error { appendStep("close:second"); return nil }),
 			},
-		}, igniti.WithSignals(), igniti.WithEmitter(em))
+		}, orbit.WithSignals(), orbit.WithEmitter(em))
 	}()
 
-	// 必须等 app.starting 之后再取消：igniti.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
+	// 必须等 app.starting 之后再取消：orbit.Run 对"进入时 ctx 已取消"会快速返回 ctx.Err()（不启动服务、不跑 drain/closers）。
 	evRec.Wait(t, 2*time.Second, 1)
 	cancel()
 	select {
@@ -159,18 +159,18 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	}
 }
 
-// 范式 4：预期返回错误/panic 的测试直接调用 run 断言返回值，不要套 ignititest.Run（它会把非 nil error 当成测试失败报错）。
+// 范式 4：预期返回错误/panic 的测试直接调用 run 断言返回值，不要套 orbittest.Run（它会把非 nil error 当成测试失败报错）。
 func TestExpectedFailureAndPanicContained(t *testing.T) {
 	errBoom := errors.New("dependency permanently broken")
 
 	t.Run("error", func(t *testing.T) {
 		err := run(context.Background(), Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignititest.Logger(t),
-			ExtraUnits: []igniti.Unit{
-				igniti.Named("broken", igniti.UnitFunc(func(context.Context) error { return errBoom })),
+			Logger: orbittest.Logger(t),
+			ExtraUnits: []orbit.Unit{
+				orbit.Named("broken", orbit.UnitFunc(func(context.Context) error { return errBoom })),
 			},
-		}, igniti.WithSignals())
+		}, orbit.WithSignals())
 		if !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "broken") {
 			t.Fatalf("run error = %v, want wrapping errBoom and unit name", err)
 		}
@@ -180,11 +180,11 @@ func TestExpectedFailureAndPanicContained(t *testing.T) {
 		// 单个 Unit panic 不会崩掉宿主测试进程：内核 recover 成带堆栈的错误并触发全应用关停。
 		err := run(context.Background(), Config{Interval: time.Hour}, Deps{
 			Clock:  clock.Real(),
-			Logger: ignititest.Logger(t),
-			ExtraUnits: []igniti.Unit{
-				igniti.Named("panicker", igniti.UnitFunc(func(context.Context) error { panic("kaboom") })),
+			Logger: orbittest.Logger(t),
+			ExtraUnits: []orbit.Unit{
+				orbit.Named("panicker", orbit.UnitFunc(func(context.Context) error { panic("kaboom") })),
 			},
-		}, igniti.WithSignals())
+		}, orbit.WithSignals())
 		if err == nil || !strings.Contains(err.Error(), "kaboom") {
 			t.Fatalf("expected recovered panic error containing kaboom, got: %v", err)
 		}
@@ -199,12 +199,12 @@ func TestParallelSafeWithoutGlobalRestores(t *testing.T) {
 			t.Parallel()
 			fclk := clock.NewFake(time.Unix(0, 0))
 			armed := make(chan struct{}, 4)
-			ignititest.Run(t, func(ctx context.Context) error {
+			orbittest.Run(t, func(ctx context.Context) error {
 				return run(ctx, Config{Interval: time.Minute}, Deps{
 					Clock:   fclk,
-					Logger:  ignititest.Logger(t),
+					Logger:  orbittest.Logger(t),
 					OnArmed: func() { armed <- struct{}{} },
-				}, igniti.WithSignals(), igniti.WithLogger(ignititest.Logger(t)))
+				}, orbit.WithSignals(), orbit.WithLogger(orbittest.Logger(t)))
 			})
 			select {
 			case <-armed: // 确认定时器已在各自的 Fake 时钟上注册

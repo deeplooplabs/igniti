@@ -1,4 +1,4 @@
-# observability：Igniti + OpenTelemetry
+# observability：Orbit + OpenTelemetry
 
 This runnable example starts an HTTP service with explicit OpenTelemetry
 providers, lifecycle instrumentation, and `slog` correlation. It has no Go
@@ -19,7 +19,7 @@ In another terminal, call the example endpoint:
 curl http://127.0.0.1:18080/hello
 ```
 
-Press Ctrl+C to stop. The program waits for `igniti.Run` to finish before calling
+Press Ctrl+C to stop. The program waits for `orbit.Run` to finish before calling
 `Telemetry.Close`, so lifecycle deliveries have drained before the providers shut
 down. The endpoint is an explicit OTLP/HTTP base URL; the program does not read exporter
 configuration from environment variables. If the collector is unreachable,
@@ -38,7 +38,7 @@ providers and propagator:
 - **gRPC:** build a `grpcotel.Config` from those three accessors; pass
   `NewServerOption` to `grpc.NewServer` and `NewDialOption` to `grpc.NewClient`.
 - **SQL:** create a hook with `sqlotel.NewHook(telemetry.TracerProvider())` and
-  pass it to `ignitisql.Open` via `ignitisql.WithHook`.
+  pass it to `orbitsql.Open` via `orbitsql.WithHook`.
 - **Messaging:** create the instrumentation with
   `messagingotel.New(telemetry.TracerProvider(), telemetry.Propagator())`; attach
   its publish and subscribe middleware with `messaging.WithPublishMiddleware`

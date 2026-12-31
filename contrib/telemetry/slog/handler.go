@@ -29,7 +29,7 @@ func NewHandler(base slog.Handler, provider log.LoggerProvider) (slog.Handler, e
 		return nil, errors.New("telemetry/slog: nil logger provider")
 	}
 	bridge := otelslog.NewHandler(
-		"github.com/deeplooplabs/igniti/contrib/telemetry/slog",
+		"github.com/deeplooplabs/orbit/contrib/telemetry/slog",
 		otelslog.WithLoggerProvider(provider),
 	)
 	return handler{base: base, bridge: bridge}, nil

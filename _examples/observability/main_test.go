@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
-	webotel "github.com/deeplooplabs/igniti/contrib/web/otel"
+	webotel "github.com/deeplooplabs/orbit/contrib/web/otel"
 )
 
 func TestHTTPHandlerExportsCorrelatedSpanWithoutQueryValue(t *testing.T) {

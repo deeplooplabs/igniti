@@ -1,4 +1,4 @@
-package igniti_test
+package orbit_test
 
 import (
 	"context"
@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
+	"github.com/deeplooplabs/orbit"
 )
 
 func TestHealth_CheckJoinsErrors(t *testing.T) {
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	h.Register("ok", func(ctx context.Context) error { return nil })
 	h.Register("bad", func(ctx context.Context) error { return errors.New("nope") })
 	h.Register("nil-ignored", nil)
@@ -31,7 +31,7 @@ func TestHealth_CheckJoinsErrors(t *testing.T) {
 }
 
 func TestHealth_CheckRecoversPanic(t *testing.T) {
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	h.Register("panicky", func(ctx context.Context) error { panic("boom") })
 
 	err := h.Check(context.Background())
@@ -41,7 +41,7 @@ func TestHealth_CheckRecoversPanic(t *testing.T) {
 }
 
 func TestHealth_CheckEmpty(t *testing.T) {
-	if err := igniti.NewHealth().Check(context.Background()); err != nil {
+	if err := orbit.NewHealth().Check(context.Background()); err != nil {
 		t.Fatalf("空注册表的 Check() = %v, want nil", err)
 	}
 }
@@ -52,7 +52,7 @@ func TestHealth_CheckRunsConcurrently(t *testing.T) {
 	var arrived atomic.Int32
 	release := make(chan struct{})
 
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	for i := 0; i < n; i++ {
 		err := h.Register(fmt.Sprintf("c%d", i), func(ctx context.Context) error {
 			if arrived.Add(1) == n {
@@ -78,10 +78,10 @@ func TestHealth_CheckRunsConcurrently(t *testing.T) {
 }
 
 func TestStateString(t *testing.T) {
-	cases := map[igniti.State]string{
-		igniti.StateStarting: "starting",
-		igniti.StateRunning:  "running",
-		igniti.StateDraining: "draining",
+	cases := map[orbit.State]string{
+		orbit.StateStarting: "starting",
+		orbit.StateRunning:  "running",
+		orbit.StateDraining: "draining",
 	}
 	for state, want := range cases {
 		if got := state.String(); got != want {
@@ -91,7 +91,7 @@ func TestStateString(t *testing.T) {
 }
 
 func TestHealth_RegisterValidation(t *testing.T) {
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	okFn := func(ctx context.Context) error { return nil }
 
 	if err := h.Register("", okFn); err == nil {
@@ -118,7 +118,7 @@ func TestHealth_CheckHonorsContextEvenWhenCheckIgnoresIt(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release) // 收尾故意卡死的坏检查 goroutine
 
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	h.Register("stuck", func(ctx context.Context) error {
 		<-release // 完全无视传入的 ctx
 		return nil
@@ -155,7 +155,7 @@ func TestHealth_CheckHonorsContextEvenWhenCheckIgnoresIt(t *testing.T) {
 }
 
 func TestHealth_ReportAllPassingAndEmpty(t *testing.T) {
-	h := igniti.NewHealth()
+	h := orbit.NewHealth()
 	if rep := h.Report(context.Background()); rep == nil || len(rep) != 0 {
 		t.Fatalf("空 Report 应为非 nil 空 map，实际 %#v", rep)
 	}

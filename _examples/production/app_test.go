@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/_examples/production/internal/testutil"
-	"github.com/deeplooplabs/igniti/ignititest"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/_examples/production/internal/testutil"
+	"github.com/deeplooplabs/orbit/orbittest"
 )
 
 // 端到端：装配点把各层接起来之后，一次下单走完全链路——
@@ -31,8 +31,8 @@ func TestRunServesOrdersEndToEnd(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, ignititest.Logger(t), igniti.WithSignals()) }() // 测试进程里关闭信号监听
-	var stop sync.Once                                                                // 测试体与 t.Cleanup 都可能来停，只能停一次
+	go func() { done <- run(ctx, cfg, orbittest.Logger(t), orbit.WithSignals()) }() // 测试进程里关闭信号监听
+	var stop sync.Once                                                              // 测试体与 t.Cleanup 都可能来停，只能停一次
 	t.Cleanup(func() { stop.Do(func() { cancel(); <-done }) })
 
 	base := "http://" + cfg.HTTP.Addr
@@ -97,9 +97,9 @@ func TestRunServesOrdersEndToEnd(t *testing.T) {
 func TestRunFailsFastWhenADependencyIsDown(t *testing.T) {
 	cfg := Default()
 	cfg.HTTP.Addr = "127.0.0.1:" + freePort(t)
-	cfg.Postgres.DSN = "postgres://igniti:igniti@127.0.0.1:1/igniti?sslmode=disable" // 这个端口上没有数据库
+	cfg.Postgres.DSN = "postgres://orbit:orbit@127.0.0.1:1/orbit?sslmode=disable" // 这个端口上没有数据库
 
-	err := run(context.Background(), cfg, ignititest.Logger(t), igniti.WithSignals())
+	err := run(context.Background(), cfg, orbittest.Logger(t), orbit.WithSignals())
 	if err == nil || !strings.Contains(err.Error(), "postgres: ping") {
 		t.Fatalf("run error = %v, want the ping failure of the unreachable database", err)
 	}
@@ -110,22 +110,22 @@ func TestRunFailsFastWhenADependencyIsDown(t *testing.T) {
 	ln.Close()
 }
 
-// 关停顺序是装配点的决定，igniti.Run 只管按登记的逆序执行。这里用真实的 igniti.Run 核对最终顺序：
+// 关停顺序是装配点的决定，orbit.Run 只管按登记的逆序执行。这里用真实的 orbit.Run 核对最终顺序：
 // 先关 Publishers——Sender 的关闭错误由它的所有者上报——再关集群连接兜底。
 func TestShutdownClosesPublishersBeforeBrokers(t *testing.T) {
 	var closed []string // closer 由 Run 串行调用，没有并发
-	recorder := func(name string) igniti.Closer {
-		return igniti.CloseFunc(func(context.Context) error {
+	recorder := func(name string) orbit.Closer {
+		return orbit.CloseFunc(func(context.Context) error {
 			closed = append(closed, name)
 			return nil
 		})
 	}
-	units := []igniti.Unit{igniti.UnitFunc(func(context.Context) error { return nil })} // 立刻自然完成：Run 随即进入关停
+	units := []orbit.Unit{orbit.UnitFunc(func(context.Context) error { return nil })} // 立刻自然完成：Run 随即进入关停
 
-	err := igniti.Run(context.Background(), units,
-		igniti.WithLogger(ignititest.Logger(t)),
-		igniti.WithSignals(), // 测试进程里关闭信号监听
-		igniti.WithClosers(shutdownClosers(recorder("brokers"), recorder("publishers"))...),
+	err := orbit.Run(context.Background(), units,
+		orbit.WithLogger(orbittest.Logger(t)),
+		orbit.WithSignals(), // 测试进程里关闭信号监听
+		orbit.WithClosers(shutdownClosers(recorder("brokers"), recorder("publishers"))...),
 	)
 	if err != nil {
 		t.Fatalf("Run returned %v, want nil", err)

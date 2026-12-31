@@ -13,10 +13,10 @@ type Flushable interface {
 	Flush() error
 }
 
-// Closer 把 Flushable 适配为结构化的 igniti.Closer（Close(context.Context) error），
-// 本包无需 import 核心 igniti。典型用法：
+// Closer 把 Flushable 适配为结构化的 orbit.Closer（Close(context.Context) error），
+// 本包无需 import 核心 orbit。典型用法：
 //
-//	igniti.WithClosers(ignitilog.Closer{F: flush})
+//	orbit.WithClosers(orbitlog.Closer{F: flush})
 //
 // 在全部 unit 停止后按 LIFO 刷出日志。F 为 nil 时 Close 为 no-op 返回 nil；
 // Close 忽略 ctx（Flush 无取消语义，仅返回底层 Flush 的错误）。
@@ -24,7 +24,7 @@ type Closer struct {
 	F Flushable
 }
 
-// Close 实现结构化的 igniti.Closer 契约。
+// Close 实现结构化的 orbit.Closer 契约。
 func (c Closer) Close(context.Context) error {
 	if c.F == nil {
 		return nil
@@ -32,7 +32,7 @@ func (c Closer) Close(context.Context) error {
 	return c.F.Flush()
 }
 
-// 编译期保证 Closer 结构化满足 igniti.Closer。
+// 编译期保证 Closer 结构化满足 orbit.Closer。
 var _ interface {
 	Close(ctx context.Context) error
 } = Closer{}

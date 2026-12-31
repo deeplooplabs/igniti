@@ -6,22 +6,22 @@
 services:
   postgres:
     image: postgres:17-alpine
-    container_name: igniti-example-postgres
+    container_name: orbit-example-postgres
     ports:
       - "${POSTGRES_PORT:-15432}:5432"
     environment:
-      POSTGRES_USER: igniti
-      POSTGRES_PASSWORD: igniti
-      POSTGRES_DB: igniti
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: orbit
+      POSTGRES_DB: orbit
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U igniti -d igniti"]
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
       interval: 3s
       timeout: 5s
       retries: 30
 
   kafka:
     image: apache/kafka:3.8.1
-    container_name: igniti-example-production-kafka
+    container_name: orbit-example-production-kafka
     ports:
       # 宿主机外部访问端口：默认 19093，与 messaging-kafka 示例（19092）错开，两个示例可同时运行；
       # 可用 KAFKA_PORT 覆盖。

@@ -1,4 +1,4 @@
-# 参与 igniti 开发
+# 参与 orbit 开发
 
 感谢你考虑为项目贡献。欢迎提交问题报告、代码、测试和文档改进。本指南说明仓库本地开发与评审约定；它不额外设立 CLA 或其他独立的贡献流程。
 
@@ -21,8 +21,8 @@
 克隆仓库，并从根目录或某个独立模块目录开始工作：
 
 ```bash
-git clone https://github.com/deeplooplabs/igniti.git
-cd igniti
+git clone https://github.com/deeplooplabs/orbit.git
+cd orbit
 mise install
 ```
 
@@ -117,7 +117,7 @@ mise run doc-check
 - 运行上面的相关检查，并准确说明哪些命令通过或跳过。
 - 尽量不要混入无关的格式化或重构。
 
-问题咨询或可复现的 Bug 请提交到 [GitHub Issues](https://github.com/deeplooplabs/igniti/issues)。有意提交并纳入项目的贡献，除非贡献者明确另行声明，否则按 [LICENSE](LICENSE) 第 5 节及 Apache License 2.0 处理。
+问题咨询或可复现的 Bug 请提交到 [GitHub Issues](https://github.com/deeplooplabs/orbit/issues)。有意提交并纳入项目的贡献，除非贡献者明确另行声明，否则按 [LICENSE](LICENSE) 第 5 节及 Apache License 2.0 处理。
 
 ## 许可证
 

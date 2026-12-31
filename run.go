@@ -1,4 +1,4 @@
-package igniti
+package orbit
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 )
 
 // ErrNoUnits 在 units 为空时返回（不空等）。
-var ErrNoUnits = errors.New("igniti: no units")
+var ErrNoUnits = errors.New("orbit: no units")
 
 type triggerKind int
 
@@ -46,14 +46,14 @@ type outcome struct {
 // 外部停止只需要取消传给 Run 的 ctx；不需要任何框架专属的 Stop 方法。
 func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	if ctx == nil {
-		return errors.New("igniti: nil context")
+		return errors.New("orbit: nil context")
 	}
 	if len(units) == 0 {
 		return ErrNoUnits
 	}
 	for i, u := range units {
 		if u == nil {
-			return fmt.Errorf("igniti: units[%d] is nil", i)
+			return fmt.Errorf("orbit: units[%d] is nil", i)
 		}
 	}
 	// 启动前已取消：按 Go 惯例快速失败，不把服务拉起来再立刻杀掉。
@@ -283,7 +283,7 @@ func runDrain(o *options, parent context.Context, trigger triggerKind) {
 			go func(fn func(context.Context) error) {
 				defer wg.Done()
 				if err := safeDrain(fn, fnCtx); err != nil {
-					o.logger.Error("igniti: drain func failed", "err", err)
+					o.logger.Error("orbit: drain func failed", "err", err)
 				}
 			}(fn)
 		}
@@ -329,7 +329,7 @@ func runDrain(o *options, parent context.Context, trigger triggerKind) {
 		}
 	}
 	if timedOut && fnsDoneC != nil {
-		o.logger.Warn("igniti: drain funcs did not finish within drain budget; proceeding to shutdown",
+		o.logger.Warn("orbit: drain funcs did not finish within drain budget; proceeding to shutdown",
 			"drain_func_timeout", o.drainFuncTimeout)
 	}
 }
@@ -373,10 +373,10 @@ func buildResult(
 	errs = append(errs, closeErrs...)
 
 	if pending > 0 {
-		errs = append(errs, fmt.Errorf("igniti: %d unit(s) did not exit within shutdown timeout", pending))
+		errs = append(errs, fmt.Errorf("orbit: %d unit(s) did not exit within shutdown timeout", pending))
 	}
 	if shutdownRunning > 0 {
-		errs = append(errs, fmt.Errorf("igniti: %d unit(s) did not finish Down within timeout", shutdownRunning))
+		errs = append(errs, fmt.Errorf("orbit: %d unit(s) did not finish Down within timeout", shutdownRunning))
 	}
 
 	// 优雅触发时，如果调用方用 WithCancelCause 给了非 context.Canceled 的原因，

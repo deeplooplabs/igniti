@@ -1,9 +1,9 @@
-module github.com/deeplooplabs/igniti/contrib/log/zerolog
+module github.com/deeplooplabs/orbit/contrib/log/zerolog
 
 go 1.25
 
 require (
-	github.com/deeplooplabs/igniti/contrib/builtin v0.4.0
+	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0
 	github.com/rs/zerolog v1.35.1
 )
 

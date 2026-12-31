@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti"
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	"github.com/deeplooplabs/igniti/contrib/messaging/memory"
+	"github.com/deeplooplabs/orbit"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	"github.com/deeplooplabs/orbit/contrib/messaging/memory"
 )
 
 func TestRetryAndDLQEndToEnd(t *testing.T) {
@@ -22,7 +22,7 @@ func TestRetryAndDLQEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, stats, igniti.WithSignals())
+		done <- run(ctx, cfg, logger, stats, orbit.WithSignals())
 	}()
 
 	// 等预期结果全部出现：4 条成功（3 普通 + 1 flaky）、2 条死信（2 poison）。纯背压不丢消息，最终会齐。
@@ -92,7 +92,7 @@ func TestRetryAndDLQEndToEnd(t *testing.T) {
 	}
 }
 
-// 对照组：不配置 DLQErrorHandler 时，默认 ErrorHandler 让失败返回非 nil → 不 Ack、订阅失败退出 → 触发 igniti fail-fast。
+// 对照组：不配置 DLQErrorHandler 时，默认 ErrorHandler 让失败返回非 nil → 不 Ack、订阅失败退出 → 触发 orbit fail-fast。
 func TestDefaultErrorHandlerStopsSubscriptionAndApp(t *testing.T) {
 	broker, err := memory.NewBroker()
 	if err != nil {
@@ -137,17 +137,17 @@ func TestDefaultErrorHandlerStopsSubscriptionAndApp(t *testing.T) {
 		t.Fatal("publisher not found")
 	}
 
-	err = igniti.Run(ctx, []igniti.Unit{
+	err = orbit.Run(ctx, []orbit.Unit{
 		subs,
-		igniti.UnitFunc(func(uctx context.Context) error {
+		orbit.UnitFunc(func(uctx context.Context) error {
 			// 直接通过 Sender 或 Publisher 发一条原始消息
 			return p.Publish(uctx, messaging.NewMessage([]byte("payload"), messaging.WithKey("k1")))
 		}),
 	},
-		igniti.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-		igniti.WithSignals(),
-		igniti.WithShutdownTimeout(3*time.Second),
-		igniti.WithClosers(pubs),
+		orbit.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		orbit.WithSignals(),
+		orbit.WithShutdownTimeout(3*time.Second),
+		orbit.WithClosers(pubs),
 	)
 	if err == nil {
 		t.Fatal("expected fail-fast error from failed subscription, got nil")

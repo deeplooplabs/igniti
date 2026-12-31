@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/deeplooplabs/igniti/contrib/messaging"
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/contrib/messaging"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
 )
 
 // Endpoint 是配置里的一个命名端点（yaml：kafka.<逻辑 topic 名>）。

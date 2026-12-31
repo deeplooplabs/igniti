@@ -19,7 +19,7 @@ const (
 //   - 死信保留原消息的 Key、Payload 与 Headers（副本），并追加 HeaderOriginalDestination 与 HeaderError；
 //   - 死信 topic 必须已注册：未注册或死信投递失败时返回非 nil error——原消息不会被 Ack，订阅按失败退出，
 //     绝不在死信没落盘前悄悄确认原消息；
-//   - 死信 Publisher 必须使用同步确认语义（igniti 内置 kafka.Sender 默认就是同步确认），确保 Publish 返回 nil
+//   - 死信 Publisher 必须使用同步确认语义（orbit 内置 kafka.Sender 默认就是同步确认），确保 Publish 返回 nil
 //     代表死信已被 broker 接受。
 func DLQErrorHandler(pubs *Publishers, dlqDestination string) ErrorHandler {
 	return func(ctx context.Context, msg *Message, err error) error {

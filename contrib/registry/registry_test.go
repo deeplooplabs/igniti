@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/contrib/registry"
+	"github.com/deeplooplabs/orbit/contrib/registry"
 )
 
 type unitShape interface {
@@ -77,7 +77,7 @@ func TestRegistrar_DrainDeregisterThenDownDoesNotDuplicate(t *testing.T) {
 		return len(list) == 1
 	})
 
-	// 1) 模拟 igniti.WithDrain(reg.Deregister)：摘流时注销，workCtx 尚未取消
+	// 1) 模拟 orbit.WithDrain(reg.Deregister)：摘流时注销，workCtx 尚未取消
 	drainCtx, dc := context.WithTimeout(context.Background(), time.Second)
 	defer dc()
 	if err := reg.Deregister(drainCtx); err != nil {

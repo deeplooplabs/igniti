@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/igniti/_examples/production/application/outbox"
-	"github.com/deeplooplabs/igniti/_examples/production/domain/order"
-	"github.com/deeplooplabs/igniti/_examples/production/interfaces/consumer"
-	"github.com/deeplooplabs/igniti/contrib/config"
-	driver "github.com/deeplooplabs/igniti/contrib/messaging/kafka"
+	"github.com/deeplooplabs/orbit/_examples/production/application/outbox"
+	"github.com/deeplooplabs/orbit/_examples/production/domain/order"
+	"github.com/deeplooplabs/orbit/_examples/production/interfaces/consumer"
+	"github.com/deeplooplabs/orbit/contrib/config"
+	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
 )
 
 func TestDefaultConfigStandsAlone(t *testing.T) {

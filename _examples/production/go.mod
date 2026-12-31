@@ -1,15 +1,15 @@
-module github.com/deeplooplabs/igniti/_examples/production
+module github.com/deeplooplabs/orbit/_examples/production
 
 go 1.25
 
 require (
-	github.com/deeplooplabs/igniti v0.4.0
-	github.com/deeplooplabs/igniti/contrib/builtin v0.4.0
-	github.com/deeplooplabs/igniti/contrib/config v0.4.0
-	github.com/deeplooplabs/igniti/contrib/messaging v0.4.0
-	github.com/deeplooplabs/igniti/contrib/messaging/kafka v0.4.1
-	github.com/deeplooplabs/igniti/contrib/sql v0.4.0
-	github.com/deeplooplabs/igniti/contrib/web v0.4.0
+	github.com/deeplooplabs/orbit v0.4.0
+	github.com/deeplooplabs/orbit/contrib/builtin v0.4.0
+	github.com/deeplooplabs/orbit/contrib/config v0.4.0
+	github.com/deeplooplabs/orbit/contrib/messaging v0.4.0
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.4.1
+	github.com/deeplooplabs/orbit/contrib/sql v0.4.0
+	github.com/deeplooplabs/orbit/contrib/web v0.4.0
 	github.com/google/wire v0.7.0
 	github.com/jackc/pgx/v5 v5.7.5
 )

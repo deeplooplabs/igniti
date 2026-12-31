@@ -98,7 +98,7 @@ func (c *hookConnector) Close() error {
 // 做类型断言拿到（如 pgx 的 *pgx.Conn），包装层不该把这个口子堵上：
 //
 //	conn.Raw(func(dc any) error {
-//		pgxC := ignitisql.DriverConn(dc.(driver.Conn)).(*pgx.Conn)
+//		pgxC := orbitsql.DriverConn(dc.(driver.Conn)).(*pgx.Conn)
 //		// ...
 //		return nil
 //	})
