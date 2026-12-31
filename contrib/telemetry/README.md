@@ -27,11 +27,16 @@ runErr := igniti.Run(ctx, units,
     igniti.WithLogger(logger),
     igniti.WithEmitter(emitter),
 )
-// Close after Run so app.stopped is included in the exported data.
+// Close after Run so lifecycle deliveries are drained before providers shut down.
 closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 defer cancel()
 return errors.Join(runErr, providers.Close(closeCtx))
 ```
+
+`ObserveLifecycle` records an `igniti.app.active` span and
+`igniti.app.active.duration` from `app.starting` through `app.closing`. This
+excludes registered closers and does not report the final `Run` error; handle
+`runErr` at the call site.
 
 `EndpointURL` is a required `http` or `https` base URL without user info,
 query, or fragment. Exporter paths are selected by the OTLP exporters. Headers,

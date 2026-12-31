@@ -245,10 +245,10 @@ collect:
 		}
 	}
 
-	// —— 阶段 5：归一化 + 聚合 ——
+	// —— 阶段 5：归一化 + 聚合并完成事件收尾 ——
 	err := buildResult(trigger, triggerIdx, triggerErr, runErrs, runCanceled, shutdownErrs, closeErrs,
 		pending, len(units)-shutdownFinished, sigCtx)
-	em.appStopped(eventCtx, err)
+	em.closeAndSettle()
 	return err
 }
 

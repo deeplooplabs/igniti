@@ -56,7 +56,6 @@ type AppStartingEvent struct{ Time time.Time }
 type AppDrainingEvent struct{ Time time.Time }
 type AppStoppingEvent struct{ Time time.Time }
 type AppClosingEvent struct{ Time time.Time }
-type AppStoppedEvent struct { Time time.Time; Err error }
 type UnitUpInvokingEvent struct { Time time.Time; Unit string }
 type UnitUpInvokedEvent struct { Time time.Time; Unit string; Err error }
 type UnitDownInvokingEvent struct { Time time.Time; Unit string }
@@ -81,7 +80,7 @@ func (em *Emitter) AppStopping() *Topic[AppStoppingEvent]
 func (em *Emitter) UnitDownInvoking() *Topic[UnitDownInvokingEvent]
 func (em *Emitter) UnitDownInvoked() *Topic[UnitDownInvokedEvent]
 func (em *Emitter) AppClosing() *Topic[AppClosingEvent]
-func (em *Emitter) AppStopped() *Topic[AppStoppedEvent]
+func (em *Emitter) Sealed() <-chan struct{} // closes after closers, before Topic deliveries drain
 
 // —— 唯一入口 ——
 func Run(ctx context.Context, units []Unit, opts ...Option) error
@@ -179,7 +178,7 @@ Topic 调度契约：每个 Topic 持有独立 FIFO 队列，不同 Topic 的回
 | 2 drain | 并发跑 `WithDrain` 函数 **且** 等 `DrainTimeout` 传播窗口（并行，不串行相加） | **整个跳过**（不跑 drain 函数、不等窗口） | 跑 `WithDrain` 函数，但**不等传播窗口** | drain 函数预算 `DrainFuncTimeout`（默认 3s）。阶段上界：优雅 `max(DrainTimeout, DrainFuncTimeout)`（无 drain 函数时为 `DrainTimeout`）；自然完成 `DrainFuncTimeout`（无 drain 函数为 0）；异常 `0` |
 | 3 停止 | `cancelWork(cause)` + 并发 `Down(sctx)` + 有界等所有 `Up` 返回 | 同左 | 同左 | `ShutdownTimeout`（默认 10s）；`app.stopping` → 按序发全部 `unit.down_invoking` → 并发转入 `unit.up_invoked`（此前未返回的 `Up`）与 `unit.down_invoked`（`Down` 返回） |
 | 4 关资源 | 串行 LIFO `Close(closeCtx)` | 同左 | 同左 | 共享 `CloseTimeout`（默认 5s），过期后剩余 closer 记跳过错误；`app.closing` |
-| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | —；`app.stopped`（最后发布，随后封口并排空） |
+| 5 返回 | `errors.Join` | `errors.Join` | `errors.Join` | closer 完成后 Emitter 封口，再排空已接收的 Topic 投递；最终聚合结果由 `Run` 返回 |
 
 **drain 的三个角色分开，各管一件事、零隐式联动报错**：
 - `WithDrain(fns...)` 函数 = "把注销动作做完"（失败、超时或 panic **只写 `slog` 日志、绝不计入 `Run` 返回值**）。
@@ -265,9 +264,9 @@ func Run(ctx context.Context, units []Unit, opts ...Option) error {
 	// 逆序遍历非 nil closers：若 closeCtx.Err() != nil → 记 skipped 错误不再调用；
 	// 否则 closeBounded（goroutine 内 recover 带堆栈调 Close，select errCh 或 closeCtx.Done()）
 
-	// 阶段 5：聚合返回；app.stopped 最后发布、封口 emitter，并等待队列排空。
+	// 阶段 5：聚合返回；封口 emitter，并等待已接收的 Topic 投递排空。
 	err := buildResult(...) // errors.Join(...)
-	em.appStopped(eventCtx, err)
+	em.closeAndSettle()
 	return err
 }
 ```
@@ -402,7 +401,7 @@ func (u *Unit) Down(ctx context.Context) error {
 - 不做 actor / mailbox / supervision 自动重启。
 - 不改 `slog.Default()`、不设全局 OTel provider。
 - 核心不 import `net` / `net/http` / `encoding/json`，根包零第三方依赖。
-- 不在 `Run` 返回后发布事件或调用事件回调（`app.stopped` 后 emitter 封口并排空）。
+- 不在 `Run` 返回后发布事件或调用事件回调；Emitter 在返回前封口并排空，`Sealed()` 只通知不再接收新事件。
 
 ## 10. 决议记录（全部已定）
 
@@ -571,16 +570,18 @@ err = igniti.Run(ctx, units, igniti.WithEmitter(em))
 
 **投递契约**：
 
-1. 同一 Emitter 的所有 Topic 共用一个 FIFO 队列和一个活跃投递者；每次发布时取得订阅者快照，回调按订阅顺序串行执行。执行回调时不持 Emitter 锁，因此回调可以再次订阅或发布。
-2. Emitter 空闲时 `Publish` 同步执行该事件回调及由回调链式发布的排队事件，再返回。已有回调运行时（包括在回调内部再次调用 `Publish`），发布只入队并立即返回；当前投递者按队列顺序继续。回调不应做慢 I/O，否则会拖住同一 Emitter 上所有事件与 Run 的收尾。
-3. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
-4. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller 取消后 drain/close 回调仍可执行 I/O。`Run` 发布并封口 `app.stopped` 后等待队列排空，随后才取消该 ctx 并返回。
-5. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`，或显式使用 `contrib/messaging/topicbridge` 的 `topicbridge.Forward` / `topicbridge.Handler`（薄桥接契约见 `MESSAGING.md` §13）。
-6. `app.stopped` 入队时 emitter 封口，是最后一个生命周期事件。此前入队的事件仍会有序排空；超时放弃的 unit 之后即使返回，其迟到的事件会被丢弃，不会在 `Run` 返回后再触碰用户回调或 logger。
+1. 每个 Topic 拥有独立 FIFO 队列与投递状态；发布时取得该 Topic 的订阅者快照。某 Topic 的阻塞 handler 不会占住其他 Topic 的 worker；handler 若主动同步调用另一 Topic 的 `Publish`，仍会按该次调用语义等待。Emitter 锁只用于短暂协调发布准入与订阅。
+2. 同一事件的多个 handlers 并行执行；同一 Topic 按 FIFO 逐个处理事件，并等待当前事件的全部 handlers 完成后再处理下一个事件。
+3. 默认同步投递：Topic 空闲时 `Publish` 等本事件 handlers（以及回调链式入队的事件）完成；Topic 已在投递时，新的事件入队后立即返回。慢 handler 只阻塞同一 Topic。
+4. `WithAsyncDelivery()` 让该 Topic 的 `Publish` 入队并立即返回，由 Topic 自己的 worker 按 FIFO 处理。
+5. `Subscribe` 的签名是 `func(context.Context, T)`；回调收到发布调用传入的**同一个 ctx**。ctx 只传递给回调，不控制是否投递；即使已经取消，事件仍送达；nil ctx 会 panic。
+6. 生命周期回调收到一个 Run-scoped ctx：它继承调用方的 Value，但不继承 caller cancellation 或 deadline，因此 caller cancel 后 drain/close 回调仍可执行 I/O。
+7. handler panic 会被 recover 并记到 logger，不阻断其他回调或关停。生命周期事件照常写结构化 `slog`（`igniti.event`、可选 `unit`、可选 `err`）；自定义 Topic 不自动产生生命周期日志，也不会隐式投递到消息后端。需要跨进程联动时，在回调里显式调用仍存活的 `*messaging.Publisher`，或显式使用 `contrib/messaging/topicbridge` 的 `topicbridge.Forward` / `topicbridge.Handler`（薄桥接契约见 `MESSAGING.md` §13）。
+8. 所有 closers 完成后，`Run` 封口 Emitter 并关闭 `Emitter.Sealed()`，随后等待已准入的发布和所有 Topic handlers 排空，再取消 Run-scoped ctx 并返回。封口只表示不再接收新事件；它不表示其他 handlers 已完成，也不携带最终 `Run` error。在 `Run` 同步等待的 handler 中不得等待此信号，否则会阻止 Run 进入封口阶段。封口后的发布会丢弃；超时后才返回的 unit 不能在 `Run` 返回后触碰用户回调或 logger。
 
 **生命周期顺序保证（确定性部分）**：
 - 启动与摘流：`app.starting` → 按 `units` 顺序的全部 `unit.up_invoking`（主 goroutine 同步发完才启动 goroutine）→ 各 unit 的 `unit.up_invoked`（自然完成路径下全部位于 `app.draining` 前；异常路径下触发者位于 `app.draining` 前，其余并发进行）→ `app.draining`。
-- 停止：`app.stopping` → 按 `units` 顺序的全部 `unit.down_invoking`（主 goroutine 同步发完才起 Down goroutine）→ 并发推进的 `unit.up_invoked`（此前未返回的 `Up`）与 `unit.down_invoked`（`Down` 返回，顺序取决于完成先后）→ `app.closing` → `app.stopped`。
+- 停止：`app.stopping` → 按 `units` 顺序的全部 `unit.down_invoking`（主 goroutine 同步发完才起 Down goroutine）→ 并发推进的 `unit.up_invoked`（此前未返回的 `Up`）与 `unit.down_invoked`（`Down` 返回，顺序取决于完成先后）→ `app.closing`。超时放弃等待的 `Up` / `Down` goroutine 仍可能在封口前发布迟到事件；封口后新发布会被丢弃，已准入投递会在 `Run` 返回前排空。
 - **刻意不承诺 `unit.up_invoked` 与 `unit.down_invoked` 的先后**：停止阶段 `Up` 和 `Down` 并发执行，例如 `http.Server` 的 `Serve`（`Up`）在监听关闭后立即返回，而 `Down` 还在等在途请求；若组件在 `Up` 的取消分支里收尾较慢，则相反。这两条轨道分别由 `UnitUpInvokingEvent`→`UnitUpInvokedEvent`（运行轨道）和 `UnitDownInvokingEvent`→`UnitDownInvokedEvent`（关停轨道）表达。
 
 ### 13.3 `-invoking` 发起前 / `-invoked` 返回后：`unit.up_invoked` 只陈述调用已返回
@@ -592,7 +593,7 @@ Unit 事件按框架实际观察到的调用边界命名，并直接带上方法
 - `UnitDownInvokingEvent` / `unit.down_invoking`：框架即将调用该 unit 的 `Down`（`Down` 尚未执行）。
 - `UnitDownInvokedEvent` / `unit.down_invoked`：`Down` 已返回，`Err` 为其返回值。
 
-`app.stopping`（进入停止阶段）与 `app.stopped`（应用级终态，位于 `app.closing` 之后）同理：`stopped` 只陈述收尾完成，不承诺正常退出，结果看 `Err`。**框架只报告观察到的调用边界与阶段事实，不许诺就绪或成功。**
+`app.stopping` 与 `app.closing` 只报告进入对应阶段；`app.closing` 发生在注册的 closers 执行之前。最终聚合错误只通过 `Run` 的返回值提供。`Emitter.Sealed()` 是非回调式的封口信号，不表示 `Run` 已返回，也不表示其他 Topic handlers 已排空。**框架只报告观察到的调用边界与阶段事实，不许诺就绪或成功。**
 
 ### 13.4 默认免费的那一层：结构化日志
 

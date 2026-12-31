@@ -8,24 +8,24 @@ import (
 
 	"github.com/deeplooplabs/igniti"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
 const lifecycleInstrumentationName = "github.com/deeplooplabs/igniti/contrib/telemetry/lifecycle"
 
-// ObserveLifecycle subscribes to the lifecycle topics of em and records one
-// application span, lifecycle events, and low-cardinality counters/histograms.
+// ObserveLifecycle subscribes to the lifecycle topics of em and records an
+// application-active span, lifecycle events, and low-cardinality metrics.
 //
-// Call it before passing em to igniti.Run. Unit event names are attached only
-// to spans; they are not metric attributes. The current lifecycle event model
-// does not carry a stable Unit identity, so this observer deliberately does
-// not claim to measure individual Unit durations.
+// Call it before passing em to igniti.Run. The span and active-duration
+// histogram cover app.starting through app.closing; they exclude registered
+// closers and do not report Run's final aggregate error. Observe Run's return
+// value at the call site when the final outcome is needed. Unit event names are
+// attached only to spans, not metric attributes; this observer does not claim
+// to measure individual Unit durations.
 //
-// The observer is installed once per Telemetry instance. Because app.stopped
-// is published after Run closers, keep the providers open until Run returns if
-// the final lifecycle event must be exported.
+// The observer is installed once per Telemetry instance. Keep the providers
+// open until Run returns so all admitted lifecycle deliveries can complete.
 func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
 	if t == nil {
 		return errors.New("telemetry: nil Telemetry")
@@ -48,9 +48,9 @@ func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
 	if err != nil {
 		return err
 	}
-	runDuration, err := meter.Float64Histogram(
-		"igniti.app.run.duration",
-		metric.WithDescription("Duration of an Igniti Run"),
+	activeDuration, err := meter.Float64Histogram(
+		"igniti.app.active.duration",
+		metric.WithDescription("Duration from app.starting until app.closing"),
 		metric.WithUnit("s"),
 	)
 	if err != nil {
@@ -58,9 +58,9 @@ func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
 	}
 
 	observer := &lifecycleObserver{
-		tracer:      t.tracerProvider.Tracer(lifecycleInstrumentationName),
-		events:      events,
-		runDuration: runDuration,
+		tracer:         t.tracerProvider.Tracer(lifecycleInstrumentationName),
+		events:         events,
+		activeDuration: activeDuration,
 	}
 	em.AppStarting().Subscribe(observer.appStarting)
 	em.UnitUpInvoking().Subscribe(observer.unitUpInvoking)
@@ -70,22 +70,21 @@ func (t *Telemetry) ObserveLifecycle(em *igniti.Emitter) error {
 	em.UnitDownInvoking().Subscribe(observer.unitDownInvoking)
 	em.UnitDownInvoked().Subscribe(observer.unitDownInvoked)
 	em.AppClosing().Subscribe(observer.appClosing)
-	em.AppStopped().Subscribe(observer.appStopped)
 	t.lifecycleBound = true
 	return nil
 }
 
 type lifecycleObserver struct {
-	mu          sync.Mutex
-	tracer      trace.Tracer
-	events      metric.Int64Counter
-	runDuration metric.Float64Histogram
-	span        trace.Span
-	startedAt   time.Time
+	mu             sync.Mutex
+	tracer         trace.Tracer
+	events         metric.Int64Counter
+	activeDuration metric.Float64Histogram
+	span           trace.Span
+	startedAt      time.Time
 }
 
 func (o *lifecycleObserver) appStarting(ctx context.Context, event igniti.AppStartingEvent) {
-	ctx, span := o.tracer.Start(ctx, "igniti.run", trace.WithTimestamp(event.Time))
+	ctx, span := o.tracer.Start(ctx, "igniti.app.active", trace.WithTimestamp(event.Time))
 	o.mu.Lock()
 	o.span = span
 	o.startedAt = event.Time
@@ -119,11 +118,10 @@ func (o *lifecycleObserver) unitDownInvoked(ctx context.Context, event igniti.Un
 
 func (o *lifecycleObserver) appClosing(ctx context.Context, event igniti.AppClosingEvent) {
 	o.recordEvent(ctx, "app.closing", event.Time, "", nil)
+	o.endActiveSpan(ctx, event.Time)
 }
 
-func (o *lifecycleObserver) appStopped(ctx context.Context, event igniti.AppStoppedEvent) {
-	o.recordEvent(ctx, "app.stopped", event.Time, "", event.Err)
-
+func (o *lifecycleObserver) endActiveSpan(ctx context.Context, at time.Time) {
 	o.mu.Lock()
 	span := o.span
 	startedAt := o.startedAt
@@ -133,12 +131,8 @@ func (o *lifecycleObserver) appStopped(ctx context.Context, event igniti.AppStop
 		return
 	}
 
-	attrs := []attribute.KeyValue{attribute.Bool("error", event.Err != nil)}
-	o.runDuration.Record(ctx, event.Time.Sub(startedAt).Seconds(), metric.WithAttributes(attrs...))
-	if event.Err != nil {
-		span.SetStatus(codes.Error, "Run failed")
-	}
-	span.End(trace.WithTimestamp(event.Time))
+	o.activeDuration.Record(ctx, at.Sub(startedAt).Seconds())
+	span.End(trace.WithTimestamp(at))
 }
 
 func (o *lifecycleObserver) recordEvent(ctx context.Context, name string, at time.Time, unit string, err error) {

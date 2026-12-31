@@ -20,8 +20,8 @@ curl http://127.0.0.1:18080/hello
 ```
 
 Press Ctrl+C to stop. The program waits for `igniti.Run` to finish before calling
-`Telemetry.Close`, so the final `app.stopped` event can be exported. The
-endpoint is an explicit OTLP/HTTP base URL; the program does not read exporter
+`Telemetry.Close`, so lifecycle deliveries have drained before the providers shut
+down. The endpoint is an explicit OTLP/HTTP base URL; the program does not read exporter
 configuration from environment variables. If the collector is unreachable,
 shutdown reports the export error rather than silently discarding it.
 

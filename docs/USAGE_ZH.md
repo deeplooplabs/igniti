@@ -160,7 +160,7 @@ func run(
 
 生命周期事件默认通过配置的 logger 输出。若要订阅生命周期事件或发布带类型的应用事件，先创建 `igniti.Emitter` 并完成订阅，再通过 `igniti.WithEmitter` 交给 `Run`。一个 emitter 属于一次 `Run`，只能被接管一次。
 
-若使用 OpenTelemetry，安装 `contrib/telemetry` 以及应用实际需要的 adapter。显式配置 providers 并将其传给埋点组件；`Run` 返回后再关闭 providers，确保最后的 `app.stopped` 事件有机会导出。详见 [telemetry 指南](../contrib/telemetry/README.md)和[可观测性示例](../_examples/observability/README.md)。
+若使用 OpenTelemetry，安装 `contrib/telemetry` 以及应用实际需要的 adapter。显式配置 providers 并将其传给埋点组件；`Run` 返回后再关闭 providers，确保生命周期事件 handlers 已完成后再关闭 provider。详见 [telemetry 指南](../contrib/telemetry/README.md)和[可观测性示例](../_examples/observability/README.md)。
 
 ## 7. 测试服务，避免真实信号和时间等待
 

@@ -732,7 +732,7 @@ if err := topicbridge.Forward(topic, pub,
 
 - 每个事件经 `Publisher.MarshalAndPublish` 发送，因此 Publisher 的 topic 级编码器与发布中间件照常生效。
 - 同一 Topic 的事件按 Topic 的 FIFO 顺序转发；失败只能在 `WithPublishError` 或日志中观测，**不能回传给 `Topic.Publish` 调用方**（`Publish` 无返回值且不等待 handler）。
-- 只在装配期订阅；Emitter 封口后的 `Topic.Subscribe` 是 no-op。`igniti.Run` 的 Closer 阶段先关闭 `Publishers` 再发布 `app.stopped`，所以把 `app.stopped` 转发到同一个 Publisher 必然得到 `messaging.ErrClosed`；只桥自定义 Topic，不建议转发框架生命周期 Topic。
+- 只在装配期订阅；Emitter 封口后的 `Topic.Subscribe` 是 no-op。`igniti.Run` 在所有 Closer 完成后封口，再排空已接收的 Topic 投递；封口不是一个可转发的终态事件。只桥自定义 Topic，不建议转发框架生命周期 Topic。
 
 ### 13.2 messaging → Topic：`topicbridge.Handler`
 

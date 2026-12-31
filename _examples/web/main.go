@@ -83,9 +83,6 @@ func subscribeLifecycleLogs(em *igniti.Emitter, logger *slog.Logger) {
 	em.AppClosing().Subscribe(func(ctx context.Context, _ igniti.AppClosingEvent) {
 		log(ctx, em.AppClosing().Kind(), "", nil)
 	})
-	em.AppStopped().Subscribe(func(ctx context.Context, ev igniti.AppStoppedEvent) {
-		log(ctx, em.AppStopped().Kind(), "", ev.Err)
-	})
 }
 
 func main() {

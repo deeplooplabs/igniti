@@ -210,52 +210,65 @@ func TestAsyncTopicPublishesToWorkerInFIFOOrder(t *testing.T) {
 	topic.settle()
 }
 
-func TestAppStoppedWaitsForPriorAsyncEventsAndWorkers(t *testing.T) {
+func TestEmitterSealSignalUnblocksAsyncHandlersBeforeSettling(t *testing.T) {
 	em := quietEmitter()
+	t.Cleanup(em.closeAndSettle)
+	select {
+	case <-em.Sealed():
+		t.Fatal("new Emitter is already sealed")
+	default:
+	}
 	topic, err := NewTopic[int](em, "test.async_shutdown", WithAsyncDelivery())
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered, release := make(chan struct{}), make(chan struct{})
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	entered := make(chan struct{})
 	var handled atomic.Int64
 	topic.Subscribe(func(context.Context, int) {
 		close(entered)
-		<-release
+		<-em.Sealed()
 		handled.Add(1)
 	})
 	topic.Publish(context.Background(), 1)
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("async handler did not start")
+	}
 
-	appStoppedDelivered := make(chan struct{})
-	em.AppStopped().Subscribe(func(context.Context, AppStoppedEvent) { close(appStoppedDelivered) })
-	stopped := make(chan struct{})
-	go func() { em.appStopped(context.Background(), nil); close(stopped) }()
+	settled := make(chan struct{})
+	go func() { em.closeAndSettle(); close(settled) }()
 	select {
-	case <-appStoppedDelivered:
-		t.Fatal("AppStopped event overtook an already-admitted async event")
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-appStoppedDelivered:
+	case <-em.Sealed():
 	case <-time.After(time.Second):
-		t.Fatal("AppStopped event was not delivered after the async handler returned")
+		t.Fatal("Emitter did not signal that it was sealed")
 	}
 	select {
-	case <-stopped:
+	case <-settled:
 	case <-time.After(time.Second):
-		t.Fatal("AppStopped did not finish after the async handler returned")
+		t.Fatal("Emitter did not settle after the async handler observed the seal")
 	}
+
 	topic.Publish(context.Background(), 2)
 	if got := handled.Load(); got != 1 {
 		t.Fatalf("event published after Emitter seal was delivered: handled=%d", got)
+	}
+}
+
+func TestSubscribeAfterEmitterSealIsNoop(t *testing.T) {
+	em := quietEmitter()
+	topic, err := NewTopic[int](em, "test.sealed_subscribe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	em.closeAndSettle()
+	topic.Subscribe(func(context.Context, int) {})
+
+	topic.mu.Lock()
+	got := len(topic.subs)
+	topic.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("subscribers after Emitter seal = %d, want 0", got)
 	}
 }
 
@@ -475,7 +488,6 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 	recordKind(em.UnitDownInvoking(), &kinds)
 	recordKind(em.UnitDownInvoked(), &kinds)
 	recordKind(em.AppClosing(), &kinds)
-	recordKind(em.AppStopped(), &kinds)
 	custom, err := NewTopic[ping](em, "test.custom")
 	if err != nil {
 		t.Fatal(err)
@@ -494,10 +506,10 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 	em.unitDownInvoking(ctx, "db")
 	em.unitDownInvoked(ctx, "db", errors.New("shutdown failed"))
 	em.appClosing(ctx)
-	em.appStopped(ctx, nil)
+	em.closeAndSettle()
 
 	want := []string{"app.starting", "unit.up_invoking", "unit.up_invoked", "test.custom", "app.draining", "app.stopping",
-		"unit.down_invoking", "unit.down_invoked", "app.closing", "app.stopped"}
+		"unit.down_invoking", "unit.down_invoked", "app.closing"}
 	if strings.Join(kinds, ",") != strings.Join(want, ",") {
 		t.Fatalf("kinds=%v", kinds)
 	}
@@ -505,7 +517,7 @@ func TestFrameworkTopicKindsLogsAndCustomTopics(t *testing.T) {
 		t.Fatalf("typed payload = %+v", upInvoked)
 	}
 	logWant := []string{"app.starting", "unit.up_invoking", "unit.up_invoked", "app.draining", "app.stopping",
-		"unit.down_invoking", "unit.down_invoked", "app.closing", "app.stopped"}
+		"unit.down_invoking", "unit.down_invoked", "app.closing"}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != len(logWant) {
 		t.Fatalf("got %d lifecycle logs, want %d: %q", len(lines), len(logWant), buf.String())

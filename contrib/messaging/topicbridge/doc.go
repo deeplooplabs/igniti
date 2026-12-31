@@ -19,8 +19,8 @@
 //
 // Forward subscribes before Run starts; the Topic accepts subscription only
 // while its Emitter is open, and subscribing to an already sealed Emitter is a
-// no-op. Emitter sealing happens when app.stopped is published, after closers
-// (including *messaging.Publishers) have already run, so app.stopped cannot be
-// forwarded to a Publisher closed by Run. Prefer bridging custom Topics rather
-// than framework lifecycle Topics.
+// no-op. Run seals the Emitter after closers (including *messaging.Publishers)
+// finish, then drains already-admitted Topic deliveries. Sealing is a signal,
+// not a final lifecycle Topic event. Prefer bridging custom Topics rather than
+// framework lifecycle Topics.
 package topicbridge

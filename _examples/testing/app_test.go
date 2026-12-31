@@ -154,8 +154,8 @@ func TestPostShutdownOrderWithExplicitCtx(t *testing.T) {
 	}
 
 	kinds := evRec.Kinds()
-	if len(kinds) == 0 || kinds[len(kinds)-1] != em.AppStopped().Kind() {
-		t.Fatalf("last event must be app.stopped, got kinds: %v", kinds)
+	if len(kinds) == 0 || kinds[len(kinds)-1] != em.AppClosing().Kind() {
+		t.Fatalf("last event must be app.closing, got kinds: %v", kinds)
 	}
 }
 

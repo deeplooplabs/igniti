@@ -2,9 +2,11 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/deeplooplabs/igniti"
+	"go.opentelemetry.io/otel/codes"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -12,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-func TestObserveLifecycleRecordsRunSpanAndMetrics(t *testing.T) {
+func TestObserveLifecycleRecordsActiveSpanAndMetrics(t *testing.T) {
 	ctx := context.Background()
 	spanExporter := tracetest.NewInMemoryExporter()
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spanExporter))
@@ -35,9 +37,10 @@ func TestObserveLifecycleRecordsRunSpanAndMetrics(t *testing.T) {
 		t.Fatalf("ObserveLifecycle() error = %v", err)
 	}
 
-	unit := igniti.UnitFunc(func(context.Context) error { return nil })
-	if err := igniti.Run(ctx, []igniti.Unit{unit}, igniti.WithEmitter(em)); err != nil {
-		t.Fatalf("Run() error = %v", err)
+	unitErr := errors.New("unit failed")
+	unit := igniti.UnitFunc(func(context.Context) error { return unitErr })
+	if err := igniti.Run(ctx, []igniti.Unit{unit}, igniti.WithEmitter(em)); !errors.Is(err, unitErr) {
+		t.Fatalf("Run() error = %v, want wrapped %v", err, unitErr)
 	}
 	if err := tracerProvider.ForceFlush(ctx); err != nil {
 		t.Fatalf("TracerProvider.ForceFlush() error = %v", err)
@@ -47,10 +50,13 @@ func TestObserveLifecycleRecordsRunSpanAndMetrics(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("exported spans = %d, want 1", len(spans))
 	}
-	if spans[0].Name != "igniti.run" {
-		t.Errorf("span name = %q, want igniti.run", spans[0].Name)
+	if spans[0].Name != "igniti.app.active" {
+		t.Errorf("span name = %q, want igniti.app.active", spans[0].Name)
 	}
-	if got, want := len(spans[0].Events), 9; got != want {
+	if spans[0].Status.Code != codes.Unset {
+		t.Errorf("active span status = %v, want Unset because lifecycle observation has no final Run result", spans[0].Status.Code)
+	}
+	if got, want := len(spans[0].Events), 8; got != want {
 		t.Errorf("lifecycle span events = %d, want %d", got, want)
 	}
 
@@ -71,10 +77,10 @@ func TestObserveLifecycleRecordsRunSpanAndMetrics(t *testing.T) {
 				for _, point := range sum.DataPoints {
 					eventCount += point.Value
 				}
-			case "igniti.app.run.duration":
+			case "igniti.app.active.duration":
 				histogram, ok := m.Data.(metricdata.Histogram[float64])
 				if !ok {
-					t.Fatalf("run duration metric data has type %T, want Histogram[float64]", m.Data)
+					t.Fatalf("active duration metric data has type %T, want Histogram[float64]", m.Data)
 				}
 				for _, point := range histogram.DataPoints {
 					durationCount += point.Count
@@ -82,11 +88,11 @@ func TestObserveLifecycleRecordsRunSpanAndMetrics(t *testing.T) {
 			}
 		}
 	}
-	if eventCount != 9 {
-		t.Errorf("lifecycle event metric count = %d, want 9", eventCount)
+	if eventCount != 8 {
+		t.Errorf("lifecycle event metric count = %d, want 8", eventCount)
 	}
 	if durationCount != 1 {
-		t.Errorf("run duration observations = %d, want 1", durationCount)
+		t.Errorf("active duration observations = %d, want 1", durationCount)
 	}
 }
 

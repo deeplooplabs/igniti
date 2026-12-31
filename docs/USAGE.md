@@ -160,7 +160,7 @@ The `Up` context carries parent values but is detached from the parent's cancell
 
 Lifecycle events are logged through the configured logger by default. To subscribe to lifecycle events or add typed application events, create an `igniti.Emitter`, subscribe before `Run`, and pass it with `igniti.WithEmitter`. An emitter belongs to one `Run` and can be adopted only once.
 
-For OpenTelemetry, install `contrib/telemetry` and only the adapters the service uses. Configure providers explicitly, connect them to instrumentation, and close the providers after `Run` returns so the final `app.stopped` event can be exported. See the [telemetry guide](../contrib/telemetry/README.md) and [observability example](../_examples/observability/README.md).
+For OpenTelemetry, install `contrib/telemetry` and only the adapters the service uses. Configure providers explicitly, connect them to instrumentation, and close the providers after `Run` returns so lifecycle event handlers have finished before provider shutdown. See the [telemetry guide](../contrib/telemetry/README.md) and [observability example](../_examples/observability/README.md).
 
 ## 7. Test a service without real signals or sleeps
 

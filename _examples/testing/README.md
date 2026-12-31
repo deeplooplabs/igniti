@@ -23,7 +23,7 @@ go test -v -race ./...   # 重点
 
 - `ignititest.Run(t, fn)`：起一个受控 goroutine 跑 `fn(ctx)`，测试结束自动 `cancel()` 并在 30s 内等 `fn` 退出，非 nil / panic / 超时就报错。
 - `ignititest.Logger(t)`：返回绑定到 `testing.TB` 的 `*slog.Logger`（Debug 级别），配合 `WithLogger` 使用。
-- 生命周期断言：先建 `em := igniti.NewEmitter()` 和 `rec := ignititest.RecordLifecycle(em)`，再把 `igniti.WithEmitter(em)` 传给 `Run`；`Wait(t, timeout, n)` 等至少 `n` 条事件，`Kinds()` 返回 Topic 名序列，`ignititest.Of(rec, em.UnitUpInvoking())` 返回带类型载荷。`app.stopped` 后 emitter 封口，迟到事件不会污染断言。自定义 Topic 用 `ignititest.Record(rec, topic)` 与 `ignititest.Of(rec, topic)`。
+- 生命周期断言：先建 `em := igniti.NewEmitter()` 和 `rec := ignititest.RecordLifecycle(em)`，再把 `igniti.WithEmitter(em)` 传给 `Run`；`Wait(t, timeout, n)` 等至少 `n` 条事件，`Kinds()` 返回 Topic 名序列，`ignititest.Of(rec, em.UnitUpInvoking())` 返回带类型载荷。closers 完成后 `em.Sealed()` 关闭，表示不再接收新事件；`Run` 返回前会排空此前已接收事件的 handlers。自定义 Topic 用 `ignititest.Record(rec, topic)` 与 `ignititest.Of(rec, topic)`。
 
 ### 信号隔离
 

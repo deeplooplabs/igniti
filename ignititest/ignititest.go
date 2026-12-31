@@ -98,7 +98,7 @@ func Record[T any](r *Recorder, t *igniti.Topic[T]) {
 	t.Subscribe(func(_ context.Context, ev T) { r.add(t, t.Kind(), ev) })
 }
 
-// RecordLifecycle 订阅并记录 em 的全部 9 种框架事件。em 必须与传给 Run 的 Emitter 是同一个实例。
+// RecordLifecycle 订阅并记录 em 的全部 8 种框架事件。em 必须与传给 Run 的 Emitter 是同一个实例。
 func RecordLifecycle(em *igniti.Emitter) *Recorder {
 	r := Events()
 	if em == nil {
@@ -112,7 +112,6 @@ func RecordLifecycle(em *igniti.Emitter) *Recorder {
 	Record(r, em.UnitDownInvoking())
 	Record(r, em.UnitDownInvoked())
 	Record(r, em.AppClosing())
-	Record(r, em.AppStopped())
 	return r
 }
 

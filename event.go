@@ -26,15 +26,6 @@ type AppStoppingEvent struct{ Time time.Time }
 // AppClosingEvent 表示停止阶段已结束，开始按 LIFO 关闭资源。
 type AppClosingEvent struct{ Time time.Time }
 
-// AppStoppedEvent 表示应用收尾全部完成、Run 即将返回：所有 unit 的 Down 已结束等待
-// （返回或预算到期被放弃），Closer 已按 LIFO 处理完，Err 是聚合结果，与 Run 的返回值相同。
-// 它只表示框架已到达终态，不承诺正常退出（启动失败等异常路径同样会走到这里）。
-// 这是能收到的最后一个事件；它入队后 Emitter 封口，之后的发布一律丢弃。
-type AppStoppedEvent struct {
-	Time time.Time
-	Err  error
-}
-
 // UnitUpInvokingEvent 表示框架即将调用该 unit 的 Up（按 units 顺序同步发出，Up 尚未执行）。
 type UnitUpInvokingEvent struct {
 	Time time.Time
@@ -135,22 +126,21 @@ func (t *Topic[T]) Kind() string {
 }
 
 // Subscribe 在 Topic 上登记 h。可重复订阅；同一事件的 handlers 并行执行。
-// 回调拿到发布该事件时传入的 ctx；t 或 h 为 nil 时忽略。
+// 回调拿到发布该事件时传入的 ctx；t、Emitter 或 h 为 nil，或 Emitter 已封口时忽略。
 // 发布时会取得订阅者快照，因此在回调内新增的订阅只接收后续发布。
 func (t *Topic[T]) Subscribe(h func(context.Context, T)) {
 	if t == nil || t.em == nil || h == nil {
 		return
 	}
 	em := t.em
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	em.mu.Lock()
-	closed := em.closed
-	em.mu.Unlock()
-	if closed {
+	defer em.mu.Unlock()
+	if em.closed {
 		return
 	}
-	t.mu.Lock()
 	t.subs = append(t.subs, h)
-	t.mu.Unlock()
 }
 
 // Publish 向 Topic 绑定的 Emitter 发布 ev，ctx 原样交给本次事件的全部回调。
@@ -159,7 +149,8 @@ func (t *Topic[T]) Subscribe(h func(context.Context, T)) {
 //
 // 默认同步投递：Topic 空闲时等本事件的所有 handler 完成后返回；若该 Topic 正在投递，
 // 则只入队并立即返回，由该 Topic 的投递者按 FIFO 继续处理。WithAsyncDelivery 下始终入队到
-// Topic 自己的 worker 并立即返回。不同 Topic 的队列与投递互不阻塞。
+// Topic 自己的 worker 并立即返回。不同 Topic 的队列与投递彼此独立；回调若显式调用另一 Topic 的
+// Publish，仍按该次调用语义等待。
 // 框架生命周期 Topic 只能由框架发布；外部调用其 Publish 会 panic。
 func (t *Topic[T]) Publish(ctx context.Context, ev T) {
 	if t == nil || t.em == nil {
@@ -171,7 +162,7 @@ func (t *Topic[T]) Publish(ctx context.Context, ev T) {
 	if ctx == nil {
 		panic("igniti: Topic.Publish requires a non-nil context")
 	}
-	publish(t.em, t, nil, false, ctx, func(time.Time) T { return ev })
+	publish(t.em, t, nil, ctx, func(time.Time) T { return ev })
 }
 
 // Emitter 是一个 Run 的事件作用域：生命周期 Topic 和自定义 Topic 各自拥有独立队列与投递状态。
@@ -188,20 +179,20 @@ type Emitter struct {
 	topicUnitDownInvoking *Topic[UnitDownInvokingEvent]
 	topicUnitDownInvoked  *Topic[UnitDownInvokedEvent]
 	topicAppClosing       *Topic[AppClosingEvent]
-	topicAppStopped       *Topic[AppStoppedEvent]
 
 	mu               sync.Mutex // 只保护 Emitter 级状态；不持锁执行日志或回调
 	topics           []topicSettler
 	activePublishers int
 	publishersIdle   chan struct{}
-	closed           bool // AppStopped 入队后封口
+	sealed           chan struct{} // 关闭时表示不再接收新事件，不代表既有 handler 已排空
+	closed           bool
 	used             bool // 已被某次 Run 接手
 }
 
-// NewEmitter 创建一个事件作用域和它自己的 9 条生命周期通道。
+// NewEmitter 创建一个事件作用域和它自己的 8 条生命周期通道。
 // 不交给 Run 也可用于单独的自定义事件；默认 logger 为 slog.Default()。
 func NewEmitter() *Emitter {
-	em := &Emitter{}
+	em := &Emitter{sealed: make(chan struct{})}
 	em.logger.Store(slog.Default())
 	em.topicAppStarting = newLifecycleTopic[AppStartingEvent](em, "app.starting")
 	em.topicUnitUpInvoking = newLifecycleTopic[UnitUpInvokingEvent](em, "unit.up_invoking")
@@ -211,7 +202,6 @@ func NewEmitter() *Emitter {
 	em.topicUnitDownInvoking = newLifecycleTopic[UnitDownInvokingEvent](em, "unit.down_invoking")
 	em.topicUnitDownInvoked = newLifecycleTopic[UnitDownInvokedEvent](em, "unit.down_invoked")
 	em.topicAppClosing = newLifecycleTopic[AppClosingEvent](em, "app.closing")
-	em.topicAppStopped = newLifecycleTopic[AppStoppedEvent](em, "app.stopped")
 	return em
 }
 
@@ -245,8 +235,11 @@ func (em *Emitter) UnitDownInvoked() *Topic[UnitDownInvokedEvent] { return em.to
 // AppClosing 返回此 Emitter 的 app.closing 通道。
 func (em *Emitter) AppClosing() *Topic[AppClosingEvent] { return em.topicAppClosing }
 
-// AppStopped 返回此 Emitter 的 app.stopped 通道。
-func (em *Emitter) AppStopped() *Topic[AppStoppedEvent] { return em.topicAppStopped }
+// Sealed 返回一个在 Run 停止接收新事件时关闭的 channel。
+// 它在 closers 完成后、等待已接收事件的 handlers 排空前关闭；已准入的 Publish 仍可能在信号后入队。
+// 收到信号不表示 Run 已返回，也不表示其他 Topic 的 handlers 已完成。不要在 Run 同步等待的 handler 中等待此信号，
+// 否则 Run 无法到达封口阶段。未进入 Run 收尾阶段的 Emitter 不会关闭此 channel。
+func (em *Emitter) Sealed() <-chan struct{} { return em.sealed }
 
 // adopt 让 Run 接手 Emitter、更新日志出口。同一个 Emitter 只能被 Run 接手一次。
 func (em *Emitter) adopt(logger *slog.Logger) error {
@@ -276,25 +269,17 @@ func (t *Topic[T]) dispatch(p pending[T]) {
 	wg.Wait()
 }
 
-// beginPublish admits an event. AppStopped seals new publications, then waits for admitted events
-// to finish before its own event is enqueued, preserving its terminal ordering across Topics.
-func (em *Emitter) beginPublish(seal bool) bool {
+// beginPublish admits an event unless Run has sealed the Emitter.
+func (em *Emitter) beginPublish() bool {
 	em.mu.Lock()
+	defer em.mu.Unlock()
 	if em.closed {
-		em.mu.Unlock()
 		return false
-	}
-	if seal {
-		em.closed = true
-		em.mu.Unlock()
-		em.settle()
-		em.mu.Lock()
 	}
 	if em.activePublishers == 0 {
 		em.publishersIdle = make(chan struct{})
 	}
 	em.activePublishers++
-	em.mu.Unlock()
 	return true
 }
 
@@ -308,9 +293,9 @@ func (em *Emitter) endPublish() {
 	em.mu.Unlock()
 }
 
-// publish admission/封口由 Emitter 协调；队列、日志顺序和投递状态归对应 Topic 所有。
-func publish[T any](em *Emitter, t *Topic[T], log func(), seal bool, ctx context.Context, makeEvent func(time.Time) T) {
-	if em == nil || t == nil || !em.beginPublish(seal) {
+// publish admission由 Emitter 协调；队列、日志顺序和投递状态归对应 Topic 所有。
+func publish[T any](em *Emitter, t *Topic[T], log func(), ctx context.Context, makeEvent func(time.Time) T) {
+	if em == nil || t == nil || !em.beginPublish() {
 		return
 	}
 	defer em.endPublish()
@@ -403,7 +388,7 @@ func (t *Topic[T]) settle() {
 	}
 }
 
-// settle waits for admitted publications and all Topic deliveries after AppStopped seals the Emitter.
+// settle waits for admitted publications and all Topic deliveries after Run seals the Emitter.
 func (em *Emitter) settle() {
 	for {
 		em.mu.Lock()
@@ -440,50 +425,55 @@ func (em *Emitter) out() *slog.Logger {
 // —— 框架生命周期发布：Run 是唯一调用方，所有事件都传同一个 run-scoped eventCtx ——
 
 func (em *Emitter) appStarting(ctx context.Context) {
-	publish(em, em.topicAppStarting, func() { em.log(em.topicAppStarting.kind, "", nil) }, false, ctx,
+	publish(em, em.topicAppStarting, func() { em.log(em.topicAppStarting.kind, "", nil) }, ctx,
 		func(at time.Time) AppStartingEvent { return AppStartingEvent{Time: at} })
 }
 
 func (em *Emitter) unitUpInvoking(ctx context.Context, unit string) {
-	publish(em, em.topicUnitUpInvoking, func() { em.log(em.topicUnitUpInvoking.kind, unit, nil) }, false, ctx,
+	publish(em, em.topicUnitUpInvoking, func() { em.log(em.topicUnitUpInvoking.kind, unit, nil) }, ctx,
 		func(at time.Time) UnitUpInvokingEvent { return UnitUpInvokingEvent{Time: at, Unit: unit} })
 }
 
 func (em *Emitter) unitUpInvoked(ctx context.Context, unit string, err error) {
-	publish(em, em.topicUnitUpInvoked, func() { em.log(em.topicUnitUpInvoked.kind, unit, err) }, false, ctx,
+	publish(em, em.topicUnitUpInvoked, func() { em.log(em.topicUnitUpInvoked.kind, unit, err) }, ctx,
 		func(at time.Time) UnitUpInvokedEvent { return UnitUpInvokedEvent{Time: at, Unit: unit, Err: err} })
 }
 
 func (em *Emitter) appDraining(ctx context.Context) {
-	publish(em, em.topicAppDraining, func() { em.log(em.topicAppDraining.kind, "", nil) }, false, ctx,
+	publish(em, em.topicAppDraining, func() { em.log(em.topicAppDraining.kind, "", nil) }, ctx,
 		func(at time.Time) AppDrainingEvent { return AppDrainingEvent{Time: at} })
 }
 
 func (em *Emitter) appStopping(ctx context.Context) {
-	publish(em, em.topicAppStopping, func() { em.log(em.topicAppStopping.kind, "", nil) }, false, ctx,
+	publish(em, em.topicAppStopping, func() { em.log(em.topicAppStopping.kind, "", nil) }, ctx,
 		func(at time.Time) AppStoppingEvent { return AppStoppingEvent{Time: at} })
 }
 
 func (em *Emitter) unitDownInvoking(ctx context.Context, unit string) {
-	publish(em, em.topicUnitDownInvoking, func() { em.log(em.topicUnitDownInvoking.kind, unit, nil) }, false, ctx,
+	publish(em, em.topicUnitDownInvoking, func() { em.log(em.topicUnitDownInvoking.kind, unit, nil) }, ctx,
 		func(at time.Time) UnitDownInvokingEvent { return UnitDownInvokingEvent{Time: at, Unit: unit} })
 }
 
 func (em *Emitter) unitDownInvoked(ctx context.Context, unit string, err error) {
-	publish(em, em.topicUnitDownInvoked, func() { em.log(em.topicUnitDownInvoked.kind, unit, err) }, false, ctx,
+	publish(em, em.topicUnitDownInvoked, func() { em.log(em.topicUnitDownInvoked.kind, unit, err) }, ctx,
 		func(at time.Time) UnitDownInvokedEvent {
 			return UnitDownInvokedEvent{Time: at, Unit: unit, Err: err}
 		})
 }
 
 func (em *Emitter) appClosing(ctx context.Context) {
-	publish(em, em.topicAppClosing, func() { em.log(em.topicAppClosing.kind, "", nil) }, false, ctx,
+	publish(em, em.topicAppClosing, func() { em.log(em.topicAppClosing.kind, "", nil) }, ctx,
 		func(at time.Time) AppClosingEvent { return AppClosingEvent{Time: at} })
 }
 
-func (em *Emitter) appStopped(ctx context.Context, err error) {
-	publish(em, em.topicAppStopped, func() { em.log(em.topicAppStopped.kind, "", err) }, true, ctx,
-		func(at time.Time) AppStoppedEvent { return AppStoppedEvent{Time: at, Err: err} })
+// closeAndSettle seals the Emitter, then waits for admitted publications and all Topic deliveries.
+func (em *Emitter) closeAndSettle() {
+	em.mu.Lock()
+	if !em.closed {
+		em.closed = true
+		close(em.sealed)
+	}
+	em.mu.Unlock()
 	em.settle()
 }
 
