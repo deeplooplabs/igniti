@@ -99,7 +99,7 @@ Client resilience is strictly opt-in: retries and circuit breakers are off unles
 
 ## Examples
 
-The [`_examples/`](_examples/) directory contains nine standalone, runnable Go modules:
+The [`_examples/`](_examples/) directory contains ten standalone, runnable Go modules:
 
 | Example | What it covers |
 |---|---|
@@ -107,6 +107,7 @@ The [`_examples/`](_examples/) directory contains nine standalone, runnable Go m
 | [`lifecycle`](_examples/lifecycle/) | Unit completion, failure handling, and shutdown behavior |
 | [`messaging`](_examples/messaging/) | In-memory messaging, retries, dead-letter handling, and ordering |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka producer/consumer integration and offset handling |
+| [`production`](_examples/production/) | Golden-path service: DDD/Clean layering with Wire-generated wiring; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
 | [`schedule`](_examples/schedule/) | Scheduled work and deterministic clock-based tests |
 | [`ha`](_examples/ha/) | Service registration and leader-election patterns |
 | [`grpc`](_examples/grpc/) | gRPC server lifecycle, graceful stop, and opt-in client resilience |

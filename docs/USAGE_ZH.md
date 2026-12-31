@@ -131,6 +131,8 @@ func run(
 
 `web.Chain` 中第一个 middleware 是最外层。不要给流式响应、SSE 或 WebSocket handler 套 `web.Timeout`；该工具会缓冲响应。listener 上的 `defer` 仅用于提前返回兜底；正常运行时由 HTTP Unit 负责关闭 server。
 
+这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `igniti` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`production` 示例](../_examples/production/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，units、探针与 closers 仍在装配点显式列出。
+
 ### 健康检查与探针
 
 用 `Health.Register` 显式注册检查，再通过 `igniti.WithHealth` 把同一个注册表交给 `Run`。`Run` 会将状态从 `Starting` 推进为 `Running`，并在关停期间推进到 `Draining`。`web.MountHealth` 会挂载：
@@ -222,4 +224,5 @@ func TestService(t *testing.T) {
 - 阅读[核心设计](DESIGN.md)，了解精确的生命周期与取消契约。
 - 阅读[配置指南](CONFIG.md)，了解 `contrib/config`。
 - 阅读[消息模型](MESSAGING.md)，了解 Publisher、Subscription、重试与 Kafka 模式。
+- 查看[生产形态示例](../_examples/production/README.md)，了解按 DDD/Clean 分层、由 Wire 生成装配代码的 HTTP + PostgreSQL + Kafka 完整服务。
 - 修改本仓库前阅读[贡献与开发指南](../CONTRIBUTING_ZH.md)。

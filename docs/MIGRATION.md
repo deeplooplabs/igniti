@@ -226,14 +226,27 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 
 ## 4. Wire 集成：Wire 只造依赖，装配用普通 Go 写
 
+注入器除了 units，还要把装配点要用的句柄（探针的检查对象、closers）交出来——它们必须与 units 出自同一张依赖图，否则装配点只能另建一份，探针查到的就不是服务在用的那个连接：
+
 ```go
 // wire.go
 //go:build wireinject
 
-func BuildUnits(cfg AppConfig, logger *slog.Logger) ([]igniti.Unit, func(), error) {
+// deps 是注入器的产物：units，以及装配点要用的句柄。
+type deps struct {
+	units  []igniti.Unit
+	health *igniti.Health
+	db     *sql.DB
+	reg    *registry.Registrar
+	pm     *messaging.Publishers
+}
+
+func build(ctx context.Context, cfg AppConfig, logger *slog.Logger) (*deps, func(), error) {
 	wire.Build(
+		igniti.NewHealth, // 空的检查注册表；检查项在装配点显式 Register
 		provideDB, provideBus, provideListener, provideHTTPServer, provideRegistrar, provideSubscription,
 		newUnits, // 普通 provider：接收上面造好的依赖，显式列出 units
+		wire.Struct(new(deps), "*"), // 装配点要用的句柄；其余依赖只存在于图里
 	)
 	return nil, nil, nil
 }
@@ -261,23 +274,33 @@ func run(ctx context.Context) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
-	units, cleanup, err := BuildUnits(cfg, logger)
+	d, cleanup, err := build(ctx, cfg, logger)
 	if err != nil {
 		return err
 	}
-	defer cleanup() // Wire 的 cleanup 顺序天然 LIFO，与 Closer 栈一致
+	defer cleanup() // Wire 的 cleanup 顺序天然 LIFO，在 igniti.Run 返回之后执行
 
-	h := igniti.NewHealth()
-	h.Register("postgres", db.PingContext) // 跨切面：探针、摘流、资源都在装配点，不进 Wire 图
+	// 跨切面：探针、摘流、资源都在装配点显式列出，不进 Wire 图。
+	if err := d.health.Register("postgres", d.db.PingContext); err != nil {
+		return err
+	}
 
-	return igniti.Run(ctx, units,
+	return igniti.Run(ctx, d.units,
 		igniti.WithLogger(logger),
-		igniti.WithHealth(h),
-		igniti.WithDrain(reg.Deregister),
-		igniti.WithClosers(pm), // 若使用 kafka.Broker 与 Publishers：写 WithClosers(broker, pm)（LIFO 先关 pm 后关 broker）
+		igniti.WithSignals(os.Interrupt, syscall.SIGTERM),
+		igniti.WithHealth(d.health),
+		igniti.WithDrain(d.reg.Deregister),
+		igniti.WithClosers(d.pm), // kafka.Broker 与 Publishers 同时使用时写 WithClosers(broker, pm)（LIFO 先关 pm 后关 broker）
 	)
 }
 ```
+
+两点工程细节：
+
+- wire 以 `tool` 指令声明在示例的 `go.mod` 里，用 `go tool wire ./...` 重新生成，生成物要提交。不要用 `go generate`：Wire 写进生成物的指令带 `-mod=mod`，在 go.work 下会报错。
+- 只有一个 `func()` cleanup、又想让它进关停阶段的资源，用 `contrib/builtin/wire` 的 `NewCleanup` 包成幂等 closer；资源本身就是带 ctx 的 `Closer` 时直接登记它。
+
+完整可运行的版本（DDD/Clean 分层 + Wire 装配 + PostgreSQL outbox + Kafka）见 [`_examples/production`](../_examples/production/README.md)。
 
 **为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。igniti 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。
 
