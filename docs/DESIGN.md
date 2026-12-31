@@ -467,9 +467,10 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
 ├─ go.work             本地多模块联调工作区（use + 按版本的 replace；不进任何 go.mod）
 ├─ scripts/            test.sh：逐 module 跑测试（globstar 自动发现所有 go.mod，校验 go.work use 覆盖）；
 │                      kafka-it.sh：真实 Kafka 集成测试；doc-check.sh：文档标识符核对
-├─ _examples/          常见场景示例：web/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/ testing/
-│                      每个子目录各自独立 go.mod（module path == 目录路径，只 require 自己用到的模块）；
-│                      _ 前缀使根 module ./... 天然忽略它们，scripts/test.sh 自动发现并逐模块测试
+├─ _examples/          常见场景示例：web/ lifecycle/ messaging/ messaging-kafka/ schedule/ ha/ grpc/
+│                      observability/ production/ testing/（10 个；每个子目录各自独立 go.mod，
+│                      module path == 目录路径，只 require 自己用到的模块；
+│                      _ 前缀使根 module ./... 天然忽略它们，scripts/test.sh 自动发现并逐模块测试）
 └─ contrib/
    ├─ builtin/       module github.com/deeplooplabs/igniti/contrib/builtin（核心扩展 module）
    │  │                require：仅核心 igniti（零第三方）
@@ -477,36 +478,49 @@ igniti/                module github.com/deeplooplabs/igniti（核心 + ignitite
    │  ├─ health/       Readiness / Liveness handler（import 核心）   ├ 同属核心扩展 module
    │  ├─ ordered/      顺序启动组合子（不 import 核心）              │
    │  ├─ debug/        pprof + /loglevel（slog.LevelVar）+ /version   │
-   │  ├─ log/          slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心；zap / zerolog 后端在独立 module log-zap / log-zerolog）
+   │  ├─ log/          slog 接线：Config/NewHandler + Flushable/Closer + 请求级 attrs（零第三方、不 import 核心；zap / zerolog 后端在独立 module log/zap、log/zerolog）
    │  ├─ wire/         Cleanup 幂等关闭适配器（不 import 核心）       │
    │  └─ clock/        时间接缝 Clock + 公开 Fake（不 import 核心）   ┘
    ├─ config/          独立 module（go.mod）：require yaml.v3
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
+   │  ├─ otel/          独立 module（go.mod）：require 本地 messaging + OTel（publish/subscribe 埋点中间件，显式 providers，不装全局）
+   │  ├─ kafka/         独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
    │  └─ topicbridge/   独立 module（go.mod）：require 本地核心 + messaging，`igniti.Topic` 与 messaging 的双向薄桥接（只做编解码与转发，不是可靠消息桥）
-   ├─ messaging-kafka/  独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
-   ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc）
-   ├─ log-zap/         独立 module（go.mod）：require 本地 builtin + go.uber.org/zap v1.28.0 + zap/exp v0.3.0
+   ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc，Server Unit：Down 先 GracefulStop、预算耗尽 Stop）
+   │  ├─ otel/          独立 module（go.mod）：require 本地 grpc + OTel（NewServerOption / NewDialOption，payload 不入 span）
+   │  └─ client/        同 module 子包（无新 go.mod）：opt-in unary 重试/熔断 interceptor（NewUnaryInterceptor + RetrySafe 双开关；
+   │                   默认仅重试 Unavailable、流式不重试、breaker 按一次逻辑调用计数；返回官方 interceptor 形状，不包 ClientConn）
+   ├─ log/zap/         独立 module（go.mod）：require 本地 builtin + go.uber.org/zap v1.28.0 + zap/exp v0.3.0
    │                   （package zap）官方 zapslog handler + Config 接线；zap/exp 把 zap 的测试依赖带进模块图，不进编译
-   ├─ log-zerolog/     独立 module（go.mod）：require 本地 builtin + rs/zerolog v1.35.1
+   ├─ log/zerolog/     独立 module（go.mod）：require 本地 builtin + rs/zerolog v1.35.1
    │                   （package zerolog）官方 SlogHandler + Config 接线
    │                   └─ 独立原因：第三方日志库不该进入 contrib/builtin 用户的模块图；两者都不 import 核心
    ├─ schedule/        独立 module（go.mod）：require robfig/cron/v3 + 本地 builtin 模块
    ├─ cluster/         独立 module（go.mod）：require 本地 builtin 模块（零第三方）
    ├─ registry/        独立 module（go.mod）：require 本地 builtin 模块（零第三方；内存 Backend/Discovery + endpoint 模型 + Resolver/Picker）
-   ├─ registry-redis/  独立 module（go.mod）：require 本地 registry + redis/go-redis/v9（package registryredis）
+   │  └─ redis/        独立 module（go.mod）：require 本地 registry + redis/go-redis/v9（package registryredis）
    │                   └─ 独立原因：重第三方客户端依赖 + 需要真实 Redis 的外部后端，不应进 registry 用户的模块图
    ├─ web/             独立 module（go.mod）：HTTP 日常件，中间件链 + JSON/Decode/Problem/Handle + NewServer + MountHealth
    │                   require 本地 builtin + 核心（零第三方）
-   │                   └─ 独立原因：web 开发的主要扩展，后续会引入更多依赖；单独成 module，这些依赖不进 contrib/builtin
+   │  ├─ otel/          独立 module（go.mod）：require 本地 web + OTel（server middleware / client transport 埋点，
+   │                   query 脱敏且仅在网络层前恢复原值）
+   │  └─ client/        同 module 子包（无新 go.mod）：克隆标准 *http.Client 的 opt-in 重试/熔断
+   │                   （WithRetry / WithCircuitBreaker；重试需 RetrySafe 双开关，body 须经 GetBody 可重放，
+   │                   默认仅重试网络错误与 502/503/504；不改调用方 client、不碰全局 transport）
+   │                   └─ 独立原因（web 整体）：web 开发的主要扩展，后续会引入更多依赖；单独成 module，这些依赖不进 contrib/builtin
    ├─ sql/            独立 module（go.mod）：require 空（不 import 核心），database/sql 的日常接线：
    │                   Config（driver + DSN + 连接池，零值 = 未设置）+ Open 返回标准 *sql.DB（不建立连接）
    │                   + OpenConnector 暴露底层 connector（手动装配：叠 otelsql 这类外层包装）
    │                   + 驱动层中间件（与 messaging 同构：六种调用形状各一对 XFunc / XMiddleware，经 Hook 的
    │                     六个字段挂进 WithHook，先传入者最外层；只拦数据面，池管理面透传，驱动可选接口透明）
    │                   + Logging 中间件（slog 慢查询 / 失败日志）
-   │                   └─ 独立原因：database/sql 的日常扩展方向；后续 tracing/metrics 等钩子会引第三方依赖；提前独立、不进 contrib/builtin（当前零第三方）
+   │  └─ otel/          独立 module（go.mod）：require 本地 sql + OTel（SQL 埋点 hook，不记 SQL 文本与参数）
+   │                   └─ 独立原因：database/sql 的日常扩展方向；埋点类钩子引第三方依赖，独立后不进 sql / contrib/builtin 用户的模块图
+   ├─ telemetry/       独立 module（go.mod）：require OTel SDK，显式装配 providers/propagator/OTLP exporter
+   │                   （telemetry.New → Telemetry.Close 排空；ObserveLifecycle 接入核心生命周期事件；不装全局、不读环境变量）
+   │  └─ slog/          同 module 子包（无新 go.mod）：trace/span 关联的 slog handler，并经 OTel Logs 导出
    └─ <未来按需新建>    有重型第三方依赖 / 需要真实外部服务的适配器各自独立 module：
-                       telemetry/（OTel SDK）、registry-<backend>/、cluster-<backend>/
+                       registry-<backend>/、cluster-<backend>/ 等
 ```
 
 **module 切分规则（4 条硬规矩）**：
