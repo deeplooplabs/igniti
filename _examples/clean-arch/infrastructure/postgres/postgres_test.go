@@ -12,45 +12,55 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/postgres"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/internal/testutil"
-	orbitsql "github.com/deeplooplabs/orbit/contrib/sql"
+	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
 )
 
-// 打开失败时必须自己收尾，并且不留下 cleanup 让 Wire 去调。
-func TestOpenFailsOutsideTheStack(t *testing.T) {
-	tests := map[string]struct {
-		cfg      orbitsql.Config
-		wantText string
-	}{
-		// 连接池都没建起来：contrib/sql 的配置校验拦下。
-		"invalid config": {orbitsql.Config{}, "driver"},
-		// 验证的只是“连不上就失败”：这个端口上没有数据库。
-		"unreachable": {
-			orbitsql.Config{Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/orbit?sslmode=disable"},
-			"postgres: ping:",
-		},
+// 打开与关闭连接池、启动期确认连通都是 sql starter 的事，适配器只取库、迁移。
+// 这个用例不需要后端：关掉启动期 Ping 后 starter 不建连接。库名没有配置时错误点名它。
+func TestOpenNamesTheDatabaseThatIsNotConfigured(t *testing.T) {
+	dbs := testutil.OpenDatabases(t, sqlstarter.Config{
+		"other": {Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/other?sslmode=disable"},
+	}, sqlstarter.WithoutPing())
+
+	db, err := postgres.Open(context.Background(), dbs)
+	if db != nil {
+		t.Error("postgres.Open returned a handle although the database is not configured")
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			db, cleanup, err := postgres.Open(context.Background(), tt.cfg)
-			if cleanup != nil || db != nil {
-				t.Errorf("Open returned (%v, cleanup) on failure, want nil", db)
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantText) {
-				t.Errorf("Open error = %v, want it to contain %q", err, tt.wantText)
-			}
-		})
+	want := `sqlstarter: database "main" is not configured (configured: other)`
+	if err == nil || err.Error() != want {
+		t.Errorf("Open error = %v, want %s", err, want)
 	}
 }
 
-// openStack 在 compose 栈里建一个本测试独占的数据库并打开它（启动期迁移在这里执行），
-// 测试结束时关闭连接池。
+// 迁移在启动期执行，连不上就当场失败（不等到第一个请求），错误带上 migrate 的出处。
+// 同样不需要后端：starter 不 Ping，由迁移去撞配置里那个没有数据库的端口。
+func TestOpenFailsWhenMigrationCannotRun(t *testing.T) {
+	dbs := testutil.OpenDatabases(t, sqlstarter.Config{
+		postgres.Database: {Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/orbit?sslmode=disable"},
+	}, sqlstarter.WithoutPing())
+
+	db, err := postgres.Open(context.Background(), dbs)
+	if db != nil {
+		t.Error("postgres.Open returned a handle although the migration failed")
+	}
+	if err == nil || !strings.Contains(err.Error(), "postgres: migrate") {
+		t.Errorf("Open error = %v, want the migrate failure of the unreachable database", err)
+	}
+}
+
+// openStack 在 compose 栈里建一个本测试独占的数据库，经 sql starter 打开它（启动期迁移在这里执行），
+// 测试结束时 starter 关闭连接池。
 func openStack(t *testing.T) *postgres.DB {
 	t.Helper()
-	db, cleanup, err := postgres.Open(context.Background(), testutil.Postgres(t))
+	return openDatabase(t, testutil.Postgres(t))
+}
+
+func openDatabase(t *testing.T, cfg sqlstarter.Database) *postgres.DB {
+	t.Helper()
+	db, err := postgres.Open(context.Background(), testutil.OpenDatabases(t, sqlstarter.Config{postgres.Database: cfg}))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(cleanup)
 	return db
 }
 
@@ -59,14 +69,10 @@ func openStack(t *testing.T) *postgres.DB {
 func TestOpenMigratesIdempotently(t *testing.T) {
 	cfg := testutil.Postgres(t)
 	for i := range 2 {
-		db, cleanup, err := postgres.Open(context.Background(), cfg)
-		if err != nil {
-			t.Fatalf("Open #%d: %v", i+1, err)
+		db := openDatabase(t, cfg)
+		if err := db.PingContext(context.Background()); err != nil {
+			t.Fatalf("ping the database after opening it %d times: %v", i+1, err)
 		}
-		if err := db.Ping(context.Background()); err != nil {
-			t.Fatalf("Ping after opening the database the %d. time: %v", i+1, err)
-		}
-		cleanup()
 	}
 }
 

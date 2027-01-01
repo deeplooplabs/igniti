@@ -91,7 +91,7 @@ func main() {
 | 核心 | `orbit`、`orbittest` |
 | 标准库优先的扩展 | `contrib/builtin`、`contrib/web`（含 `web/client`：opt-in 重试/熔断的 HTTP 客户端）、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
 | 可选集成 | `contrib/config`、`contrib/grpc`（含 `grpc/client`：opt-in 的 unary 重试/熔断 interceptor）、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
-| 装配层 | `contrib/start`（`Bootstrap` 与 starter 契约）、`contrib/web/starter`、`contrib/sql/starter`；应用只声明要用哪些 starter，绝不隐式生效 |
+| 装配层 | `contrib/start`（`Bootstrap` 与 starter 契约）、`contrib/web/starter`、`contrib/sql/starter`、`contrib/messaging/kafka/starter`；应用只声明要用哪些 starter，绝不隐式生效 |
 | OpenTelemetry | `contrib/telemetry`、`contrib/web/otel`、`contrib/grpc/otel`、`contrib/sql/otel`、`contrib/messaging/otel`；`contrib/telemetry/slog` 是 telemetry 模块中的包 |
 
 装配层是"手工写装配代码"之外的可选替代，不是容器，也不是凌驾于 `orbit.Run` 之上的框架：应用只声明要用哪些 starter，装配层按类型找到各自的配置段并代为构造，`Bootstrap` 再把 unit、健康检查和 closer 交给 `orbit.Run`。它可以与 [Wire](https://github.com/google/wire) 配合，而 orbit 自己不 import Wire。
@@ -110,7 +110,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 | [`lifecycle`](_examples/lifecycle/) | Unit 自然完成、失败处理与关停行为 |
 | [`messaging`](_examples/messaging/) | 内存消息、重试、死信处理与顺序控制 |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka 生产消费与位点处理 |
-| [`clean-arch`](_examples/clean-arch/) | 生产形态 Golden Path：DDD/Clean 分层 + Wire 依赖注入；HTTP API、PostgreSQL 事务性 outbox、Kafka 消费 |
+| [`clean-arch`](_examples/clean-arch/) | 生产形态 Golden Path：DDD/Clean 分层 + 装配层（`Bootstrap` 进 Wire 依赖图）；HTTP API、PostgreSQL 事务性 outbox、Kafka 消费 |
 | [`start`](_examples/start/) | 装配层：日志、探针、HTTP、具名数据库连接池的 starter，手工装配与 `Bootstrap` 进 Wire 图两种形态 |
 | [`schedule`](_examples/schedule/) | 定时任务与基于可控时钟的确定性测试 |
 | [`ha`](_examples/ha/) | 服务注册与 leader election 模式 |

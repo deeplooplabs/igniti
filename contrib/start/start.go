@@ -10,7 +10,7 @@
 //	type Orbit struct {
 //	    start.Config         `yaml:",inline"` // logging / health / 四个关停预算
 //	    Server  ServerConfig `yaml:"server"`  // 里面有 HTTP webstarter.Config
-//	    Data    DataConfig   `yaml:"data"`    // 里面有 Databases sqlstarter.Config
+//	    Data    DataConfig   `yaml:"data"`    // 里面有 Database sqlstarter.Config
 //	}
 //
 // 装配：把整份配置交给 New，用 With 声明 starter。装配层按类型在配置里找到每个 starter 的 Config 段

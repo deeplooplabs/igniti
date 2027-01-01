@@ -34,8 +34,10 @@ func TestSampleConfigFileMatchesDefaults(t *testing.T) {
 
 func TestConfigFileOverridesDefaultsFieldByField(t *testing.T) {
 	path := writeConfig(t, `
-http:
-  addr: ":8080"
+orbit:
+  server:
+    http:
+      addr: ":8080"
 outbox:
   interval: 1s
 `)
@@ -43,65 +45,81 @@ outbox:
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.HTTP.Addr != ":8080" {
-		t.Errorf("http.addr = %q, want :8080", got.HTTP.Addr)
+	if got.Orbit.Server.HTTP.Addr != ":8080" {
+		t.Errorf("orbit.server.http.addr = %q, want :8080", got.Orbit.Server.HTTP.Addr)
 	}
 	if got.Outbox.Interval != time.Second {
 		t.Errorf("outbox.interval = %s, want 1s", got.Outbox.Interval)
 	}
-	// 文件里没写的字段保留默认值。
+	// 文件里没写的字段保留默认值：同一节里的中间件链、另一个段里的批大小。
+	assertSameConfig(t, got.Orbit.Server.HTTP.Middlewares, Default().Orbit.Server.HTTP.Middlewares)
 	if got.Outbox.Batch != outbox.DefaultBatch {
 		t.Errorf("outbox.batch = %d, want the default %d", got.Outbox.Batch, outbox.DefaultBatch)
 	}
-	assertSameConfig(t, got.Kafka, Default().Kafka)
+	assertSameConfig(t, got.Orbit.Messaging.Kafka, Default().Orbit.Messaging.Kafka)
 }
 
-// kafka 是一张 map：文件里出现的端点条目整体取代默认值里的同名条目，不逐字段合并。
-// 所以文件里要改一个端点，就得把它写全。
+// orbit.messaging.kafka 是一张 map：文件里出现的端点条目整体取代默认值里的同名条目，不逐字段合并。
+// 所以文件里要改一个端点，就得把它写全——只改 topic 而漏掉 consumer 块，这条订阅连同它的
+// 重试、并发、死信去向就一起没了。
 func TestConfigFileReplacesAKafkaEndpointWhole(t *testing.T) {
 	path := writeConfig(t, `
-kafka:
-  order.created:
-    topic: orders-v2
-    producer: {}
+orbit:
+  messaging:
+    kafka:
+      order.created:
+        topic: orders-v2
+        producer: {}
 `)
 	got, err := config.Load(Default(), config.WithFile(path), config.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	created := got.Kafka[order.CreatedEventName]
+	created := got.Orbit.Messaging.Kafka[order.CreatedEventName]
 	want := driver.ProducerConfig{}
 	if created.Topic != "orders-v2" || created.Producer == nil || *created.Producer != want || created.Consumer != nil {
 		t.Errorf("kafka.order.created = %+v, want only topic orders-v2 and an empty producer block", created)
 	}
-	// 默认值里的连接配置没有留下来：这个端点现在缺 brokers，启动时会被驱动的配置校验拦下。
+	// 默认值里的连接配置没有留下来：这个端点现在缺 brokers，启用 starter 时会被配置校验拦下。
 	if len(created.Brokers) != 0 {
 		t.Errorf("kafka.order.created brokers = %v, want none: the file entry replaced the default one", created.Brokers)
 	}
 	// 文件里没提到的端点原样保留。
-	assertSameConfig(t, got.Kafka[consumer.DeadLetterTopic], Default().Kafka[consumer.DeadLetterTopic])
+	assertSameConfig(t, got.Orbit.Messaging.Kafka[consumer.DeadLetterTopic], Default().Orbit.Messaging.Kafka[consumer.DeadLetterTopic])
 }
 
+// 只有带 env tag 的键能被环境变量直接覆盖。orbit 段里能被覆盖的只有 HTTP 监听地址；
+// 关停预算、库名与 Kafka 端点都只能经配置文件改。
 func TestEnvironmentOverridesConfig(t *testing.T) {
-	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
-	t.Setenv("SHUTDOWN_TIMEOUT", "3s")
+	t.Setenv("ORBIT_SERVER_HTTP_ADDR", "127.0.0.1:0")
 	got, err := config.Load(Default())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.HTTP.Addr != "127.0.0.1:0" {
-		t.Errorf("http.addr = %q, want it overridden by HTTP_ADDR", got.HTTP.Addr)
-	}
-	if got.ShutdownTimeout != 3*time.Second {
-		t.Errorf("shutdown_timeout = %s, want it overridden by SHUTDOWN_TIMEOUT", got.ShutdownTimeout)
+	if got.Orbit.Server.HTTP.Addr != "127.0.0.1:0" {
+		t.Errorf("orbit.server.http.addr = %q, want it overridden by ORBIT_SERVER_HTTP_ADDR", got.Orbit.Server.HTTP.Addr)
 	}
 }
 
 func TestConfigRejectsUnknownKeys(t *testing.T) {
-	path := writeConfig(t, "httpp:\n  addr: \":8080\"\n")
-	_, err := config.Load(Default(), config.WithFile(path), config.WithoutEnv())
-	if err == nil || !strings.Contains(err.Error(), "httpp") {
-		t.Errorf("Load error = %v, want it to name the unknown key", err)
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"a typo", "httpp:\n  addr: \":8080\"\n", "httpp"},
+		// 配置段各就各位之后，留在旧位置的键不会被静默忽略。
+		{"a key left at its old place", "shutdown_timeout: 20s\n", "shutdown_timeout"},
+		{"a section moved under orbit", "http:\n  addr: \":8080\"\n", "http"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfig(t, tt.yaml)
+			_, err := config.Load(Default(), config.WithFile(path), config.WithoutEnv())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load error = %v, want it to name the unknown key %q", err, tt.want)
+			}
+		})
 	}
 }
 

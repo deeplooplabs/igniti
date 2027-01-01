@@ -63,7 +63,7 @@ func New(t testing.TB) (appconfig.Config, App) {
 	cfg := appconfig.Default()
 	cfg.Orbit.Server.HTTP.Addr = strings.TrimPrefix(app.HTTP, "http://")
 	cfg.Orbit.Ops.Addr = strings.TrimPrefix(app.Ops, "http://")
-	cfg.Orbit.Data.Databases = sqlstarter.Config{
+	cfg.Orbit.Data.Database = sqlstarter.Config{
 		kv.Main:    {Driver: kvdriver.Name, DSN: app.MainDSN},
 		kv.Archive: {Driver: kvdriver.Name, DSN: app.ArchiveDSN},
 	}
@@ -119,7 +119,7 @@ func FailsFastWhenTheHTTPPortIsTaken(t testing.TB, run Run) {
 func FailsWhenADatabaseIsNotConfigured(t testing.TB, run Run) {
 	t.Helper()
 	cfg, app := New(t)
-	delete(cfg.Orbit.Data.Databases, kv.Archive)
+	delete(cfg.Orbit.Data.Database, kv.Archive)
 
 	err := run(context.Background(), cfg, orbit.WithSignals())
 	want := `sqlstarter: database "archive" is not configured (configured: main)`

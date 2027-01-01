@@ -48,6 +48,7 @@ modules=(
   "contrib/sql/starter"
   "contrib/web/otel"
   "contrib/web/starter"
+  "contrib/messaging/kafka/starter"
 )
 
 tags=("v${version}")

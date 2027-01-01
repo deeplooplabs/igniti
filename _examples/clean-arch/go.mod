@@ -8,13 +8,17 @@ require (
 	github.com/deeplooplabs/orbit/contrib/config v0.5.0
 	github.com/deeplooplabs/orbit/contrib/messaging v0.5.0
 	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.5.0
-	github.com/deeplooplabs/orbit/contrib/sql v0.5.0
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter v0.5.0
+	github.com/deeplooplabs/orbit/contrib/sql/starter v0.5.0
+	github.com/deeplooplabs/orbit/contrib/start v0.5.0
 	github.com/deeplooplabs/orbit/contrib/web v0.5.0
+	github.com/deeplooplabs/orbit/contrib/web/starter v0.5.0
 	github.com/google/wire v0.7.0
 	github.com/jackc/pgx/v5 v5.7.5
 )
 
 require (
+	github.com/deeplooplabs/orbit/contrib/sql v0.5.0 // indirect
 	github.com/google/subcommands v1.2.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

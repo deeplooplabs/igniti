@@ -435,7 +435,7 @@ func (u *Unit) Down(ctx context.Context) error {
 | — | 构造函数返回值 | 接受会校验的选项的构造函数返回 `(T, error)`；`http.New` / `grpc.New` / `ordered.New` 除外（§15.3）。starter 的构造函数只存配置、不返回 error（校验与 I/O 在 `Build`，由启用它的调用报错）；`start.New` 返回 `(T, func(), error)`（§15.3） |
 | — | `sql` 扩展点形态 | 驱动层扩展点用**中间件**（`XMiddleware` 即 `func(next XFunc) XFunc`，与 messaging 的 `PublishMiddleware` / web 的 `Middleware` 同构），不用 Before/After 观察钩子：数据面六种调用形状（query / exec / prepare / begin / commit / rollback）各一对 `XFunc` / `XMiddleware`，`XFunc` 的签名就是标准库调驱动用的接口方法；经 `Hook` 的六个字段挂进 `WithHook`，先传入者最外层。拒绝、重试、改写入参、包装结果因此都是普通函数调用——不需要相位、否决时逆序补 `After`、把异构调用塞进一个 `Call` 结构体再按 op 分派这些约定。`Hook` 是结构体不是接口：零值可用、只填要拦的形状（nil 字段不占位）、字段名编译期检查 |
 | — | `sql` 包装层透明 | 包装层对 `database/sql` 实现了带 ctx 的接口，驱动的可选接口与标准库自己的回退规则就都落到包装层手里，漏一个就是「加了中间件行为就变」：`NamedValueChecker` 无条件透传（底层没有时回 `driver.ErrSkip`，与标准库看不到该接口等价——pgx 靠它放行数组参数）；`ColumnConverter` 只在底层有时才露出（否则标准库拿 nil 转换器解引用）；只有 legacy 接口的驱动由包装层回退，规则与 `database/sql/ctxutil.go` 逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝）；池管理面（`Ping` / `IsValid` / `ResetSession`）与连接器 `Close` 透传、不进中间件；装了中间件后 `(*sql.Conn).Raw` 交给回调的是包装连接（类型未导出），提供 `DriverConn` 拆开——Raw 是标准库给调用方直达驱动连接的口子，包装层不该把它堵上。由「同一串调用，有无中间件的错误与驱动记录必须完全一致」的对照测试钉住 |
-| — | 装配层 | 做 **`contrib/start`**（独立 module，require 本地核心 + `contrib/builtin`，零第三方）：`Bootstrap` + `Starter` / `Builder` 契约，内核零改动（§16）。它只定组织模式与接口，不放具体 starter：各模块的 starter 放在自己的 `starter/` 子目录、各自独立 module（`contrib/web/starter`、`contrib/sql/starter`），不让只用 `contrib/web` 的用户把装配层带进模块图 |
+| — | 装配层 | 做 **`contrib/start`**（独立 module，require 本地核心 + `contrib/builtin`，零第三方）：`Bootstrap` + `Starter` / `Builder` 契约，内核零改动（§16）。它只定组织模式与接口，不放具体 starter：各模块的 starter 放在自己的 `starter/` 子目录、各自独立 module（`contrib/web/starter`、`contrib/sql/starter`、`contrib/messaging/kafka/starter`），不让只用 `contrib/web` 的用户把装配层带进模块图 |
 | — | starter 的构造与启用 | starter 的构造函数只存配置、不做 I/O、不返回 error；校验、监听、Ping 都在 `Build` 里，`Build` 在启用的调用栈里同步执行（声明在 `start.With` 里的在 `New` 之内）——启动失败发生在 `New` 这一行，不拖到 `Run`。`New` 之内失败由 `New` 自己逆序回滚完再返回错误；之后经 `Enable` 启用失败则只封口、不回滚：回滚只有 `Abort` 一个入口（`start.New` 返回的 cleanup 就是它），这样业务自己的收尾可以登记在 starter 的资源之后 |
 | — | starter 由谁构造 | 应用只声明，装配层代建。`start.New` 收应用的**整份**配置，按类型为 `start.Config` 与每个已声明的 starter 找到配置段（必须恰好一处），替应用构造并启用它；业务代码用 `Starter.Get` 取产物。第一版要求应用自己 `New` 每个 starter 再 `Use`：每个 starter 两三行样板，配置路径还要在装配代码里再指一次。装配层的定位是开发者体验（求显式的是内核），所以改成声明式；显式性没有损失——启用哪些 starter、带什么定制、按什么顺序，仍然全部写在装配点的一个 `start.With(...)` 调用里。配置段不给"找不到就当零值"的默认：它会把"配置传错了根"的笔误吞到 `Build` 里 |
 | — | 收尾表 | `Closer` 与 `Cleanup` 登记的内容进**同一张表**，正常关停、装配失败回滚、启动前取消三条路径都按登记逆序执行（内核的关资源阶段执行整张表，`Run` 返回后只补关内核没轮到的条目）；日志刷出恒为最后一个动作。**不提供"`Run` 返回之后"的回调**：那样的回调会排在 closer 之后执行，破坏"先建的后关" |
@@ -491,6 +491,8 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
    ├─ messaging/        独立 module（go.mod）：require 空（不 import 核心），Sender/Receiver 泵 SPI + Publishers/Subscriptions + 子包 memory
    │  ├─ otel/          独立 module（go.mod）：require 本地 messaging + OTel（publish/subscribe 埋点中间件，显式 providers，不装全局）
    │  ├─ kafka/         独立 module（go.mod）：require 本地 messaging + segmentio/kafka-go（package kafka，显式 Broker + 连续前缀同步提交），不依赖私有 messaging-go
+   │  │  └─ starter/    独立 module（go.mod）：require 本地 kafka + messaging + start（package kafkastarter；
+   │  │                  按 orbit.messaging.kafka 建集群连接、发布器与订阅器，登记消费 unit 与健康检查；§16）
    │  └─ topicbridge/   独立 module（go.mod）：require 本地核心 + messaging，`orbit.Topic` 与 messaging 的双向薄桥接（只做编解码与转发，不是可靠消息桥）
    ├─ grpc/            独立 module（go.mod）：require google.golang.org/grpc v1.80.0（package grpc，Server Unit：Down 先 GracefulStop、预算耗尽 Stop）
    │  ├─ otel/          独立 module（go.mod）：require 本地 grpc + OTel（NewServerOption / NewDialOption，payload 不入 span）
@@ -525,7 +527,7 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
    │  ├─ otel/          独立 module（go.mod）：require 本地 sql + OTel（SQL 埋点 hook，不记 SQL 文本与参数）
    │  │                  └─ 独立原因：database/sql 的日常扩展方向；埋点类钩子引第三方依赖，独立后不进 sql / contrib/builtin 用户的模块图
    │  └─ starter/       独立 module（go.mod）：require 本地 sql + start + 核心（package sqlstarter；
-   │                   按 orbit.data.databases 批量打开连接池、启动期 Ping、登记 db.<库名> 健康检查；§16）
+   │                   按 orbit.data.database 批量打开连接池、启动期 Ping、登记 db.<库名> 健康检查；§16）
    ├─ start/           独立 module（go.mod）：装配层——Bootstrap + Starter / Builder 契约（§16）
    │                   require 本地核心 + builtin（零第三方）；只定组织模式与接口，具体 starter 在各模块的 starter/ 子目录
    ├─ telemetry/       独立 module（go.mod）：require OTel SDK，显式装配 providers/propagator/OTLP exporter
@@ -542,7 +544,7 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
    - **「被多个独立 module 共用」不是拆 module 的理由**：共用越广的基础件越该放进公共底座；只要它零第三方，就留在 `contrib/builtin`，不单独拆（`clock` 曾因"被共用"单独成 module，已并回——那个口子会让每个共用的小 helper 都长成一个 module）。
    - 有第三方依赖（`config` 引 `yaml.v3`；`grpc` 引 `grpc`；kafka 引 kafka 客户端；`log-zap` / `log-zerolog` 引 zap / zerolog）或需要独立演进的大模块（`messaging`）→ 各自独立 `go.mod`，按需 `go get`。
    - **预期会引入更多依赖的扩展方向提前独立，哪怕它眼下零第三方（`web`）**：`web` 是 web 开发的主要扩展，后续的依赖落在这里，不进入全部 `contrib/builtin` 用户的模块图。
-   - **starter 一律独立 module**，放在它所属模块的 `starter/` 子目录（`contrib/web/starter`、`contrib/sql/starter`），`require` 本模块与 `contrib/start`：装配层是可选项，不该让只要 `contrib/web` 的用户把它带进模块图；`contrib/start` 自己零第三方，只 `require` 核心 + `contrib/builtin`（§16）。
+   - **starter 一律独立 module**，放在它所属模块的 `starter/` 子目录（`contrib/web/starter`、`contrib/sql/starter`、`contrib/messaging/kafka/starter`），`require` 本模块与 `contrib/start`：装配层是可选项，不该让只要 `contrib/web` 的用户把它带进模块图；`contrib/start` 自己零第三方，只 `require` 核心 + `contrib/builtin`（§16）。
 2. **module path == 目录路径**，所以**合并或拆出 module 永远不会改变用户 import 路径**。例如 `contrib/builtin/http` 属于 module `.../orbit/contrib/builtin`，import path 就是 `.../orbit/contrib/builtin/http`；`contrib/config` 自带 `go.mod` 后 import path 还是 `.../orbit/contrib/config`。
 3. **`go.mod` 里绝不写 `replace`**（Go 只应用主 module 的 `replace`，依赖里的 `replace` 被下游忽略 → lynx 式"仓库内能编译、下游失败"）。本地联调统一靠根 `go.work`：所有模块放进 `use`，跨模块本地源码引用靠 **`replace <module> <version> => <本地目录>`**（必须带版本号）。
    - 实测教训：只写 `use` 不够 —— `use` 声明主模块，但 MVS 在模块图里仍会按 `require` 的版本号去远端拉 `go.mod`（未发布版本直接失败）；而不带版本号的 `replace` 在 `go.work` 里也不合法（Go 会拒绝"对 workspace 模块的所有版本替换"）。
@@ -551,7 +553,7 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
 **tag 与发布规则**：
 
 - **子目录 module 的 tag 必须带目录前缀**：核心 `orbit` 打 `vX.Y.Z`；`contrib/builtin` 扩展打 `contrib/builtin/vX.Y.Z`；`contrib/config` 打 `contrib/config/vX.Y.Z`；`contrib/messaging` 打 `contrib/messaging/vX.Y.Z`。裸 `vX.Y.Z` 只对核心 module 有效，打了子模块也认不到。
-- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/builtin` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）→ 同时 require 两者的 `contrib/web` 排在它们之后；`schedule` / `cluster` / `registry` / `log-zap` / `log-zerolog` 只 require `contrib/builtin`，也排在 `contrib/builtin` 之后。装配层 `contrib/start` require 核心 + `contrib/builtin`，排在 `contrib/builtin` 之后；各 starter module（`contrib/sql/starter`、`contrib/web/starter`）require `contrib/start` 与各自的模块，排在它们之后。`config`（只依赖 yaml）、`messaging` 与 `sql`（零依赖）不依赖核心 tag，可随时独立发版。`scripts/tag-modules.sh` 按这个顺序列了全部模块，新增 module 时同步加进去。
+- **发布顺序由 `require` 决定**：核心先打 tag → 依赖核心的 `contrib/builtin` 扩展再打 tag（否则扩展 module 在 `GOWORK=off` 下编不过）→ 同时 require 两者的 `contrib/web` 排在它们之后；`schedule` / `cluster` / `registry` / `log-zap` / `log-zerolog` 只 require `contrib/builtin`，也排在 `contrib/builtin` 之后。装配层 `contrib/start` require 核心 + `contrib/builtin`，排在 `contrib/builtin` 之后；各 starter module（`contrib/sql/starter`、`contrib/web/starter`、`contrib/messaging/kafka/starter`）require `contrib/start` 与各自的模块，排在它们之后。`config`（只依赖 yaml）、`messaging` 与 `sql`（零依赖）不依赖核心 tag，可随时独立发版。`scripts/tag-modules.sh` 按这个顺序列了全部模块，新增 module 时同步加进去。
 - **`require` 是最低版本，不是锁定**：子模块 `require orbit v0.1.0` 不会阻止用户用 `orbit v0.2.0`（MVS 取最大版本）。只有核心出现破坏性 API 变更时才需要同步升级子模块的 `require` 并发版 —— 这与 lynx 那种"所有子模块 `require` 死锁在同一版本"不同：lynx 是因为根包接口被每个子包 import（`Service`/`AppContext`），而 orbit 多数适配器靠**结构化类型**连核心都不 import（`http`/`clock`/`ordered`/`log` 的源码与测试都不 import 核心）。
 
 **测试纪律（多 module 最容易踩的坑）**：
@@ -655,7 +657,8 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 | `contrib/sql`（独立 module） | `Config`（`Driver` / `DSN` / 连接池四字段，零值 = 未设置、负数 `Validate` 报错）、`Open(cfg, opts...)`、`OpenConnector(cfg, opts...)`、`WithHook(hooks ...Hook)`（可重复、先传入者最外层）、`WrapConnector(base, hooks...)`、`DriverConn(c)`（拆开 `Raw` 拿到的包装连接）、`Hook`（六个中间件字段 `Prepare` / `Query` / `Exec` / `BeginTx` / `Commit` / `Rollback`，零值 = 不拦）、六对 `XFunc` / `XMiddleware`（`QueryFunc` / `QueryMiddleware` … `RollbackFunc` / `RollbackMiddleware`）、`Logging(opts...) (Hook, error)`（`WithLogger` / `WithSlowThreshold` / `WithArgs`） | 包名 `sql`，建议别名 `orbitsql`，零第三方、不 import 核心。`Open` 无中间件时等价于标准库 `sql.Open` + 连接池设置（只对 >0 的字段调 setter）；有中间件时走 `OpenConnector`（探测性打开取驱动、自建 connector 再 `OpenDB` 接包装层，DSN 会被驱动解析两次），DSN 非法在构造期报错；`OpenConnector` 也是手动装配入口（自己 OpenDB，或叠一层外层包装如 otelsql.OpenDB）。驱动层中间件与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：`XMiddleware` 即 `func(next XFunc) XFunc`，`XFunc` 的签名就是标准库调驱动用的接口方法（提交 / 回滚不带 ctx——`driver.Tx` 就没有）；只拦数据面六种形状（query / exec / prepare / begin / commit / rollback），改写入参、拒绝（不调 `next`）、重试、包装 `driver.Rows` / `driver.Tx` 都是普通函数调用，没有相位与否决约定；经预编译语句执行时 query 是应用原文、只读（要改写在 Prepare 里做）；池管理面（`Ping` / `IsValid` / `ResetSession`）与 `Connect` / `Close` 透传不打扰中间件（就绪探针不刷屏）。包装层必须透明——驱动的可选接口（`NamedValueChecker`、`ColumnConverter`、`Pinger` 等、连接器 `Close`）加了中间件照样生效，`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开（对 `*pgx.Conn` 这类驱动特有类型的断言不断）；只有 legacy 接口的老驱动由包装层回退，回退规则与标准库逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝），由「有无中间件两组结果逐项对照」的测试钉住。`Logging`：成功记 Debug、超 `WithSlowThreshold`（默认关闭；0 = 关闭判定、负数构造期报错）记 Warn 附 threshold、失败记 Error 附 err；args 默认不记（敏感数据）；耗时量的是 `next`，与其他中间件一起用时先传入（最外层） |
 | `contrib/start`（独立 module） | `Config`（`Logging` / `Health` + `DrainTimeout` / `DrainFuncTimeout` / `ShutdownTimeout` / `CloseTimeout`）、`LoggingConfig`、`HealthConfig`、`FormatText` / `FormatJSON`、`New(ctx, cfg, opts...) (*Bootstrap, func(), error)`、`With(starters...)`、`WithWriter` / `WithLevelVar` / `WithLogFormat`、`NewStarter(name, new, build)`、`Starter[C, P]`（`Name` / `With` / `Enable` / `Get`）、`WithOptions`、`Builder`、投影 `Logger` / `Health` / `Emitter`、`ErrSealed`；`Bootstrap` 实现 `Builder`，另有 `Attach` / `Run` / `Abort` | 装配层（§16）。应用把 `Config` 内嵌进自己的 orbit 配置段（`yaml:",inline"`），各 starter 的 `Config` 在同一个结构体里并列声明，仍由 `contrib/config` 加载。`New` 收应用的整份配置，按类型找到 `start.Config` 与每个已声明 starter 的配置段（必须恰好一处；找不到、找到多处都在构造任何东西之前报错），替应用构造并启用 `With` 声明的 starter；应用用 `Starter.Get` 取产物，用 `Attach` 登记业务组件的收尾。日志走 `orbitlog.NewHandler`（格式名 `text` / `json`，`WithLogFormat` 可注册 zap / zerolog）；时长字段零值 = 内核默认值，负数让 `New` 报错；`ctx` 为 nil 或已取消时不建任何东西。`New` 的第三个返回值是 Wire 形状的 cleanup：没走到 `Run` 即 `Abort`（声明在 `With` 里的 starter 启用失败时，`New` 已经自己回滚完），`Run` 已返回只再刷一次日志，`Run` 进行中是 no-op。不读环境变量、不读 `os.Args`、不读配置文件、不调 `slog.SetDefault`，不按类型存取对象（产物按 starter 的名字记） |
 | `contrib/web/starter`（独立 module） | `Config`（`Addr` / `Middlewares` / `ReadHeaderTimeout` / `ReadTimeout` / `WriteTimeout` / `IdleTimeout`）、`Middleware`（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`，恰好填一个）、`MaxBodyConfig`、`TimeoutConfig`、`DefaultAddr`、`Starter`（名字 `web`）、`Option`、`WithHandler(h)`、`Server.Build` / `Addr` / `Mux` / `Handle`、`Provide(b, handler)` | HTTP 服务的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.server.http`；声明 `Starter` 后由装配层构造。`Build`：校验 → `net.Listen`（`Addr` 留空取 `127.0.0.1:8080`）→ 登记关闭 → 挂 `GET /healthz/live`、`GET /healthz/ready`（readiness 的检查预算取 `orbit.health.check_timeout`）→ 登记名为 `http` 的 unit。`Middlewares` 不写用默认链 request_id → access_log → recover，显式写 `[]` 一个都不装；四个超时零值取 `contrib/web` 的默认值，负数在 `Build` 报错。路由两种给法：手工装配在 `webstarter.Starter.Get(boot).Mux()` 上注册，Wire 由业务 provider 产出根 `http.Handler` 经 `Provide(b, handler)` 交给 starter。日志器取装配层的 |
-| `contrib/sql/starter`（独立 module） | `Config`（`map[string]Database`，键是库名）、`Database{Driver; DSN; Pool}`、`Pool`（四个连接池字段）、`Starter`（名字 `sql`）、`Option`、`WithHook(hooks...)`、`WithLogging(opts...)`、`WithoutPing()`、`Databases.Build` / `Get` / `Names`、`Provide(b)` | 数据库的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.data.databases`，一段都不写表示没有数据库。`Build` 按库名排序：先校验全部配置（任何一个写错都不打开连接），再逐个 `orbitsql.Open` 并登记关闭（`db.<库名>`），全部打开后共用一份 10s 预算 Ping 一遍，最后每个库登记一个 `db.<库名>` 的健康检查；`WithLogging` 给每个连接池接上 `orbitsql.Logging` 的调用日志（日志器取装配层的，排在中间件链的最外层；慢查询与参数用 `orbitsql` 自己的选项再调）；`WithoutPing` 关闭启动期 Ping（连通性交给就绪探针）。驱动由应用 import 注册。映射不参与环境变量覆盖（env tag 进不了 map，库名与每个库的字段都一样），DSN 这类值在 YAML 里用 `${VAR}` 引用 |
+| `contrib/sql/starter`（独立 module） | `Config`（`map[string]Database`，键是库名）、`Database{Driver; DSN; Pool}`、`Pool`（四个连接池字段）、`Starter`（名字 `sql`）、`Option`、`WithHook(hooks...)`、`WithLogging(opts...)`、`WithoutPing()`、`Databases.Build` / `Get` / `Names`、`Provide(b)` | 数据库的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.data.database`，一段都不写表示没有数据库。`Build` 按库名排序：先校验全部配置（任何一个写错都不打开连接），再逐个 `orbitsql.Open` 并登记关闭（`db.<库名>`），全部打开后共用一份 10s 预算 Ping 一遍，最后每个库登记一个 `db.<库名>` 的健康检查；`WithLogging` 给每个连接池接上 `orbitsql.Logging` 的调用日志（日志器取装配层的，排在中间件链的最外层；慢查询与参数用 `orbitsql` 自己的选项再调）；`WithoutPing` 关闭启动期 Ping（连通性交给就绪探针）。驱动由应用 import 注册。映射不参与环境变量覆盖（env tag 进不了 map，库名与每个库的字段都一样），DSN 这类值在 YAML 里用 `${VAR}` 引用 |
+| `contrib/messaging/kafka/starter`（独立 module） | `Config`（`map[string]Endpoint`，键是逻辑 topic 名）、`Endpoint`（内联驱动的连接配置 + `Topic` / `Producer` / `Consumer`）、`Subscription`（内联驱动的消费参数 + `Concurrency` / `Ordering` / `AckMode` / `InflightTimeout` / `Buffer` / `Retry` / `DeadLetter`）、`RetryConfig`、`Starter`（名字 `kafka`）、`Option`、`WithLogging()`、`WithoutPing()`、`WithPublisherMarshaler` / `WithSubscriberMarshaler`、`WithPublishMiddleware` / `WithSubscribeMiddleware`、`WithErrorHandler(fn)`、`WithErrorIsolation(handler)`、`WithReceiverCloseTimeout(d)`、`Kafka.Publisher` / `Publishers` / `Names` / `Subscribe`、`SubscribeTyped`、`Provide(b)` / `Publishers(b)` | Kafka 的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.messaging.kafka`，一段都不写表示不用 Kafka。`brokers` 相同（不计顺序与重复）的端点共用一个集群连接，其余连接配置必须一致。`Build` 按逻辑名排序：先校验全部配置（任何一个端点写错都不打开连接），再逐个打开集群并登记关闭，全部集群共用一份 10s 预算 Ping 一遍，然后建发布器（登记关闭，排在集群之后）与订阅器，有订阅端点时登记名为 `kafka` 的消费 unit，只要配了端点就登记一个同名的健康检查（盖住全部集群）。订阅的 handler 在 `New` 与 `Run` 之间用 `Subscribe` / `SubscribeTyped` 挂上，消费 unit 在 `Up` 里核对每个订阅端点都有 handler；`consumer.dead_letter` 让处理失败的消息转投另一个带 producer 的端点（经 `DLQErrorHandler`），与 `WithErrorHandler` 互斥。收尾顺序：消费 unit 排空并提交位点 → 业务 closer → 发布器 → 集群连接。映射不参与环境变量覆盖（机密用 `${VAR}` 引用）；不导出哨兵，错误前缀 `kafkastarter: ` 并带上逻辑名 |
 | `orbittest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events()`、`RecordLifecycle(em)`、`Record(rec, topic)`、`Of(rec, topic)` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 typed Topic 值（`All`/`Kinds`/`Wait`/`Reset`），`Of[T]` 按 Topic 身份返回强类型事件；包内已含自测 |
 
 `orbittest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
@@ -700,7 +703,7 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 装配层（§16）的两条补充：
 
 - **`start.New` 返回 `(T, func(), error)`**：第三个值是 Wire 约定的 cleanup，手工装配 `defer` 它。
-- **starter 的构造函数不返回 error**（`webstarter`、`sqlstarter`，应用自己写的 starter 也一样）：它只存配置、不做 I/O，非法配置在 `Build` 里报错，由启用它的调用（`start.New` 或 `Starter.Enable`）返回。校验只是从构造期挪到启用期，同样早于 `Run`。自身会报错的选项（如 `orbitsql.Logging`）在 `Build` 里构造，错误同样归到 starter 名下。
+- **starter 的构造函数不返回 error**（`webstarter`、`sqlstarter`、`kafkastarter`，应用自己写的 starter 也一样）：它只存配置、不做 I/O，非法配置在 `Build` 里报错，由启用它的调用（`start.New` 或 `Starter.Enable`）返回。校验只是从构造期挪到启用期，同样早于 `Run`。自身会报错的选项（如 `orbitsql.Logging`）在 `Build` 里构造，错误同样归到 starter 名下。
 
 ### 15.4 错误与 panic
 
@@ -739,9 +742,10 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 
 ```go
 type Orbit struct {
-    start.Config         `yaml:",inline"` // logging / health / 四个关停预算
-    Server  ServerConfig `yaml:"server"`  // server.http     → contrib/web/starter
-    Data    DataConfig   `yaml:"data"`    // data.databases  → contrib/sql/starter
+    start.Config               `yaml:",inline"` // logging / health / 四个关停预算
+    Server     ServerConfig    `yaml:"server"`    // server.http     → contrib/web/starter
+    Data       DataConfig      `yaml:"data"`      // data.database   → contrib/sql/starter
+    Messaging  MessagingConfig `yaml:"messaging"` // messaging.kafka → contrib/messaging/kafka/starter
 }
 ```
 
@@ -753,8 +757,15 @@ orbit:
   server:
     http: {addr: ":8080", middlewares: [{request_id: true}, {access_log: true}, {recover: true}]}
   data:
-    databases:
-      main: {driver: mysql, dsn: ${MAIN_DSN}, pool: {max_open_conns: 20}}
+    database:
+      main:                      # 映射的键不参与环境变量覆盖；机密用 ${VAR} 占位符引用
+        driver: mysql
+        dsn: ${MAIN_DSN}
+        pool: {max_open_conns: 20}
+  messaging:
+    kafka:                       # 键是逻辑 topic 名；同 brokers 的端点共用一个集群连接
+      orders: {brokers: [kafka:9092], topic: prod-orders, producer: {}}
+      order_events: {brokers: [kafka:9092], topic: prod-order-events, consumer: {group: billing, concurrency: 4}}
 ```
 
 **配置段按类型查找。** 应用把整份配置（结构体，或指向结构体的指针）交给 `New`，装配层在里面为 `start.Config` 与每个已声明 starter 的 `Config` 各找一段：类型相同的字段（值，或非 nil 的指针），递归进导出字段与内嵌的未导出结构体，不进未导出的具名字段、map 与切片。starter 的段放在哪一层因此由应用决定，装配代码里不必再指一次路径。
@@ -762,7 +773,7 @@ orbit:
 - 每一段**必须恰好一处**。找不到、找到多处、只出现在 map 或切片里，都在构造任何东西之前报错，并说明缺的是哪个类型、该怎么加（`start: sql: config has no section of type sqlstarter.Config: add a field of that type to the config passed to start.New`）。不提供"找不到就当零值"的默认：它会把"配置传错了根"这类笔误吞掉，拖到 `Build` 里才以一个莫名其妙的错误冒出来。
 - 查找有深度上限（32 层），自引用的结构体不会让它死循环。
 
-往服务里加一个 starter，就是在 `Orbit` 里并列加一段、在 `start.With` 里声明它。两点要知道：映射不参与环境变量覆盖（`contrib/config` 的 env tag 进不了 map，库名与每个库的字段都一样），机密用 `${VAR}` 占位符引用；时长字段零值取内核默认值，负数在 `start.New` 或 starter 的 `Build` 报错（§15.2）。
+往服务里加一个 starter，就是在 `Orbit` 里并列加一段、在 `start.With` 里声明它。两点要知道：映射不参与环境变量覆盖（`contrib/config` 的 env tag 进不了 map，库名、topic 名与每个条目的字段都一样），机密用 `${VAR}` 占位符引用；时长字段零值取内核默认值，负数在 `start.New` 或 starter 的 `Build` 报错（§15.2）。配置段不必是 struct：以名字为键的映射（`sqlstarter.Config`、`kafkastarter.Config`）同样按类型找，装配层不进 map 里面找。
 
 ### 16.2 `Bootstrap` 的生命周期
 
@@ -818,8 +829,9 @@ func (c *Client) Build(ctx context.Context, b start.Builder) error { /* 校验�
 - starter 之间不互相依赖：要 `*orbit.Health`、`*slog.Logger`、`*slog.LevelVar` 这些共用的东西，在 `Build` 里向 `Builder` 要。
 - 定制项是该 starter 包自己的 `Option`（形如 `func(*产物)`），应用经 `Starter.With` 带上，在 `Build` 之前按书写顺序作用到产物上。依赖 `Build` 时才有的东西的定制（如 `sqlstarter.WithLogging` 要日志器）只存参数，到 `Build` 里再向 `Builder` 要。
 - `Provide` 让 starter 进 Wire 图：不需要业务产物的就是 `Starter.Enable(b)`；需要业务产物的（web 的根 handler）把它接进来，经 `Starter.With` 带上再 `Enable`。
+- 产物在 `Build` 之后还要由应用补齐的（`kafkastarter`：订阅端点的 handler 在 `New` 与 `Run` 之间挂），`Build` 核对不了这部分，交给它登记的 unit：在 `Up` 里核对，缺了就带着缺的名字报错。消费还没开始，不会带着半个配置去跑；错误与 `Build` 的失败一样让 `Run` 返回。
 
-**官方与第三方是同一个入口**：给一个模块补一个 starter 不需要改装配层一行，`_examples/start/internal/ops` 是手写的一个。现有的 starter：`contrib/web/starter`（HTTP 监听、探针、中间件链）与 `contrib/sql/starter`（批量连接池、启动期 Ping、逐库健康检查），形态见 §14。
+**官方与第三方是同一个入口**：给一个模块补一个 starter 不需要改装配层一行，`_examples/start/internal/ops` 是手写的一个。现有的 starter：`contrib/web/starter`（HTTP 监听、探针、中间件链）、`contrib/sql/starter`（批量连接池、启动期 Ping、逐库健康检查）与 `contrib/messaging/kafka/starter`（集群连接、发布器、订阅器、消费 unit、健康检查），形态见 §14。
 
 ### 16.4 收尾顺序
 
@@ -832,6 +844,8 @@ func (c *Client) Build(ctx context.Context, b start.Builder) error { /* 校验�
 | 启动前 ctx 已取消 | `orbit.Run` 早退，`Run` 返回后逆序执行整张表 |
 
 登记顺序因此决定收尾顺序：starter 在启用时登记它的资源，业务组件的收尾登记在启用之后，逆序时业务组件先收尾、它们用到的连接池与监听后关。**不提供"`Run` 返回之后"的回调**：那样的回调会排在 closer 之后执行，业务收尾要用到的连接池已经关了。日志刷出恒为最后一个动作，另有自己的一份预算。
+
+带 unit 的 starter（`kafkastarter` 的消费 unit）多一层，顺序不变：unit 在关资源阶段**之前**停止——排空在途 handler、提交位点；随后才执行收尾表，业务 closer 先关，再关发布器，最后关集群连接。
 
 ### 16.5 Google Wire
 
@@ -860,9 +874,11 @@ if err := d.Boot.Cleanup(cleanup); err != nil { // 登记失败（已封口）�
 return d.Boot.Run()
 ```
 
-配置段由装配层自己找，图里的 provider 不再各自取一段：`start.New` 的第二个参数类型是 `any`，注入器用 `wire.Bind` 指明把整份配置传给它；业务组件要自己的配置段时才用 `wire.FieldsOf`。starter 分两类进图：不需要业务产物的声明在产出 `[]start.Option` 的 provider 里，业务 provider 要用它们的产物时由各自的 `Provide`（`ops.Provide`、`sqlstarter.Provide`）投影出来；需要业务产物的经 `Provide` 启用（`webstarter.Provide` 要业务产出的根 handler）。两类不要重叠：定制只在第一次启用时生效。
+配置段由装配层自己找，图里的 provider 不再各自取一段：`start.New` 的第二个参数类型是 `any`，注入器用 `wire.Bind` 指明把整份配置传给它；业务组件要自己的配置段时才用 `wire.FieldsOf`。starter 分两类进图：不需要业务产物的声明在产出 `[]start.Option` 的 provider 里，业务 provider 要用它们的产物时由各自的 `Provide`（`ops.Provide`、`sqlstarter.Provide`、`kafkastarter.Provide`）投影出来；需要业务产物的经 `Provide` 启用（`webstarter.Provide` 要业务产出的根 handler）。两类不要重叠：定制只在第一次启用时生效。
 
-注入器的 cleanup 用 `Bootstrap.Cleanup` 登记进收尾表，**登记之后不要再 `defer`**（会执行两遍）：登记在全部 starter 资源之后，逆序时先执行，业务 provider 的 `(T, func(), error)` 收尾因此跑在连接池与监听关闭之前。业务构造函数要的 `*slog.Logger` / `*orbit.Health` 用投影 `start.Logger` / `start.Health` 取。可运行的完整形态见 `_examples/start/wire`。
+`kafkastarter` 另有一个投影 `kafkastarter.Publishers`：只要发布器的业务构造函数收 `*messaging.Publishers`，不必见到 `*kafkastarter.Kafka`。订阅型适配器的 provider 收 `*kafkastarter.Kafka`，在构造时调 `Subscribe` 挂 handler——它的返回值要被注入器用到（放进 `deps`，或被别的 provider 接收），否则 Wire 不会构造它，handler 也就没挂上；缺的 handler 在消费 unit 的 `Up` 里报错（§16.3）。
+
+注入器的 cleanup 用 `Bootstrap.Cleanup` 登记进收尾表，**登记之后不要再 `defer`**（会执行两遍）：登记在全部 starter 资源之后，逆序时先执行，业务 provider 的 `(T, func(), error)` 收尾因此跑在连接池与监听关闭之前。业务构造函数要的 `*slog.Logger` / `*orbit.Health` 用投影 `start.Logger` / `start.Health` 取。可运行的完整形态见 `_examples/start/wire`；`_examples/clean-arch` 是同一形态用在带外部依赖的服务上：sql、kafka 两个 starter 声明在 `startOptions` 里、web 经 `Provide` 启用，订阅型适配器的 provider 收 `*kafkastarter.Kafka` 挂 handler，后台任务的 provider 经 `Builder.Unit` 登记 unit。
 
 ### 16.6 边界
 
@@ -874,4 +890,4 @@ return d.Boot.Run()
 
 ### 16.7 示例
 
-`_examples/start`：同一个服务的手工装配（根目录）与 Wire 进图（`wire/`）两种形态，配置、业务组件、接口是同一份代码，跑同一组端到端测试。`_examples/web` 是不经装配层、从零接线的版本。
+`_examples/start`：同一个服务的手工装配（根目录）与 Wire 进图（`wire/`）两种形态，配置、业务组件、接口是同一份代码，跑同一组端到端测试。`_examples/clean-arch`：分层服务（HTTP + PostgreSQL + Kafka）用 Wire 进图的形态，sql / kafka / web 三个 starter 进同一张依赖图。`_examples/web` 是不经装配层、从零接线的版本。

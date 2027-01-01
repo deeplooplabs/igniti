@@ -5,7 +5,7 @@
 //
 //	type Orbit struct {
 //	    start.Config `yaml:",inline"` // logging / health / 四个关停预算
-//	    Data         `yaml:"data"`    // data.databases → contrib/sql/starter
+//	    Data         `yaml:"data"`    // data.database   → contrib/sql/starter
 //	    Server       `yaml:"server"`  // server.http     → contrib/web/starter
 //	    Ops          `yaml:"ops"`     // ops             → internal/ops（手写的 starter）
 //	}
@@ -47,8 +47,8 @@ type Orbit struct {
 
 // Data 对应 orbit.data。
 type Data struct {
-	// Databases 对应 orbit.data.databases：键是库名，由应用自定，业务代码按它取库。
-	Databases sqlstarter.Config `yaml:"databases"`
+	// Database 对应 orbit.data.database：键是库名，由应用自定，业务代码按它取库。
+	Database sqlstarter.Config `yaml:"database"`
 }
 
 // Server 对应 orbit.server。
@@ -72,7 +72,7 @@ func Default() Config {
 			},
 			Data: Data{
 				// 两个库、同一个（示例自带的内存）驱动：主库读写，归档库只读兜底。
-				Databases: sqlstarter.Config{
+				Database: sqlstarter.Config{
 					kv.Main: {
 						Driver: kvdriver.Name,
 						DSN:    "start-example-main",

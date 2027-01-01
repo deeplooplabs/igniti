@@ -1,15 +1,15 @@
-// Package sqlstarter 是 contrib/sql 的 starter：声明之后由装配层按 orbit.data.databases 这一段配置
+// Package sqlstarter 是 contrib/sql 的 starter：声明之后由装配层按 orbit.data.database 这一段配置
 // 批量打开连接池，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
-// 习惯上放在 orbit.data.databases。它是一个以库名为键的映射，名字由应用自定，取库时用它：
+// 习惯上放在 orbit.data.database。它是一个以库名为键的映射，名字由应用自定，取库时用它：
 //
 //	type Data struct {
-//	    Databases sqlstarter.Config `yaml:"databases"`
+//	    Database  sqlstarter.Config `yaml:"database"`
 //	}
 //
 //	data:
-//	  databases:
+//	  database:
 //	    main:
 //	      driver: mysql
 //	      dsn: ${MAIN_DSN}
@@ -73,7 +73,7 @@ const defaultPingTimeout = 10 * time.Second
 // checkPrefix 是登记健康检查时的名字前缀：库 main 的检查项叫 db.main，就绪探针的响应体里按它出现。
 const checkPrefix = "db."
 
-// Config 是数据库配置段（orbit.data.databases）：键是库名，由应用自定，取库时用它。
+// Config 是数据库配置段（orbit.data.database）：键是库名，由应用自定，取库时用它。
 // 一段都不写（nil 或空映射）表示没有数据库：Build 什么都不做。
 type Config map[string]Database
 

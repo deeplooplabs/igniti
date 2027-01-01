@@ -22,7 +22,8 @@ Other integrations are optional modules. Each nested module is released independ
 ```bash
 go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the starter contract
 go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # HTTP server, probes, and middleware from server.http
-go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.databases
+go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.database
+go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter@latest  # Kafka producers and consumers from messaging.kafka
 ```
 
 ## 2. Choose the lifecycle role for each component
@@ -137,7 +138,7 @@ func run(
 
 `web.Chain` applies the first middleware as the outermost layer. Do not wrap streaming, SSE, or WebSocket handlers with `web.Timeout`; that helper buffers the response. The `defer` on the listener is only a fallback for early returns; during normal operation the HTTP unit shuts the server down.
 
-This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`clean-arch` example](../_examples/clean-arch/README.md) shows that layout end to end: [Wire](https://github.com/google/wire) builds the dependency graph, while the units, checks, and closers are still listed explicitly at the composition point.
+This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`clean-arch` example](../_examples/clean-arch/README.md) shows that layout end to end: [Wire](https://github.com/google/wire) builds the dependency graph, and the assembly layer (`contrib/start`) builds the logger, the checks, the units, and the shutdown hooks from the configuration, so the composition point only assembles and runs.
 
 ### Health and probes
 
@@ -173,6 +174,7 @@ return boot.Run(opts...)
 
 - `start.New` takes the whole application config. It finds `start.Config` and the `Config` of every declared starter **by type** (each must appear exactly once in the config struct), builds the logger and the health registry from the `orbit.logging` and `orbit.health` sections, turns the configured shutdown budgets into kernel options, then enables the declared starters in order. Validation, listening, and startup pings happen inside `start.New`, so a taken port or an unreachable database fails at that line — and whatever was built before it is rolled back there, in reverse order.
 - Business components are still constructed and wired by hand, after the starters they depend on; take a starter's product with `Starter.Get(boot)`. Register their shutdown with `boot.Attach(closeStore, err)`, `boot.Cleanup`, or `boot.Closer`: everything registered this way shares one table with the starters' resources and runs in reverse registration order during the kernel's close stage, before the log flush.
+- A starter whose product the application completes belongs between `start.New` and `Run`. `kafkastarter` builds the producers and consumers from `orbit.messaging.kafka`; the handlers go on afterwards, for example `kafkastarter.SubscribeTyped(kafkastarter.Starter.Get(boot), "order_events", handleOrderEvent)`. Every endpoint with a `consumer` block needs one before `Run`: the consumer unit fails at startup and names what is missing.
 - With [Wire](https://github.com/google/wire), the `Bootstrap` can be part of the dependency graph and starters ship a `Provide` function. Register the injector's cleanup with `boot.Cleanup(cleanup)` instead of deferring it, so it runs in the close stage rather than after `Run` returns.
 
 For a single-unit worker or an unusual composition, plain `orbit.Run` is smaller. The contracts, the close order, and the Wire layout are specified in [core design](DESIGN.md) §16; [`_examples/start`](../_examples/start/README.md) runs the same service in both forms, side by side with the manual composition in the [web example](../_examples/web/README.md).
@@ -260,6 +262,6 @@ Use `orbittest.Logger(t)` for test-scoped logs and `orbittest.RecordLifecycle(em
 - Read [core design](DESIGN.md) for precise lifecycle and cancellation contracts.
 - Read [configuration](CONFIG.md) for `contrib/config`.
 - Read [messaging](MESSAGING.md) for publisher, subscription, retry, and Kafka patterns.
-- See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka with Wire-generated wiring.
+- See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka on the assembly layer, with Wire building the dependency graph.
 - See the [start example](../_examples/start/README.md) for the same service assembled by hand and with starters plus Wire.
 - Read [contributing and development](../CONTRIBUTING.md) before changing this repository.

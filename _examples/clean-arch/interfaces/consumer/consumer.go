@@ -1,114 +1,69 @@
-// Package consumer 是订单上下文的入站适配器（事件消费）：把领域事件接到消息订阅上。
+// Package consumer 是订单上下文的入站适配器（事件消费）：把领域事件接到 Kafka 订阅上。
 //
-// 它产出 *messaging.Subscriptions——本身就是一个 orbit.Unit：Up 开始消费，Down 排空在途消息、
-// 提交位点并关闭 Receiver。Receiver 的创建在 infrastructure/kafka；消息处理语义（重试、死信、并发）在这里。
+// 它只有 handler 本身。连接、订阅器与消费 unit 归 contrib/messaging/kafka/starter（按
+// orbit.messaging.kafka 配置代建）；重试、并发、排空窗口与死信去向是订阅的处理语义，
+// 写在该端点的 consumer 配置块里。本包在构造时把 handler 挂到 starter 的产物上——
+// 这一步必须在 start.New 之后、Run 之前完成，消费 unit 启动时会核对一个不缺。
 package consumer
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/google/wire"
 
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/orderapp"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
+	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
 )
 
 // DeadLetterTopic 是 order.created 的死信逻辑名：处理失败且重试耗尽的消息发到这里。
-// 配置里必须有一个同名、带 producer 的端点。
+// 配置里必须有一个同名、带 producer 的端点，order.created 的 consumer 块用 dead_letter 指向它。
 const DeadLetterTopic = order.CreatedEventName + ".DLT"
 
-// Config 配置订阅层：重试、并发与排空。它们是消息处理语义，不是 Kafka 驱动参数；
-// 零值字段取 messaging 的默认行为。
-type Config struct {
-	// RetryAttempts 是单条消息处理的最大尝试次数（含首次）；0 表示不重试。
-	RetryAttempts int `yaml:"retry_attempts"`
-	// RetryDelay 是两次尝试之间的等待；0 表示不等待。
-	RetryDelay time.Duration `yaml:"retry_delay"`
-	// Concurrency 是 order.created 订阅的并发处理数；0 表示 1（顺序处理）。
-	// 不同订单之间并发，同一订单的事件按 key 保序。
-	Concurrency int `yaml:"concurrency"`
-	// InflightTimeout 是关停时等在途消息处理完的排空窗口；0 表示 messaging 默认（30s）。
-	// 服务的 ShutdownTimeout 要盖得住它加上关闭 Receiver、提交位点的时间。
-	InflightTimeout time.Duration `yaml:"inflight_timeout"`
-}
-
-// ProviderSet 贡献订阅运行时。
+// ProviderSet 贡献订阅 handler。
 var ProviderSet = wire.NewSet(New)
 
-// New 建订阅运行时并注册本服务的全部 handler。
-//
-// 所有权：调用即接管 receivers 里的全部 Receiver。返回的 cleanup 交给 Wire，
-// 在装配中途失败时关闭它们；正常运行时 Down 由 orbit.Run 调用，cleanup 再调是 no-op。
-//
-// 失败策略：重试耗尽的消息经 DLQErrorHandler 发到 DeadLetterTopic。死信发不出去
-// （topic 未注册）时原消息不 Ack——绝不在死信落盘之前悄悄确认。
-func New(
-	cfg Config,
-	receivers map[messaging.TopicMapping]messaging.Receiver,
-	pubs *messaging.Publishers,
-	orders *orderapp.Service,
-	logger *slog.Logger,
-) (*messaging.Subscriptions, func(), error) {
-	if logger == nil {
-		logger = slog.Default()
+// Handlers 是本适配器挂到 Kafka starter 上的全部 handler。它没有行为：New 返回它只表示
+// “已经挂好了”。Wire 只构造返回值被用到的 provider，所以这个句柄要放进组合根的 deps——
+// 不引用它，New 就不会被调用，handler 也就没挂上。
+type Handlers struct{}
+
+// New 把本服务的全部 handler 挂到 Kafka starter 的产物上。逻辑名没有配置、那个端点没有 consumer 块
+// 都在这里报错。先挂上的不用回滚：订阅器归 starter 所有，装配失败时随集群连接一起回滚。
+func New(k *kafkastarter.Kafka, orders *orderapp.Service, logger *slog.Logger) (*Handlers, error) {
+	if err := kafkastarter.SubscribeTyped(k, order.CreatedEventName, OnCreated(orders, logger)); err != nil {
+		return nil, fmt.Errorf("consumer: subscribe %s: %w", order.CreatedEventName, err)
 	}
-	subs, err := messaging.NewSubscriptions(receivers,
-		messaging.WithSubscriberLogger(logger),
-		messaging.WithErrorHandler(messaging.DLQErrorHandler(pubs, DeadLetterTopic)),
-		messaging.WithSubscribeMiddleware(messaging.Retry(cfg.RetryAttempts, cfg.RetryDelay)),
-	)
-	if err != nil {
-		return nil, nil, err // NewSubscriptions 失败时已经关闭全部 Receiver
+	if err := k.Subscribe(DeadLetterTopic, OnDeadLetter(logger)); err != nil {
+		return nil, fmt.Errorf("consumer: subscribe %s: %w", DeadLetterTopic, err)
 	}
-	if err := subscribe(subs, orders, cfg, logger); err != nil {
-		// Up 之前调用 Down：关闭已接管的全部 Receiver。
-		_ = subs.Down(context.Background())
-		return nil, nil, err
-	}
-	return subs, func() { _ = subs.Down(context.Background()) }, nil
+	return &Handlers{}, nil
 }
 
-// subscribe 注册本服务的 handler。Subscribe 是纯本地的静态注册，只能在 Up 之前调用。
-func subscribe(subs *messaging.Subscriptions, orders *orderapp.Service, cfg Config, logger *slog.Logger) error {
-	// 订单事件：按 key（订单 ID）保序，不同订单之间并发；关停时给在途处理一个有界的排空窗口。
-	// 两个选项的零值都是 messaging 的默认行为，负数在 Subscribe 时报错。
-	consume := []messaging.SubscribeOption{messaging.WithOrdering(messaging.OrderByKey)}
-	if cfg.Concurrency != 0 {
-		consume = append(consume, messaging.WithConcurrency(cfg.Concurrency))
+// OnCreated 是 order.created 的 handler：确认订单。并发、保序与排空窗口不在这里设——
+// 它们是订阅的处理语义，写在端点的 consumer 块里（concurrency / ordering / inflight_timeout）。
+func OnCreated(orders *orderapp.Service, logger *slog.Logger) messaging.TypedHandler[order.Created] {
+	return func(ctx context.Context, m *messaging.TypedMessage[order.Created]) error {
+		if err := orders.ConfirmOrder(ctx, m.Payload.OrderID); err != nil {
+			return err
+		}
+		logger.InfoContext(ctx, "order confirmed", "order_id", m.Payload.OrderID)
+		return nil
 	}
-	if cfg.InflightTimeout != 0 {
-		consume = append(consume, messaging.WithInflightTimeout(cfg.InflightTimeout))
-	}
-	if err := messaging.SubscribeTyped(subs, order.CreatedEventName,
-		func(ctx context.Context, m *messaging.TypedMessage[order.Created]) error {
-			if err := orders.ConfirmOrder(ctx, m.Payload.OrderID); err != nil {
-				return err
-			}
-			logger.InfoContext(ctx, "order confirmed", "order_id", m.Payload.OrderID)
-			return nil
-		},
-		consume...,
-	); err != nil {
-		return fmt.Errorf("consumer: subscribe %s: %w", order.CreatedEventName, err)
-	}
+}
 
-	// 死信巡检：只记录，不自动重投——重投是带业务判断的运维动作。这个 handler 永远返回 nil，
-	// 所以死信不会被再次投进死信 topic。
-	if err := subs.Subscribe(DeadLetterTopic,
-		func(ctx context.Context, m *messaging.Message) error {
-			logger.WarnContext(ctx, "dead letter received",
-				"key", m.Key,
-				"origin", m.Header(messaging.HeaderOriginalDestination),
-				"error", m.Header(messaging.HeaderError),
-			)
-			return nil
-		},
-	); err != nil {
-		return fmt.Errorf("consumer: subscribe %s: %w", DeadLetterTopic, err)
+// OnDeadLetter 是死信巡检的 handler：只记录，不自动重投——重投是带业务判断的运维动作。
+// 它永远返回 nil，所以死信不会被再次投进死信 topic。
+func OnDeadLetter(logger *slog.Logger) messaging.HandlerFunc {
+	return func(ctx context.Context, m *messaging.Message) error {
+		logger.WarnContext(ctx, "dead letter received",
+			"key", m.Key,
+			"origin", m.Header(messaging.HeaderOriginalDestination),
+			"error", m.Header(messaging.HeaderError),
+		)
+		return nil
 	}
-	return nil
 }

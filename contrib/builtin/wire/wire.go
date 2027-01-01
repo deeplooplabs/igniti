@@ -35,7 +35,8 @@
 //		return nil, nil, nil
 //	}
 //
-// 完整的可运行示例见仓库的 _examples/clean-arch（DDD/Clean 分层 + Wire 装配）。
+// 完整的可运行示例见仓库的 _examples/clean-arch（DDD/Clean 分层）：它走装配层，Bootstrap 进
+// Wire 依赖图，不 import 本包。不经装配层时按上面的模板写。
 package wire
 
 import (

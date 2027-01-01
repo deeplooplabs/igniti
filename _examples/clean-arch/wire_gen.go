@@ -8,21 +8,23 @@ package main
 
 import (
 	"context"
-	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/orderapp"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/kafka"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/postgres"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/consumer"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/rest"
-	"log/slog"
+	"github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	"github.com/deeplooplabs/orbit/contrib/sql/starter"
+	"github.com/deeplooplabs/orbit/contrib/start"
+	"github.com/deeplooplabs/orbit/contrib/web/starter"
 )
 
 // Injectors from wire.go:
 
-// build 是 Wire 注入器：输入配置与 logger，输出依赖图造出来的句柄（deps）和一条 cleanup 链。
-// 它只负责造依赖，不做任何装配决策——跑哪些 unit、注册哪些探针、关哪些资源，
-// 全在 app.go 的 run 里用普通 Go 写。
+// initialize 是 Wire 注入器：输入配置，输出依赖图造出来的句柄（deps）和一条 cleanup 链。
+// 它只负责造依赖，不做装配决策——启用哪些 starter、跑哪些 unit、登记哪些收尾，
+// 由各 starter 与 provider 在构造时登记进 Bootstrap。
 //
 // 改动本文件或任何 provider 之后重新生成（wire 是 go.mod 里声明的 tool，不需要单独安装）：
 //
@@ -31,85 +33,67 @@ import (
 // 不要用 go generate：生成物自带的 go:generate 指令带 -mod=mod，在仓库的 go.work 下会报错。
 // 生成物 wire_gen.go 要提交；提交前用 go tool wire diff ./... 确认它与注入器一致。
 // 失败路径由生成物负责：任何一个 provider 出错，已经成功的 provider 的 cleanup 按构造的逆序被调用。
-func build(ctx context.Context, cfg Config, logger *slog.Logger) (*deps, func(), error) {
-	health := orbit.NewHealth()
-	config := cfg.HTTP
-	listener, cleanup, err := rest.Listen(config)
+func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
+	v := startOptions()
+	bootstrap, cleanup, err := start.New(ctx, cfg, v...)
 	if err != nil {
 		return nil, nil, err
 	}
-	sqlConfig := cfg.Postgres
-	db, cleanup2, err := postgres.Open(ctx, sqlConfig)
+	databases, err := sqlstarter.Provide(bootstrap)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	db, err := postgres.Open(ctx, databases)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 	orderRepository := postgres.NewOrderRepository(db)
 	service := orderapp.NewService(orderRepository)
-	handler := rest.Handler(service, health, logger)
-	server, err := rest.Server(handler)
+	logger := start.Logger(bootstrap)
+	handler := rest.Handler(service, logger)
+	server, err := webstarter.Provide(bootstrap, handler)
 	if err != nil {
-		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
 	postgresOutbox := postgres.NewOutbox(db)
-	endpoints := cfg.Kafka
-	brokers, cleanup3, err := kafka.Open(ctx, endpoints, logger)
+	publishers := kafkastarter.Publishers(bootstrap)
+	eventPublisher, err := kafka.NewEventPublisher(publishers)
 	if err != nil {
-		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	publishers, cleanup4, err := kafka.NewPublishers(brokers, logger)
-	if err != nil {
-		cleanup3()
-		cleanup2()
-		cleanup()
-		return nil, nil, err
-	}
-	eventPublisher := kafka.NewEventPublisher(publishers)
-	outboxConfig := cfg.Outbox
+	config := cfg.Outbox
 	clock := newOutboxClock()
-	relay, err := outbox.NewRelay(postgresOutbox, eventPublisher, outboxConfig, clock, logger)
+	relay, err := outbox.NewRelay(postgresOutbox, eventPublisher, config, clock, logger)
 	if err != nil {
-		cleanup4()
-		cleanup3()
-		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	consumerConfig := cfg.Consumer
-	v, err := kafka.NewReceivers(brokers)
+	mainRelayUnit, err := newRelayUnit(bootstrap, relay)
 	if err != nil {
-		cleanup4()
-		cleanup3()
-		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	subscriptions, cleanup5, err := consumer.New(consumerConfig, v, publishers, service, logger)
+	kafkastarterKafka, err := kafkastarter.Provide(bootstrap)
 	if err != nil {
-		cleanup4()
-		cleanup3()
-		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	v2 := newUnits(listener, server, relay, subscriptions)
+	handlers, err := consumer.New(kafkastarterKafka, service, logger)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
 	mainDeps := &deps{
-		health:     health,
-		units:      v2,
-		ln:         listener,
-		db:         db,
-		publishers: publishers,
-		brokers:    brokers,
+		Boot:     bootstrap,
+		Web:      server,
+		Relay:    mainRelayUnit,
+		Handlers: handlers,
 	}
 	return mainDeps, func() {
-		cleanup5()
-		cleanup4()
-		cleanup3()
-		cleanup2()
 		cleanup()
 	}, nil
 }

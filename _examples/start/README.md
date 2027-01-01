@@ -74,7 +74,7 @@ orbit:
   drain_timeout: 0s
   ...
   data:
-    databases:                           # contrib/sql/starter：键是库名，业务代码按它取库
+    database:                            # contrib/sql/starter：键是库名，业务代码按它取库
       main: {driver: example-kv, dsn: start-example-main, pool: {max_open_conns: 4, max_idle_conns: 2}}
       archive: {driver: example-kv, dsn: start-example-archive, pool: {max_open_conns: 2}}
   server:
@@ -237,5 +237,6 @@ go test -race ./...
 两种装配形态跑同一组端到端场景（在 [`internal/exampletest`](./internal/exampletest/exampletest.go)）：
 走一遍全部接口后优雅关停并核对收尾顺序；业务端口被占时当场失败并回滚；配置漏了一个库时在装配期报错。
 
-`_examples/web` 是手工从零接线（不经装配层）的版本，`_examples/clean-arch` 是 Wire 只造依赖的版本，
-可以对照着看装配层省掉了哪些样板。
+`_examples/web` 是手工从零接线（不经装配层）的版本，可以对照着看装配层省掉了哪些样板。
+`_examples/clean-arch` 是同一套装配层用在带外部依赖的服务上的样子：PostgreSQL、Kafka 与 Wire 进图，
+sql / kafka / web 三个 starter 进同一张依赖图，订阅型适配器在 starter 的产物上挂 handler。
