@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,9 @@ func WithoutEnv() Option {
 //
 // 优先级只有一句：defaults < 文件 < 环境变量。
 // 命令行参数不在这里处理 —— 由 main 解析后显式覆盖。
+//
+// T 是一个 struct：环境变量覆盖靠字段上的 env tag，非 struct 的 T 在应用环境变量时返回错误。
+// 内嵌的结构体（即使类型名未导出）里的 env tag 同样生效；其余未导出字段不参与。
 //
 // 环境变量有两个入口（都由 WithoutEnv 一起关闭）：
 //   - env tag 用完整名写在 tag 里（env:"APP_HTTP_ADDR"），可直接全局搜索定位；
@@ -95,9 +99,7 @@ func decodeFile(path string, raw []byte, out any, env bool) error {
 	// 占位符只在 YAML 里展开：JSON 没有节点级 API，不做文本替换。
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".json":
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(out); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeJSON(raw, out); err != nil {
 			return fmt.Errorf("config: parse %s: %w", path, err)
 		}
 		return nil
@@ -109,9 +111,20 @@ func decodeFile(path string, raw []byte, out any, env bool) error {
 	}
 }
 
+func decodeJSON(raw []byte, out any) (err error) {
+	defer recoverDecode(&err)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 // decodeYAML 把 YAML 原文解码进 out：未知键报错；env 为 true 时先展开值里的 ${VAR} 占位符。
 // Load（文件）与 YAMLDecoder（动态配置）共用这一条路径。
-func decodeYAML(raw []byte, out any, env bool) error {
+func decodeYAML(raw []byte, out any, env bool) (err error) {
+	defer recoverDecode(&err)
 	if !bytes.Contains(raw, []byte("${")) {
 		// 没有 ${：直接严格解码（占位符引入之前的唯一路径，行为不变）。
 		dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -142,6 +155,18 @@ func decodeYAML(raw []byte, out any, env bool) error {
 	}
 	// 值从展开后的原文树解码：节点带着原文行号，类型错误报的就是原文的行。
 	return doc.Decode(out)
+}
+
+// recoverDecode 把解码过程中逃出来的 panic 转成错误（调用方 defer 在返回 error 的函数里）。
+//
+// 两种来源都不该打崩调用方：yaml.v3 对自相矛盾的 struct tag 直接 panic（内联字段与外层字段
+// 声明了同一个键、",inline" 标在非 struct / map 字段上），而不是返回解码错误——这是配置类型
+// 的缺陷，不管给什么文件都会炸；类型自己的 UnmarshalJSON / UnmarshalYAML 里 panic 同理。
+// 返回的错误不带 config: 前缀，由调用方按自己的路径包装；带堆栈，方便定位到自定义方法。
+func recoverDecode(err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("decode panicked: %v\n%s", r, debug.Stack())
+	}
 }
 
 // checkStructure 做未知键检查，只检查、不写 out。
@@ -207,27 +232,36 @@ func mapLines(src, dst *yaml.Node, m map[int]int) {
 
 var durationType = reflect.TypeOf(time.Duration(0))
 
+// applyEnv 按 env tag 用环境变量覆盖 v 里的字段值，v 必须是一个 struct。
+//
+// 递归只沿结构体字段向下：没有 env tag 的嵌套结构体继续递归，指针块只在已非 nil 时递归——
+// 环境变量能覆盖文件/默认值种下的块里带 tag 的叶子，但不能把 nil 块凭空"激活"。
+// map 的值与切片的元素进不去：这类值里的机密用 YAML 占位符引用环境变量。
 func applyEnv(v reflect.Value) error {
+	if v.Kind() != reflect.Struct {
+		// Load 的 T 不是 struct：没有字段可挂 env tag。报错，而不是让下面的 NumField panic。
+		return fmt.Errorf("config: T must be a struct, got %s", v.Type())
+	}
 	t := v.Type()
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
 		fv := v.Field(i)
+		tag := field.Tag.Get("env")
+
 		if !fv.CanSet() {
+			// 未导出字段写不了，跳过。唯一的例外是未导出类型的内嵌结构体：字段自身只读
+			// （把未导出的 base 以 yaml:",inline" 内嵌是常见写法），但它导出的子字段可写，
+			// 没有 env tag 时照常递归，否则 base 里的 env tag 会被静默忽略。
+			if field.Anonymous && tag == "" {
+				if err := applyNested(fv); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 
-		tag := field.Tag.Get("env")
 		if tag == "" {
-			// 没有 env tag 的嵌套结构体继续递归。指针块只在已非 nil 时递归：
-			// 环境变量能覆盖文件/默认值种下的块里带 tag 的叶子，但不能把 nil 块凭空"激活"。
-			var err error
-			switch {
-			case fv.Kind() == reflect.Struct && fv.Type() != durationType:
-				err = applyEnv(fv)
-			case fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Struct && !fv.IsNil():
-				err = applyEnv(fv.Elem())
-			}
-			if err != nil {
+			if err := applyNested(fv); err != nil {
 				return err
 			}
 			continue
@@ -247,6 +281,18 @@ func applyEnv(v reflect.Value) error {
 		if err := setFromString(fv, raw); err != nil {
 			return fmt.Errorf("config: env %s: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// applyNested 对没有 env tag 的字段里"该递归的结构体"继续应用环境变量：
+// 结构体字段本身，或已非 nil 的结构体指针。其余类型（标量、time.Duration、切片、map、nil 指针）不递归。
+func applyNested(fv reflect.Value) error {
+	switch {
+	case fv.Kind() == reflect.Struct && fv.Type() != durationType:
+		return applyEnv(fv)
+	case fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Struct && !fv.IsNil():
+		return applyEnv(fv.Elem())
 	}
 	return nil
 }
