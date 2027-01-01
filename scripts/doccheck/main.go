@@ -13,6 +13,7 @@
 // （orbithttp / orbitgrpc / orbitlog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
 // contrib/log/zap（包名 zap）与 contrib/log/zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
 // 说的多半是上游库，只核对 orbitzap / orbitzerolog 的写法。
+// contrib/telemetry/slog（包名 slog）同理：裸写 slog.X 说的多半是标准库 log/slog，只核对 otelslog 的写法。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
@@ -38,10 +39,11 @@ var alias = map[string]string{
 	"orbitzap":     "zap",
 	"orbitzerolog": "zerolog",
 	"orbitsql":     "sql",
+	"otelslog":     "slog",
 }
 
 // 与标准库或第三方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
-var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true, "sql": true}
+var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true, "sql": true, "slog": true}
 
 // 与自有包同名的标准库或第三方包里、文档会引用到的符号：不算漂移。
 // 遇到新的误报，先确认它确实属于对方的包，再补进这里。

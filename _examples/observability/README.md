@@ -31,18 +31,20 @@ The example's `main.go` shows HTTP server middleware, lifecycle observation,
 and trace-correlated `slog`. The other optional adapters use the same explicit
 providers and propagator:
 
-- **HTTP client:** pass `telemetry.TracerProvider()`, `MeterProvider()`, and
-  `Propagator()` to `webotel.NewTransport`, then install the returned transport
-  on an `http.Client`. Query values are restored only before the network
-  transport and are not written to client span attributes.
+- **HTTP client:** pass `telemetry.Telemetry.TracerProvider()`,
+  `telemetry.Telemetry.MeterProvider()`, and `telemetry.Telemetry.Propagator()` to
+  `webotel.NewTransport`, then install the returned transport on an `http.Client`.
+  Query values are restored only before the network transport and are not
+  written to client span attributes.
 - **gRPC:** build a `grpcotel.Config` from those three accessors; pass
   `NewServerOption` to `grpc.NewServer` and `NewDialOption` to `grpc.NewClient`.
-- **SQL:** create a hook with `sqlotel.NewHook(telemetry.TracerProvider())` and
-  pass it to `orbitsql.Open` via `orbitsql.WithHook`.
+- **SQL:** create a hook with
+  `sqlotel.NewHook(telemetry.Telemetry.TracerProvider())` and pass it to
+  `orbitsql.Open` via `orbitsql.WithHook`.
 - **Messaging:** create the instrumentation with
-  `messagingotel.New(telemetry.TracerProvider(), telemetry.Propagator())`; attach
-  its publish and subscribe middleware with `messaging.WithPublishMiddleware`
-  and `messaging.WithSubscribeMiddleware`.
+  `messagingotel.New(telemetry.Telemetry.TracerProvider(), telemetry.Telemetry.Propagator())`;
+  attach its publish and subscribe middleware with
+  `messaging.WithPublishMiddleware` and `messaging.WithSubscribeMiddleware`.
 - **Logging:** `telemetry/slog.NewHandler` keeps the supplied standard-library
   handler, adds `trace_id` and `span_id` to correlated records, and also exports
   them through OTel Logs.
