@@ -1,6 +1,6 @@
 // Package kafka 是本服务连接 Kafka 的出站适配器：实现应用层的 outbox.Publisher 端口。
 //
-// 连接、发布器、订阅器与它们的所有权不在这里——那部分由 contrib/messaging/kafka/starter 按
+// 连接、发布器、订阅器与它们的所有权不在这里——那部分由 contrib/messaging/kafka/start 按
 // orbit.messaging.kafka 配置代建。本包只做一件事：把 starter 的发布器集合适配成 outbox.Publisher。
 // 消息语义（订阅 handler、重试、死信）在 interfaces/consumer；物理 topic 名只出现在配置里，
 // 代码各处只用逻辑名。
@@ -25,7 +25,7 @@ var ProviderSet = wire.NewSet(
 )
 
 // NewEventPublisher 创建 outbox relay 用的事件出口。pubs 是 Kafka starter 的发布器集合
-// （组合根用投影 kafkastarter.Publishers 取得）；一个端点都没配 producer 时它是 nil，
+// （组合根用投影 kafkastart.Publishers 取得）；一个端点都没配 producer 时它是 nil，
 // outbox 的事件无处可发，所以在这里就报错。
 func NewEventPublisher(pubs *messaging.Publishers) (*EventPublisher, error) {
 	if pubs == nil {

@@ -2,8 +2,8 @@
 //
 // 它把 HTTP 请求翻译成用例调用，再把结果呈现为 JSON：线上的请求与响应形状定义在这里，
 // 不跟着领域结构走。监听、超时、中间件链、探针与 http.Server 不在这里——它们由
-// contrib/web/starter 按 orbit.server.http 的配置代建；本包只产出根 http.Handler，
-// 在组合根经 webstarter.Provide 交给 starter，业务路由与健康探针因此落在同一棵路由树、过同一条中间件链。
+// contrib/web/start 按 orbit.server.http 的配置代建；本包只产出根 http.Handler，
+// 在组合根经 webstart.Provide 交给 starter，业务路由与健康探针因此落在同一棵路由树、过同一条中间件链。
 package rest
 
 import (

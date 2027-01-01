@@ -1,4 +1,4 @@
-package kafkastarter
+package kafkastart
 
 import (
 	"context"

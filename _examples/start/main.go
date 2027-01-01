@@ -24,9 +24,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/appconfig"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kv"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/ops"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 
 	// 驱动 example-kv 由应用 import 注册：contrib/sql 与它的 starter 都不替你 import 驱动。
 	_ "github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
@@ -54,8 +54,8 @@ func run(ctx context.Context, cfg appconfig.Config, opts ...orbit.Option) error 
 	//    由装配层构造。顺序就是书写顺序：业务端口排在最后，它起不来时前面建好的资源都由 New 逆序回滚。
 	boot, abort, err := start.New(ctx, cfg, start.With(
 		ops.Starter,
-		sqlstarter.Starter.With(sqlstarter.WithLogging()), // SQL 访问日志（Debug 级），记到装配层的日志器
-		webstarter.Starter,
+		sqlstart.Starter.With(sqlstart.WithLogging()), // SQL 访问日志（Debug 级），记到装配层的日志器
+		webstart.Starter,
 	))
 	if err != nil {
 		return err // 端口冲突、数据库连不上、配置写错都在这一行报错
@@ -65,11 +65,11 @@ func run(ctx context.Context, cfg appconfig.Config, opts ...orbit.Option) error 
 
 	// 2. 业务组件：普通构造函数，依赖 starter 的产物（Get 取）。构造函数交出的收尾由 Attach 登记：
 	//    它登记在 starter 之后，所以按逆序先于连接池执行——Store.Close 要写库，这个顺序是它成立的前提。
-	store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger())
+	store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger())
 	if err := boot.Attach(closeStore, err); err != nil {
 		return err
 	}
-	web := webstarter.Starter.Get(boot)
+	web := webstart.Starter.Get(boot)
 	api.Mount(web.Mux(), cfg.API, store, boot.Logger())
 
 	boot.Logger().Info("service starting", "http_addr", web.Addr(), "ops_addr", ops.Starter.Get(boot).Addr())

@@ -14,10 +14,10 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/postgres"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/consumer"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/rest"
-	"github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
-	"github.com/deeplooplabs/orbit/contrib/sql/starter"
+	"github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
+	"github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	"github.com/deeplooplabs/orbit/contrib/web/starter"
+	"github.com/deeplooplabs/orbit/contrib/web/start"
 )
 
 // Injectors from wire.go:
@@ -39,7 +39,7 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	databases, err := sqlstarter.Provide(bootstrap)
+	databases, err := sqlstart.Provide(bootstrap)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
@@ -53,13 +53,13 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 	service := orderapp.NewService(orderRepository)
 	logger := start.Logger(bootstrap)
 	handler := rest.Handler(service, logger)
-	server, err := webstarter.Provide(bootstrap, handler)
+	server, err := webstart.Provide(bootstrap, handler)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 	postgresOutbox := postgres.NewOutbox(db)
-	publishers := kafkastarter.Publishers(bootstrap)
+	publishers := kafkastart.Publishers(bootstrap)
 	eventPublisher, err := kafka.NewEventPublisher(publishers)
 	if err != nil {
 		cleanup()
@@ -77,12 +77,12 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 		cleanup()
 		return nil, nil, err
 	}
-	kafkastarterKafka, err := kafkastarter.Provide(bootstrap)
+	kafkastartKafka, err := kafkastart.Provide(bootstrap)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	handlers, err := consumer.New(kafkastarterKafka, service, logger)
+	handlers, err := consumer.New(kafkastartKafka, service, logger)
 	if err != nil {
 		cleanup()
 		return nil, nil, err

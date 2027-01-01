@@ -1,7 +1,7 @@
 // Package postgres 是订单与 outbox 的出站适配器（PostgreSQL）：取出连接池、执行迁移，
 // 并实现领域层与应用层定义的两个端口——order.Repository 与 outbox.Store。
 //
-// 生命周期：连接池由 contrib/sql/starter 打开与关闭（启动期 Ping、db.main 健康检查也在它那里）；
+// 生命周期：连接池由 contrib/sql/start 打开与关闭（启动期 Ping、db.main 健康检查也在它那里）；
 // 本包不拥有连接池，只按名字取库、在启动期执行一次幂等迁移。连接池在 unit 全部停止之后、
 // Run 返回之前关闭。
 package postgres
@@ -15,7 +15,7 @@ import (
 
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 
 	// pgx 的 database/sql 驱动（驱动名 "pgx"）；连接池由 sql starter 打开。
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -46,7 +46,7 @@ type DB struct {
 // Open 取出 sql starter 打开的连接池并执行幂等迁移——启动期就知道数据库够不够用，
 // 而不是等第一个请求。库名没有配置时错误点名它；迁移失败时返回的错误让装配中止，
 // 连接池不用自己关：它归 starter 所有。
-func Open(ctx context.Context, dbs *sqlstarter.Databases) (*DB, error) {
+func Open(ctx context.Context, dbs *sqlstart.Databases) (*DB, error) {
 	pool, err := dbs.Get(Database)
 	if err != nil {
 		return nil, err

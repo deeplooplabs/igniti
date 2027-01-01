@@ -19,7 +19,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/internal/testutil"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
 	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
 	"github.com/deeplooplabs/orbit/orbittest"
 )
@@ -92,31 +92,31 @@ func TestNewNamesTheEndpointThatIsNotConfigured(t *testing.T) {
 	var cfg struct {
 		Orbit struct {
 			start.Config
-			Messaging struct{ Kafka kafkastarter.Config }
+			Messaging struct{ Kafka kafkastart.Config }
 		}
 	}
 	// 排空预算按 starter 的默认值最多到 40s（inflight 30s + 关 Receiver 10s）：关停预算给足，
 	// starter 才不提示预算不足。本测试不 Run，并不真的等它。
 	cfg.Orbit.ShutdownTimeout = 45 * time.Second
-	cfg.Orbit.Messaging.Kafka = kafkastarter.Config{
+	cfg.Orbit.Messaging.Kafka = kafkastart.Config{
 		consumer.DeadLetterTopic: { // 只配了死信端点：订单事件的端点漏了
 			Config:   driver.Config{Brokers: []string{"127.0.0.1:1"}},
 			Topic:    "orders-dlt-v1",
 			Producer: &driver.ProducerConfig{},
-			Consumer: &kafkastarter.Subscription{ConsumerConfig: driver.ConsumerConfig{Group: "dlq-inspector"}},
+			Consumer: &kafkastart.Subscription{ConsumerConfig: driver.ConsumerConfig{Group: "dlq-inspector"}},
 		},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.With(kafkastarter.Starter.With(kafkastarter.WithoutPing())))
+	boot, abort, err := start.New(context.Background(), cfg, start.With(kafkastart.Starter.With(kafkastart.WithoutPing())))
 	if err != nil {
 		t.Fatalf("enable the kafka starter: %v", err)
 	}
 	defer abort()
 
-	handlers, err := consumer.New(kafkastarter.Starter.Get(boot), orderapp.NewService(ordermem.New()), orbittest.Logger(t))
+	handlers, err := consumer.New(kafkastart.Starter.Get(boot), orderapp.NewService(ordermem.New()), orbittest.Logger(t))
 	if handlers != nil {
 		t.Error("consumer.New returned handlers although a subscription failed")
 	}
-	want := `consumer: subscribe order.created: kafkastarter: topic "order.created" is not configured (configured: order.created.DLT)`
+	want := `consumer: subscribe order.created: kafkastart: topic "order.created" is not configured (configured: order.created.DLT)`
 	if err == nil || err.Error() != want {
 		t.Errorf("consumer.New error = %v\nwant %s", err, want)
 	}

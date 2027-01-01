@@ -1,6 +1,6 @@
 // Package kv 是示例的业务组件：一个极简的 KV 存储，背后是 orbit.data.database 里配置的两个连接池。
 //
-// 它演示业务组件怎么接进装配层：构造函数拿 starter 的产物（*sqlstarter.Databases）与装配层的日志器，
+// 它演示业务组件怎么接进装配层：构造函数拿 starter 的产物（*sqlstart.Databases）与装配层的日志器，
 // 返回值是 Wire provider 的形状 (T, func(), error)；收尾要回到 Bootstrap 的收尾表里，而不是自己 defer。
 package kv
 
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 )
 
 // 两个库在 orbit.data.database 里的键，与配置文件逐字对应。
@@ -51,7 +51,7 @@ type Store struct {
 //
 // 返回值是 Wire provider 的形状 (T, func(), error)：第二个值是它的收尾，Wire 把它并进注入器的
 // cleanup 链；手工装配时用 Bootstrap.Cleanup 登记。
-func New(dbs *sqlstarter.Databases, logger *slog.Logger) (*Store, func(), error) {
+func New(dbs *sqlstart.Databases, logger *slog.Logger) (*Store, func(), error) {
 	main, err := dbs.Get(Main)
 	if err != nil {
 		return nil, nil, err

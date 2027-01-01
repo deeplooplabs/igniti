@@ -9,28 +9,28 @@
 //
 //	type Orbit struct {
 //	    start.Config         `yaml:",inline"` // logging / health / 四个关停预算
-//	    Server  ServerConfig `yaml:"server"`  // 里面有 HTTP webstarter.Config
-//	    Data    DataConfig   `yaml:"data"`    // 里面有 Database sqlstarter.Config
+//	    Server  ServerConfig `yaml:"server"`  // 里面有 HTTP webstart.Config
+//	    Data    DataConfig   `yaml:"data"`    // 里面有 Database sqlstart.Config
 //	}
 //
 // 装配：把整份配置交给 New，用 With 声明 starter。装配层按类型在配置里找到每个 starter 的 Config 段
 // （必须恰好一处），替应用构造它；业务代码要它的产物时用 Get 取：
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstarter.Starter, webstarter.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstart.Starter, webstart.Starter))
 //	if err != nil {
 //	    return err // 任一 starter 起不来：已建好的资源在 New 里就逆序回滚完了
 //	}
 //	defer abort() // 没走到 Run（或 Run 之前失败）时逆序回滚已建好的资源；Run 之后只负责最后一次日志刷出
-//	store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger())
+//	store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger())
 //	if err := boot.Attach(closeStore, err); err != nil {
 //	    return err
 //	}
-//	api.Mount(webstarter.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
+//	api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
 //	return boot.Run()
 //
 // 定制一个 starter（钩子、根 handler）用它自己的 With，传进去的是该 starter 包的 Option：
 //
-//	start.With(sqlstarter.Starter.With(sqlstarter.WithLogging()), webstarter.Starter)
+//	start.With(sqlstart.Starter.With(sqlstart.WithLogging()), webstart.Starter)
 //
 // 用 Google Wire 时 Bootstrap 也在依赖图里：wire.Build 列上 start.New、一个 []start.Option 的
 // provider（New 是可变参数），业务 provider 用 start.Logger / start.Health / start.Emitter 取投影；
@@ -149,7 +149,7 @@ type LoggingConfig struct {
 // HealthConfig 是健康探针配置（orbit.health）。
 type HealthConfig struct {
 	// CheckTimeout 是 readiness 端点里单项检查的预算，默认 2s（orbithealth.DefaultCheckTimeout）。
-	// 由挂载探针的 starter（如 contrib/web/starter）读取。
+	// 由挂载探针的 starter（如 contrib/web/start）读取。
 	CheckTimeout time.Duration `yaml:"check_timeout" json:"check_timeout"`
 }
 
@@ -188,7 +188,7 @@ type Option func(*settings) error
 // With 声明要启用的 starter，New 按书写顺序启用它们；写多次 With 时先后拼接。
 // starter 需要定制时用它的 With 方法带上选项：
 //
-//	start.With(sqlstarter.Starter.With(sqlstarter.WithLogging()), webstarter.Starter)
+//	start.With(sqlstart.Starter.With(sqlstart.WithLogging()), webstart.Starter)
 //
 // 每个 starter 在配置里按类型找自己的配置段（必须恰好一处）并由装配层构造，应用不写一行构造代码。
 // 任何一个起不来，New 就返回错误，已建好的资源在 New 里回滚完。

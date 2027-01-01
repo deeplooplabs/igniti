@@ -116,7 +116,7 @@ orbit:
 	}
 }
 
-// 环境变量盖过文件。env tag 写在各段自己的结构体上：start.Config 内嵌、webstarter.Config 嵌在
+// 环境变量盖过文件。env tag 写在各段自己的结构体上：start.Config 内嵌、webstart.Config 嵌在
 // orbit.server.http 下面，ops.Config 嵌在 orbit.ops 下面，覆盖照样生效。
 func TestEnvironmentOverridesConfig(t *testing.T) {
 	t.Setenv("ORBIT_SERVER_HTTP_ADDR", "127.0.0.1:1")

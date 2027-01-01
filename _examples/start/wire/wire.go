@@ -9,9 +9,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/appconfig"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kv"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/ops"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 	"github.com/google/wire"
 )
 
@@ -36,8 +36,8 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 		// 需要业务产物的经各自的 Provide 启用（web 要业务产出的根 handler）。先后由依赖关系决定，
 		// 实际顺序见 wire_gen.go。
 		ops.Provide,
-		sqlstarter.Provide,
-		webstarter.Provide,
+		sqlstart.Provide,
+		webstart.Provide,
 
 		// 业务组件：普通构造函数直接进图，不 import Wire。
 		kv.New,

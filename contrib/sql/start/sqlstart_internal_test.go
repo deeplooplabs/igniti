@@ -1,4 +1,4 @@
-package sqlstarter
+package sqlstart
 
 import (
 	"reflect"

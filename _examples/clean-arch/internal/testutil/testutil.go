@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
 
 	// 维护连接用的 pgx 驱动（驱动名 "pgx"），与 infrastructure/postgres 一致。
@@ -125,7 +125,7 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 // 预建的物理 topic 见 compose 文件里的 init-topics。
 type Stack struct {
 	// Database 是维护连接的配置：指向共享的 orbit 库，建库、删库用它。
-	Database sqlstarter.Database
+	Database sqlstart.Database
 	// Brokers 是 Kafka 的地址。
 	Brokers []string
 }
@@ -140,7 +140,7 @@ func ComposeStack(t testing.TB) Stack {
 		t.Skip("set ORBIT_IT_PRODUCTION=1 to run against the docker compose stack (see README.md)")
 	}
 	return Stack{
-		Database: sqlstarter.Database{
+		Database: sqlstart.Database{
 			Driver: "pgx",
 			DSN:    "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable",
 		},
@@ -155,7 +155,7 @@ var databases atomic.Int64
 //
 // 栈可能同时被别的测试包、甚至一个正在运行的服务实例共用（它们用默认的 orbit 库），
 // 独占的库让“outbox 里恰好剩这几行”这类断言不受干扰。
-func Postgres(t testing.TB) sqlstarter.Database {
+func Postgres(t testing.TB) sqlstart.Database {
 	t.Helper()
 	stack := ComposeStack(t)
 	admin := stack.Database
@@ -176,7 +176,7 @@ func Postgres(t testing.TB) sqlstarter.Database {
 }
 
 // execAsAdmin 用栈自带的维护连接执行一条语句。
-func execAsAdmin(t testing.TB, cfg sqlstarter.Database, statement string) {
+func execAsAdmin(t testing.TB, cfg sqlstart.Database, statement string) {
 	t.Helper()
 	db, err := sql.Open(cfg.Driver, cfg.DSN)
 	if err != nil {
@@ -196,32 +196,32 @@ func execAsAdmin(t testing.TB, cfg sqlstarter.Database, statement string) {
 type bootConfig struct {
 	Orbit struct {
 		start.Config
-		Data      struct{ Database sqlstarter.Config }
-		Messaging struct{ Kafka kafkastarter.Config }
+		Data      struct{ Database sqlstart.Config }
+		Messaging struct{ Kafka kafkastart.Config }
 	} `yaml:"orbit"`
 }
 
 // OpenDatabases 只启用 sql starter，打开 databases 并返回它的产物（业务代码照常按名字取库）。
 // 测试结束时 starter 关闭连接池。默认在启动期 Ping，连不上当场失败；不碰数据库的用例传
-// sqlstarter.WithoutPing()。
-func OpenDatabases(t testing.TB, databases sqlstarter.Config, opts ...sqlstarter.Option) *sqlstarter.Databases {
+// sqlstart.WithoutPing()。
+func OpenDatabases(t testing.TB, databases sqlstart.Config, opts ...sqlstart.Option) *sqlstart.Databases {
 	t.Helper()
 	var cfg bootConfig
 	cfg.Orbit.Data.Database = databases
 	// opts 是具名的 Option 切片，Starter.With 摊不开它：用 start.WithOptions 转交。
-	boot, abort, err := start.New(context.Background(), cfg, start.With(start.WithOptions(sqlstarter.Starter, opts...)))
+	boot, abort, err := start.New(context.Background(), cfg, start.With(start.WithOptions(sqlstart.Starter, opts...)))
 	if err != nil {
 		t.Fatalf("enable the sql starter: %v", err)
 	}
 	t.Cleanup(abort)
-	return sqlstarter.Starter.Get(boot)
+	return sqlstart.Starter.Get(boot)
 }
 
 // StartKafka 只启用 Kafka starter，按 endpoints 连接 compose 栈里的 Kafka（启动期 Ping）。
 // ctx 是这次运行的生命周期：取消它，Boot.Run 就按正常关停的顺序停下来。
 // 它返回 Bootstrap 与 starter 的产物：消费由 starter 登记的 unit 驱动，测试挂好 handler 之后
 // 要自己调 boot.Run；测试结束时 starter 关闭发布器与集群连接。
-func StartKafka(t testing.TB, ctx context.Context, endpoints kafkastarter.Config) (*start.Bootstrap, *kafkastarter.Kafka) {
+func StartKafka(t testing.TB, ctx context.Context, endpoints kafkastart.Config) (*start.Bootstrap, *kafkastart.Kafka) {
 	t.Helper()
 	ComposeStack(t) // 未开选择加入时跳过
 	var cfg bootConfig
@@ -229,10 +229,10 @@ func StartKafka(t testing.TB, ctx context.Context, endpoints kafkastarter.Config
 	// starter 才不提示预算不足。测试并不真的等它。
 	cfg.Orbit.ShutdownTimeout = 45 * time.Second
 	cfg.Orbit.Messaging.Kafka = endpoints
-	boot, abort, err := start.New(ctx, cfg, start.With(kafkastarter.Starter))
+	boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter))
 	if err != nil {
 		t.Fatalf("enable the kafka starter: %v", err)
 	}
 	t.Cleanup(abort)
-	return boot, kafkastarter.Starter.Get(boot)
+	return boot, kafkastart.Starter.Get(boot)
 }

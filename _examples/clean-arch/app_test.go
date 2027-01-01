@@ -23,9 +23,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/rest"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/internal/testutil"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 	"github.com/deeplooplabs/orbit/orbittest"
 )
 
@@ -130,14 +130,14 @@ func TestWebStarterServesTheHandler(t *testing.T) {
 	cfg.Orbit.Server.HTTP.Addr = "127.0.0.1:0" // 系统分配端口：不与一个正在运行的示例实例抢 18090
 	runCtx, cancel := context.WithCancel(context.Background())
 	boot, abort, err := start.New(runCtx, cfg, start.With(
-		webstarter.Starter.With(webstarter.WithHandler(
+		webstart.Starter.With(webstart.WithHandler(
 			rest.Handler(orderapp.NewService(ordermem.New()), orbittest.Logger(t)),
 		)),
 	))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
-	base := "http://" + webstarter.Starter.Get(boot).Addr()
+	base := "http://" + webstart.Starter.Get(boot).Addr()
 
 	done := make(chan error, 1)
 	go func() { done <- boot.Run(orbit.WithSignals()) }()
@@ -216,7 +216,7 @@ func TestDrainWindowComesFromConfig(t *testing.T) {
 		stuck:      "stuck-" + strconv.FormatInt(time.Now().UnixNano(), 10),
 		entered:    make(chan struct{}, 1),
 	}
-	h := startKafkaOnly(t, repo, func(c *kafkastarter.Subscription) { c.InflightTimeout = window })
+	h := startKafkaOnly(t, repo, func(c *kafkastart.Subscription) { c.InflightTimeout = window })
 
 	h.publish(t, order.Created{OrderID: repo.stuck, Amount: 1})
 	select {
@@ -244,7 +244,7 @@ func TestDrainWindowComesFromConfig(t *testing.T) {
 // 另一头是往它的 topic 发事件的一个订单服务。
 type kafkaOnly struct {
 	boot   *start.Bootstrap
-	k      *kafkastarter.Kafka
+	k      *kafkastart.Kafka
 	orders *orderapp.Service
 	logs   *testutil.LogRecorder
 	suffix string // 本次运行的消费组后缀
@@ -259,7 +259,7 @@ type kafkaOnly struct {
 
 // startKafkaOnly 用示例默认配置里的 Kafka 段（指向 compose 栈）只启用 kafka starter。tune 改订单事件
 // 端点的 consumer 块。消费组每次运行换新名字：新组从 earliest 读起，一定读得到测试刚发的事件。
-func startKafkaOnly(t *testing.T, repo order.Repository, tune ...func(*kafkastarter.Subscription)) *kafkaOnly {
+func startKafkaOnly(t *testing.T, repo order.Repository, tune ...func(*kafkastart.Subscription)) *kafkaOnly {
 	t.Helper()
 	stack := testutil.ComposeStack(t)
 	h := &kafkaOnly{

@@ -1,11 +1,11 @@
-// Package sqlstarter 是 contrib/sql 的 starter：声明之后由装配层按 orbit.data.database 这一段配置
+// Package sqlstart 是 contrib/sql 的 starter：声明之后由装配层按 orbit.data.database 这一段配置
 // 批量打开连接池，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
 // 习惯上放在 orbit.data.database。它是一个以库名为键的映射，名字由应用自定，取库时用它：
 //
 //	type Data struct {
-//	    Database  sqlstarter.Config `yaml:"database"`
+//	    Database  sqlstart.Config `yaml:"database"`
 //	}
 //
 //	data:
@@ -25,16 +25,16 @@
 //
 // 用法只有两步：声明 starter（要日志钩子、要关 Ping 就用它的 With 带上），取它的产物按名字取库。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstarter.Starter.With(sqlstarter.WithLogging())))
+//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstart.Starter.With(sqlstart.WithLogging())))
 //	if err != nil {
 //	    return err // 驱动没注册、数据库连不上都在这里报，不会拖到第一次查询
 //	}
 //	defer abort()
-//	db, err := sqlstarter.Starter.Get(boot).Get("main")
+//	db, err := sqlstart.Starter.Get(boot).Get("main")
 //
 // Google Wire：Provide 同时是 provider，产出 *Databases；业务构造函数按名字取库。
 //
-//	func NewOrderRepo(dbs *sqlstarter.Databases) (*OrderRepo, error) {
+//	func NewOrderRepo(dbs *sqlstart.Databases) (*OrderRepo, error) {
 //	    db, err := dbs.Get("main")
 //	    if err != nil {
 //	        return nil, err
@@ -49,7 +49,7 @@
 //
 // 机密不要写进文件：映射不参与环境变量覆盖（contrib/config 只按 env tag 覆盖 struct 字段，进不了 map，
 // 库名与每个库的字段都一样），DSN 这类值在 YAML 里用 ${VAR} 占位符引用环境变量。
-package sqlstarter
+package sqlstart
 
 import (
 	"context"
@@ -184,19 +184,19 @@ func (d *Databases) Build(ctx context.Context, b start.Builder) error {
 	for i, name := range names {
 		c := d.cfg[name].config()
 		if err := c.Validate(); err != nil {
-			return fmt.Errorf("sqlstarter: database %q: %w", name, err)
+			return fmt.Errorf("sqlstart: database %q: %w", name, err)
 		}
 		configs[i] = c
 	}
 	hooks, err := d.hooksFor(b.Logger())
 	if err != nil {
-		return fmt.Errorf("sqlstarter: logging: %w", err)
+		return fmt.Errorf("sqlstart: logging: %w", err)
 	}
 
 	for i, name := range names {
 		db, err := orbitsql.Open(configs[i], orbitsql.WithHook(hooks...))
 		if err != nil {
-			return fmt.Errorf("sqlstarter: database %q: %w", name, err)
+			return fmt.Errorf("sqlstart: database %q: %w", name, err)
 		}
 		// 资源一建好就登记：后面的库再失败，由 Abort 逆序关掉已经打开的。
 		if err := b.Closer(&dbCloser{name: name, db: db}); err != nil {
@@ -212,7 +212,7 @@ func (d *Databases) Build(ctx context.Context, b start.Builder) error {
 		defer cancel()
 		for _, name := range names {
 			if err := d.dbs[name].PingContext(pingCtx); err != nil {
-				return fmt.Errorf("sqlstarter: database %q: ping: %w", name, err)
+				return fmt.Errorf("sqlstart: database %q: ping: %w", name, err)
 			}
 		}
 	}
@@ -225,7 +225,7 @@ func (d *Databases) Build(ctx context.Context, b start.Builder) error {
 	}
 
 	d.built = true
-	b.Logger().Debug("sqlstarter: databases ready", "databases", names, "ping", d.ping)
+	b.Logger().Debug("sqlstart: databases ready", "databases", names, "ping", d.ping)
 	return nil
 }
 
@@ -247,11 +247,11 @@ func (d *Databases) hooksFor(logger *slog.Logger) ([]orbitsql.Hook, error) {
 // Get 按名字取连接池。名字没有配置、或 starter 还没启用时返回错误。
 func (d *Databases) Get(name string) (*sql.DB, error) {
 	if !d.built {
-		return nil, errors.New("sqlstarter: databases are not built: take them from sqlstarter.Starter (Get) or Provide")
+		return nil, errors.New("sqlstart: databases are not built: take them from sqlstart.Starter (Get) or Provide")
 	}
 	db, ok := d.dbs[name]
 	if !ok {
-		return nil, fmt.Errorf("sqlstarter: database %q is not configured (configured: %s)", name, list(d.Names()))
+		return nil, fmt.Errorf("sqlstart: database %q is not configured (configured: %s)", name, list(d.Names()))
 	}
 	return db, nil
 }

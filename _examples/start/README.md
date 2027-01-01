@@ -45,7 +45,7 @@ ORBIT_SERVER_HTTP_ADDR=127.0.0.1:8081 EX_START_GREETING="hi there" go run .
 | 业务 `18085` | `GET /hello` | 返回 `{"message": "<greeting>"}`，响应头带 `X-Request-Id` |
 | 业务 `18085` | `GET /kv/{key}` | 返回 `{"key","value","source"}`；主库没有的键由归档库兜底，`source` 说明来自哪个库；两处都没有返回 404 Problem |
 | 业务 `18085` | `PUT /kv/{key}` | 请求体 `{"value": "..."}`，严格解码（空体、非法 JSON、未知字段、空值都是 400），成功返回 204 |
-| 业务 `18085` | `GET /healthz/live`、`GET /healthz/ready` | 由 `contrib/web/starter` 挂载；就绪探针逐项报告每个库：`{"status":"ok","checks":{"db.archive":"ok","db.main":"ok"}}` |
+| 业务 `18085` | `GET /healthz/live`、`GET /healthz/ready` | 由 `contrib/web/start` 挂载；就绪探针逐项报告每个库：`{"status":"ok","checks":{"db.archive":"ok","db.main":"ok"}}` |
 | 运维 `19096` | `GET /version`、`PUT/GET /loglevel`、`/debug/pprof/*` | 只绑回环；`/loglevel` 改的是应用日志的级别 |
 
 ```bash
@@ -74,11 +74,11 @@ orbit:
   drain_timeout: 0s
   ...
   data:
-    database:                            # contrib/sql/starter：键是库名，业务代码按它取库
+    database:                            # contrib/sql/start：键是库名，业务代码按它取库
       main: {driver: example-kv, dsn: start-example-main, pool: {max_open_conns: 4, max_idle_conns: 2}}
       archive: {driver: example-kv, dsn: start-example-archive, pool: {max_open_conns: 2}}
   server:
-    http:                                # contrib/web/starter
+    http:                                # contrib/web/start
       addr: 127.0.0.1:18085
       middlewares: [{request_id: true}, {access_log: true}, {recover: true}, {max_body: {limit: 65536}}]
   ops: {addr: 127.0.0.1:19096}           # internal/ops：示例里手写的一个 starter
@@ -101,19 +101,19 @@ api: {greeting: hello, orbit}             # 应用自己的段
 ```go
 boot, abort, err := start.New(ctx, cfg, start.With(     // 整份配置 + 声明要用哪些 starter
 	ops.Starter,
-	sqlstarter.Starter.With(sqlstarter.WithLogging()),   // 要定制就用 starter 自己的 With 带上选项
-	webstarter.Starter,
+	sqlstart.Starter.With(sqlstart.WithLogging()),   // 要定制就用 starter 自己的 With 带上选项
+	webstart.Starter,
 ))
 if err != nil {
 	return err                                            // 端口冲突、数据库连不上都在这一行报错
 }
 defer abort()                                            // 没走到 Run 时逆序回滚；Run 之后只负责最后一次刷日志
 
-store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger()) // 业务组件：普通构造函数
+store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger()) // 业务组件：普通构造函数
 if err := boot.Attach(closeStore, err); err != nil {                       // 收尾登记在 starter 之后 → 逆序时先执行
 	return err
 }
-api.Mount(webstarter.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger()) // 路由注册在 starter 的路由器上
+api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger()) // 路由注册在 starter 的路由器上
 
 return boot.Run(opts...)
 ```
@@ -122,7 +122,7 @@ return boot.Run(opts...)
   作用上去、再调它的 `Build`。`Build` 在 `start.New` 的调用栈里同步执行，所以端口冲突、数据库连不上、配置写错
   在 `New` 这一行就报错，已建好的资源由 `New` 逆序回滚，不带病启动。
 - **声明的顺序就是启用顺序**，它决定了回滚顺序与收尾顺序（见下）。
-- **starter 的产物用 `Get` 取**（`sqlstarter.Starter.Get(boot)`、`webstarter.Starter.Get(boot)`）；
+- **starter 的产物用 `Get` 取**（`sqlstart.Starter.Get(boot)`、`webstart.Starter.Get(boot)`）；
   业务组件之间的依赖用普通构造函数参数传递，Bootstrap 不是 DI 容器。
 
 ## Wire 装配：Bootstrap 进依赖图
@@ -138,8 +138,8 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 		start.Logger,            // 投影：业务构造函数要的 *slog.Logger 取自 Bootstrap
 		wire.FieldsOf(new(appconfig.Config), "API"), // 业务组件只拿到自己的配置段
 		...
-		ops.Provide, sqlstarter.Provide, // 把已声明的 starter 的产物投影出来
-		webstarter.Provide,              // 需要业务产物（根 handler）的 starter 经 Provide 启用
+		ops.Provide, sqlstart.Provide, // 把已声明的 starter 的产物投影出来
+		webstart.Provide,              // 需要业务产物（根 handler）的 starter 经 Provide 启用
 		kv.New, api.NewHandler,          // 业务组件：普通构造函数直接进图
 		wire.Struct(new(deps), "*"),
 	)
@@ -148,7 +148,7 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 
 // startOptions：不需要业务产物的 starter 声明在这里，与手工装配的 start.With 是同一行代码。
 func startOptions() []start.Option {
-	return []start.Option{start.With(ops.Starter, sqlstarter.Starter.With(sqlstarter.WithLogging()))}
+	return []start.Option{start.With(ops.Starter, sqlstart.Starter.With(sqlstart.WithLogging()))}
 }
 
 d, cleanup, err := initialize(ctx, cfg)
@@ -163,8 +163,8 @@ return d.Boot.Run(opts...)
 
 - **`deps` 的第一个字段写 `Boot *start.Bootstrap`**：Wire 按字段顺序构造依赖，Bootstrap 因此最先建、最后回滚。
 - **不需要业务产物的 starter 声明在 `startOptions` 里**（与手工装配同一个 `start.With`），在 `start.New` 里启用；
-  业务 provider 要用它的产物时，由 starter 自己的 `Provide`（`ops.Provide`、`sqlstarter.Provide`）投影出来，不带定制时幂等。
-- **需要业务产物的 starter 经 `Provide` 启用**（`webstarter.Provide` 要业务产出的根 handler）。
+  业务 provider 要用它的产物时，由 starter 自己的 `Provide`（`ops.Provide`、`sqlstart.Provide`）投影出来，不带定制时幂等。
+- **需要业务产物的 starter 经 `Provide` 启用**（`webstart.Provide` 要业务产出的根 handler）。
   用了 `Provide` 启用的 starter 不要再声明进 `start.With`：定制只在第一次启用时生效，两处都写会报错。
 - **业务 provider 返回 `(T, func(), error)` 时，func 就是它的收尾**，Wire 把它并进注入器的 cleanup 链。
 - **注入器的 cleanup 用 `Boot.Cleanup` 登记进 Bootstrap**，不要像手工装配那样 `defer cleanup()`：

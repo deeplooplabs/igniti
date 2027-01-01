@@ -21,9 +21,9 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 
 ```bash
 go get github.com/deeplooplabs/orbit/contrib/start@latest        # 装配层：Bootstrap 与 starter 契约
-go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # 按 server.http 段装配 HTTP 服务、探针与中间件
-go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # 按 data.database 段装配具名连接池
-go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter@latest  # 按 messaging.kafka 段装配 Kafka 的发布器与订阅器
+go get github.com/deeplooplabs/orbit/contrib/web/start@latest  # 按 server.http 段装配 HTTP 服务、探针与中间件
+go get github.com/deeplooplabs/orbit/contrib/sql/start@latest  # 按 data.database 段装配具名连接池
+go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/start@latest  # 按 messaging.kafka 段装配 Kafka 的发布器与订阅器
 ```
 
 ## 2. 为组件选择合适的生命周期角色
@@ -155,26 +155,26 @@ func run(
 
 ```go
 boot, abort, err := start.New(ctx, cfg, start.With( // cfg 是应用的整份配置
-    sqlstarter.Starter.With(sqlstarter.WithHook(sqlLog)), // 要定制就用 starter 自己的 With
-    webstarter.Starter,
+    sqlstart.Starter.With(sqlstart.WithHook(sqlLog)), // 要定制就用 starter 自己的 With
+    webstart.Starter,
 ))
 if err != nil {
     return err // 端口被占或数据库连不上在这一行报错，已建好的资源已回滚
 }
 defer abort() // 没走到 Run 时，把已建好的东西逆序回滚
 
-store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger()) // 业务组件仍然是普通构造函数
+store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger()) // 业务组件仍然是普通构造函数
 if err := boot.Attach(closeStore, err); err != nil {
     return err
 }
-api.Mount(webstarter.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
+api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
 
 return boot.Run(opts...)
 ```
 
 - `start.New` 收应用的整份配置：按类型在其中找到 `start.Config` 与每个已声明 starter 的 `Config` 段（每一段必须在配置结构体里恰好出现一次），按 `orbit.logging`、`orbit.health` 两段建日志器和健康注册表，把配置里的关停预算换算成内核选项，然后按声明顺序启用 starter。校验、监听、启动期 Ping 都在 `start.New` 里执行，所以端口被占或数据库连不上会在这一行报错——它之前建好的资源也在这里按逆序回滚。
 - 业务组件仍然手工构造、手工接线，位置在它依赖的 starter 之后，产物用 `Starter.Get(boot)` 取。它们的收尾用 `boot.Attach(closeStore, err)`、`boot.Cleanup` 或 `boot.Closer` 登记：与 starter 的资源进同一张表，在内核的关资源阶段按登记逆序执行，排在日志刷出之前。
-- 产物要由应用补齐的 starter，用在 `start.New` 与 `Run` 之间。`kafkastarter` 按 `orbit.messaging.kafka` 段建好发布器与订阅器，handler 在这之后挂，例如 `kafkastarter.SubscribeTyped(kafkastarter.Starter.Get(boot), "order_events", handleOrderEvent)`。每个带 `consumer` 块的端点在 `Run` 之前都要有 handler：缺了的话消费 unit 启动即失败，错误里写出缺的是谁。
+- 产物要由应用补齐的 starter，用在 `start.New` 与 `Run` 之间。`kafkastart` 按 `orbit.messaging.kafka` 段建好发布器与订阅器，handler 在这之后挂，例如 `kafkastart.SubscribeTyped(kafkastart.Starter.Get(boot), "order_events", handleOrderEvent)`。每个带 `consumer` 块的端点在 `Run` 之前都要有 handler：缺了的话消费 unit 启动即失败，错误里写出缺的是谁。
 - 用 [Wire](https://github.com/google/wire) 时，`Bootstrap` 可以进依赖图，各 starter 自带 `Provide` 函数。注入器的 cleanup 用 `boot.Cleanup(cleanup)` 登记，而不是 defer 它，这样它跑在关资源阶段，而不是等 `Run` 返回之后。
 
 对只有一个 Unit 的 worker 或装配方式比较特殊的服务，直接用 `orbit.Run` 更小。契约、收尾顺序与 Wire 的组织方式见[核心设计](DESIGN.md) §16；[`_examples/start`](../_examples/start/README.md) 用手工与 Wire 两种形态跑同一个服务，可以与 [web 示例](../_examples/web/README.md)里不经装配层的手工接线对照着看。

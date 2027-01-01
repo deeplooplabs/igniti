@@ -24,12 +24,12 @@ type Declaration interface {
 //
 // 各 starter 包导出一个包级变量，应用把它传给 start.With，需要定制时先用 With 带上选项：
 //
-//	start.With(webstarter.Starter, sqlstarter.Starter.With(sqlstarter.WithLogging()))
+//	start.With(webstart.Starter, sqlstart.Starter.With(sqlstart.WithLogging()))
 //
 // 声明之后由装配层构造：在配置里按类型找到 C 的那一段，调 new 得到产物，带上的定制作用在产物上，
 // 最后调 build。应用要产物时用 Get：
 //
-//	dbs := sqlstarter.Starter.Get(boot)
+//	dbs := sqlstart.Starter.Get(boot)
 //
 // With 返回的是副本，包级的 Starter 变量不被修改，同一个声明可以在多个 Bootstrap 里复用。
 type Starter[C, P any] struct {
@@ -74,7 +74,7 @@ func NewStarter[C, P any](name string, new func(cfg C) P, build func(p P, ctx co
 func (s *Starter[C, P]) Name() string { return s.name }
 
 // With 返回一个追加了定制的副本：定制在 build 之前、按书写顺序作用在产物上；nil 被跳过。
-// 选项就是各 starter 包自己的 Option（形如 func(*产物)），例如 webstarter.WithHandler。
+// 选项就是各 starter 包自己的 Option（形如 func(*产物)），例如 webstart.WithHandler。
 //
 // 定制只在 starter 第一次启用时生效：同一个 starter 先不带定制启用过、再带定制启用，Enable 报错。
 func (s *Starter[C, P]) With(opts ...func(P)) *Starter[C, P] {
@@ -84,11 +84,11 @@ func (s *Starter[C, P]) With(opts ...func(P)) *Starter[C, P] {
 // WithOptions 与 Starter.With 相同，只是收一个 Option 切片：选项是按条件拼出来的、或要从一个
 // opts ...Option 参数原样转发时用。单个选项直接写进 Starter.With 即可（什么都不带时传 Starter 本身）。
 //
-//	var opts []sqlstarter.Option
+//	var opts []sqlstart.Option
 //	if cfg.TraceSQL {
-//	    opts = append(opts, sqlstarter.WithLogging(orbitsql.WithArgs()))
+//	    opts = append(opts, sqlstart.WithLogging(orbitsql.WithArgs()))
 //	}
-//	start.With(start.WithOptions(sqlstarter.Starter, opts...))
+//	start.With(start.WithOptions(sqlstart.Starter, opts...))
 //
 // Go 不允许方法带类型参数，Starter.With 只能收 func(P) 形状的散选项，具名的 Option 切片摊不进去；
 // 这个函数替你转。

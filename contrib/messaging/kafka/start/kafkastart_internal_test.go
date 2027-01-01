@@ -1,4 +1,4 @@
-package kafkastarter
+package kafkastart
 
 import (
 	"bytes"
@@ -195,7 +195,7 @@ var builtEvents = []string{
 	"receiver " + key1 + " prod-events/billing",
 }
 
-// appConfig 是最小的应用配置：装配层按类型找配置段，start.Config 与 kafkastarter.Config 各占一个字段。
+// appConfig 是最小的应用配置：装配层按类型找配置段，start.Config 与 kafkastart.Config 各占一个字段。
 type appConfig struct {
 	start.Config
 	Kafka Config
@@ -356,7 +356,7 @@ func TestKafka_SectionIsFoundByType(t *testing.T) {
 // 声明了 starter 却没给它留配置段：构造任何东西之前就报错，并说明该怎么加。
 func TestKafka_SectionIsRequired(t *testing.T) {
 	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.WithWriter(io.Discard), start.With(Starter))
-	want := "start: kafka: config has no section of type kafkastarter.Config: add a field of that type to the config passed to start.New"
+	want := "start: kafka: config has no section of type kafkastart.Config: add a field of that type to the config passed to start.New"
 	if err == nil || err.Error() != want {
 		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
@@ -375,7 +375,7 @@ func TestKafka_EmptySection(t *testing.T) {
 		if k.Publishers() != nil {
 			t.Errorf("Publishers() = %v, want nil", k.Publishers())
 		}
-		const want = `kafkastarter: topic "orders" is not configured (configured: none)`
+		const want = `kafkastart: topic "orders" is not configured (configured: none)`
 		wantErr(t, "Publisher(orders)", want, errOf(k.Publisher("orders")))
 		wantErr(t, "Subscribe(orders)", want, k.Subscribe("orders", noop))
 		wantErr(t, "SubscribeTyped(orders)", want, SubscribeTyped(k, "orders", collector(make(chan orderEvent, 1))))
@@ -404,8 +404,8 @@ func TestKafka_ProducerOnly(t *testing.T) {
 	if k.Publishers() == nil {
 		t.Errorf("Publishers() = nil, want 非 nil")
 	}
-	wantErr(t, "Publisher(nope)", `kafkastarter: topic "nope" is not configured (configured: orders)`, errOf(k.Publisher("nope")))
-	wantErr(t, "Subscribe(orders)", `kafkastarter: topic "orders" has no consumer section`, k.Subscribe("orders", noop))
+	wantErr(t, "Publisher(nope)", `kafkastart: topic "nope" is not configured (configured: orders)`, errOf(k.Publisher("nope")))
+	wantErr(t, "Subscribe(orders)", `kafkastart: topic "orders" has no consumer section`, k.Subscribe("orders", noop))
 
 	if err := boot.Run(orbit.WithSignals()); !errors.Is(err, orbit.ErrNoUnits) {
 		t.Errorf("Run() = %v, want %v", err, orbit.ErrNoUnits)
@@ -537,7 +537,7 @@ func TestKafka_ConsumerWithoutHandlerFailsStartup(t *testing.T) {
 	}
 
 	err := waitRun(t, runAsync(boot))
-	const want = "kafkastarter: 1 topic(s) are configured as consumers but have no handler: events; call Kafka.Subscribe before Run"
+	const want = "kafkastart: 1 topic(s) are configured as consumers but have no handler: events; call Kafka.Subscribe before Run"
 	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "unit kafka") {
 		t.Errorf("Run() = %v\nwant unit kafka 报：%s", err, want)
 	}
@@ -557,7 +557,7 @@ func TestKafka_AllHandlersMissingAreListed(t *testing.T) {
 	boot, _ := use(t, context.Background(), cfg)
 
 	err := waitRun(t, runAsync(boot))
-	const want = "kafkastarter: 2 topic(s) are configured as consumers but have no handler: audit, events; call Kafka.Subscribe before Run"
+	const want = "kafkastart: 2 topic(s) are configured as consumers but have no handler: audit, events; call Kafka.Subscribe before Run"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("Run() = %v\nwant 含：%s", err, want)
 	}
@@ -568,15 +568,15 @@ func TestKafka_SubscribeErrors(t *testing.T) {
 	installFakeClusters(t, nil)
 	_, k := use(t, context.Background(), ordersEvents())
 
-	wantErr(t, "Subscribe(nope)", `kafkastarter: topic "nope" is not configured (configured: events, orders)`, k.Subscribe("nope", noop))
-	wantErr(t, "Subscribe(orders)", `kafkastarter: topic "orders" has no consumer section`, k.Subscribe("orders", noop))
-	wantErr(t, "nil handler", `kafkastarter: topic "events": messaging: handler must not be nil for topic "events"`, k.Subscribe("events", nil))
+	wantErr(t, "Subscribe(nope)", `kafkastart: topic "nope" is not configured (configured: events, orders)`, k.Subscribe("nope", noop))
+	wantErr(t, "Subscribe(orders)", `kafkastart: topic "orders" has no consumer section`, k.Subscribe("orders", noop))
+	wantErr(t, "nil handler", `kafkastart: topic "events": messaging: handler must not be nil for topic "events"`, k.Subscribe("events", nil))
 
 	if err := k.Subscribe("events", noop); err != nil {
 		t.Fatalf("第一次 Subscribe(events) = %v", err)
 	}
 	err := k.Subscribe("events", noop)
-	if !errors.Is(err, messaging.ErrDuplicateSubscription) || !strings.HasPrefix(err.Error(), `kafkastarter: topic "events": `) {
+	if !errors.Is(err, messaging.ErrDuplicateSubscription) || !strings.HasPrefix(err.Error(), `kafkastart: topic "events": `) {
 		t.Errorf("重复 Subscribe(events) = %v\nwant 包裹 messaging.ErrDuplicateSubscription", err)
 	}
 	// 失败的 Subscribe 不记账：events 挂上了就是挂上了。
@@ -601,7 +601,7 @@ func TestKafka_OrderingByPartitionNeedsPartitionedDriver(t *testing.T) {
 // 产物还没经过 Build 时每个取用方法都报同一个错。
 func TestKafka_BeforeBuild(t *testing.T) {
 	k := newKafka(ordersEvents())
-	const want = "kafkastarter: kafka is not built: take it from kafkastarter.Starter (Get) or Provide"
+	const want = "kafkastart: kafka is not built: take it from kafkastart.Starter (Get) or Provide"
 	wantErr(t, "Publisher", want, errOf(k.Publisher("events")))
 	wantErr(t, "Subscribe", want, k.Subscribe("events", noop))
 	wantErr(t, "SubscribeTyped", want, SubscribeTyped(k, "events", collector(make(chan orderEvent, 1))))
@@ -630,7 +630,7 @@ func TestKafka_PingFailure(t *testing.T) {
 		}
 	})
 	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(Starter))
-	wantErr(t, "start.New()", "start: kafka: kafkastarter: ping "+key1+": connection refused", err)
+	wantErr(t, "start.New()", "start: kafka: kafkastart: ping "+key1+": connection refused", err)
 	// Ping 失败就不再往下建生产者、消费者。
 	if got, want := log.snapshot(), []string{"open " + key1, "ping " + key1, "close " + key1}; !slices.Equal(got, want) {
 		t.Errorf("动作 = %v, want %v", got, want)
@@ -641,7 +641,7 @@ func TestKafka_PingFailure(t *testing.T) {
 func TestKafka_BuildFailureRollsBack(t *testing.T) {
 	log := installFakeClusters(t, func(_ string, c *fakeCluster) { c.senderErr = errors.New("topic not found") })
 	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(Starter))
-	wantErr(t, "start.New()", `start: kafka: kafkastarter: endpoint "events": topic not found`, err)
+	wantErr(t, "start.New()", `start: kafka: kafkastart: endpoint "events": topic not found`, err)
 	if got, want := log.snapshot(), []string{"open " + key1, "ping " + key1, "sender " + key1 + " prod-events", "close " + key1}; !slices.Equal(got, want) {
 		t.Errorf("动作 = %v, want %v", got, want)
 	}
@@ -661,7 +661,7 @@ func TestKafka_WithoutPing(t *testing.T) {
 		t.Errorf("Build 期 Ping 了（动作 %d）：%v", got, log.snapshot())
 	}
 
-	want := "kafkastarter: ping " + key1 + ": connection refused"
+	want := "kafkastart: ping " + key1 + ": connection refused"
 	if got := boot.Health().Report(ctx)[checkName]; got == nil || got.Error() != want {
 		t.Errorf("健康检查 %s = %v, want %s", checkName, got, want)
 	}
@@ -686,7 +686,7 @@ func TestKafka_HealthCheck(t *testing.T) {
 	if len(report) != 1 {
 		t.Errorf("健康检查项 = %v, want 只有 %s", report, checkName)
 	}
-	want := "kafkastarter: ping other:9092: connection refused"
+	want := "kafkastart: ping other:9092: connection refused"
 	if got := report[checkName]; got == nil || got.Error() != want {
 		t.Errorf("健康检查 %s = %v, want %s", checkName, got, want)
 	}
@@ -703,7 +703,7 @@ func TestKafka_HealthCheck(t *testing.T) {
 // orbit.shutdown_timeout 盖不住消费端的排空预算时 Build 告警，并给出数字；只告警，不改配置。
 func TestKafka_ShutdownBudgetWarn(t *testing.T) {
 	installFakeClusters(t, nil)
-	const msg = `level=WARN msg="kafkastarter: shutdown budget is smaller than the consumer drain budget"`
+	const msg = `level=WARN msg="kafkastart: shutdown budget is smaller than the consumer drain budget"`
 	withInflight := func(d time.Duration) Config {
 		c := ordersEvents()
 		c["events"].Consumer.InflightTimeout = d
