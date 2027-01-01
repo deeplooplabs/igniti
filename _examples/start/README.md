@@ -74,7 +74,7 @@ orbit:
   drain_timeout: 0s
   ...
   data:
-    databases:                           # contrib/sql/starter：键是库名，业务代码按它取库
+    database:                            # contrib/sql/starter：键是库名，业务代码按它取库
       main: {driver: example-kv, dsn: start-example-main, pool: {max_open_conns: 4, max_idle_conns: 2}}
       archive: {driver: example-kv, dsn: start-example-archive, pool: {max_open_conns: 2}}
   server:

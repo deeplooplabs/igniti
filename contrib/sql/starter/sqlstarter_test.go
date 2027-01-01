@@ -152,11 +152,11 @@ func TestDatabases_SectionIsFoundByType(t *testing.T) {
 		start.Config
 		Orbit struct {
 			Data struct {
-				Databases sqlstarter.Config `yaml:"databases"`
+				Database sqlstarter.Config `yaml:"database"`
 			} `yaml:"data"`
 		} `yaml:"orbit"`
 	}{}
-	cfg.Orbit.Data.Databases = sqlstarter.Config{"main": {Driver: name, DSN: "file:main"}}
+	cfg.Orbit.Data.Database = sqlstarter.Config{"main": {Driver: name, DSN: "file:main"}}
 
 	boot := newBootstrap(t, context.Background(), cfg, start.With(sqlstarter.Starter))
 	if got, want := sqlstarter.Starter.Get(boot).Names(), []string{"main"}; !slices.Equal(got, want) {

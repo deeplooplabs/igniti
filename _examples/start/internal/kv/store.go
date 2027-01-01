@@ -1,4 +1,4 @@
-// Package kv 是示例的业务组件：一个极简的 KV 存储，背后是 orbit.data.databases 里配置的两个连接池。
+// Package kv 是示例的业务组件：一个极简的 KV 存储，背后是 orbit.data.database 里配置的两个连接池。
 //
 // 它演示业务组件怎么接进装配层：构造函数拿 starter 的产物（*sqlstarter.Databases）与装配层的日志器，
 // 返回值是 Wire provider 的形状 (T, func(), error)；收尾要回到 Bootstrap 的收尾表里，而不是自己 defer。
@@ -18,7 +18,7 @@ import (
 	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
 )
 
-// 两个库在 orbit.data.databases 里的键，与配置文件逐字对应。
+// 两个库在 orbit.data.database 里的键，与配置文件逐字对应。
 const (
 	// Main 是主库：读写都走它。
 	Main = "main"

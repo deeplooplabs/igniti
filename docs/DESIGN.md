@@ -525,7 +525,7 @@ orbit/                module github.com/deeplooplabs/orbit（核心 + orbittest�
    │  ├─ otel/          独立 module（go.mod）：require 本地 sql + OTel（SQL 埋点 hook，不记 SQL 文本与参数）
    │  │                  └─ 独立原因：database/sql 的日常扩展方向；埋点类钩子引第三方依赖，独立后不进 sql / contrib/builtin 用户的模块图
    │  └─ starter/       独立 module（go.mod）：require 本地 sql + start + 核心（package sqlstarter；
-   │                   按 orbit.data.databases 批量打开连接池、启动期 Ping、登记 db.<库名> 健康检查；§16）
+   │                   按 orbit.data.database 批量打开连接池、启动期 Ping、登记 db.<库名> 健康检查；§16）
    ├─ start/           独立 module（go.mod）：装配层——Bootstrap + Starter / Builder 契约（§16）
    │                   require 本地核心 + builtin（零第三方）；只定组织模式与接口，具体 starter 在各模块的 starter/ 子目录
    ├─ telemetry/       独立 module（go.mod）：require OTel SDK，显式装配 providers/propagator/OTLP exporter
@@ -655,7 +655,7 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 | `contrib/sql`（独立 module） | `Config`（`Driver` / `DSN` / 连接池四字段，零值 = 未设置、负数 `Validate` 报错）、`Open(cfg, opts...)`、`OpenConnector(cfg, opts...)`、`WithHook(hooks ...Hook)`（可重复、先传入者最外层）、`WrapConnector(base, hooks...)`、`DriverConn(c)`（拆开 `Raw` 拿到的包装连接）、`Hook`（六个中间件字段 `Prepare` / `Query` / `Exec` / `BeginTx` / `Commit` / `Rollback`，零值 = 不拦）、六对 `XFunc` / `XMiddleware`（`QueryFunc` / `QueryMiddleware` … `RollbackFunc` / `RollbackMiddleware`）、`Logging(opts...) (Hook, error)`（`WithLogger` / `WithSlowThreshold` / `WithArgs`） | 包名 `sql`，建议别名 `orbitsql`，零第三方、不 import 核心。`Open` 无中间件时等价于标准库 `sql.Open` + 连接池设置（只对 >0 的字段调 setter）；有中间件时走 `OpenConnector`（探测性打开取驱动、自建 connector 再 `OpenDB` 接包装层，DSN 会被驱动解析两次），DSN 非法在构造期报错；`OpenConnector` 也是手动装配入口（自己 OpenDB，或叠一层外层包装如 otelsql.OpenDB）。驱动层中间件与 messaging 的 `PublishFunc` / `PublishMiddleware` 同构：`XMiddleware` 即 `func(next XFunc) XFunc`，`XFunc` 的签名就是标准库调驱动用的接口方法（提交 / 回滚不带 ctx——`driver.Tx` 就没有）；只拦数据面六种形状（query / exec / prepare / begin / commit / rollback），改写入参、拒绝（不调 `next`）、重试、包装 `driver.Rows` / `driver.Tx` 都是普通函数调用，没有相位与否决约定；经预编译语句执行时 query 是应用原文、只读（要改写在 Prepare 里做）；池管理面（`Ping` / `IsValid` / `ResetSession`）与 `Connect` / `Close` 透传不打扰中间件（就绪探针不刷屏）。包装层必须透明——驱动的可选接口（`NamedValueChecker`、`ColumnConverter`、`Pinger` 等、连接器 `Close`）加了中间件照样生效，`(*sql.Conn).Raw` 拿到的包装连接可经 `DriverConn` 拆开（对 `*pgx.Conn` 这类驱动特有类型的断言不断）；只有 legacy 接口的老驱动由包装层回退，回退规则与标准库逐条一致（带名字的参数报错、ctx 已结束不调驱动、不支持的事务选项拒绝），由「有无中间件两组结果逐项对照」的测试钉住。`Logging`：成功记 Debug、超 `WithSlowThreshold`（默认关闭；0 = 关闭判定、负数构造期报错）记 Warn 附 threshold、失败记 Error 附 err；args 默认不记（敏感数据）；耗时量的是 `next`，与其他中间件一起用时先传入（最外层） |
 | `contrib/start`（独立 module） | `Config`（`Logging` / `Health` + `DrainTimeout` / `DrainFuncTimeout` / `ShutdownTimeout` / `CloseTimeout`）、`LoggingConfig`、`HealthConfig`、`FormatText` / `FormatJSON`、`New(ctx, cfg, opts...) (*Bootstrap, func(), error)`、`With(starters...)`、`WithWriter` / `WithLevelVar` / `WithLogFormat`、`NewStarter(name, new, build)`、`Starter[C, P]`（`Name` / `With` / `Enable` / `Get`）、`WithOptions`、`Builder`、投影 `Logger` / `Health` / `Emitter`、`ErrSealed`；`Bootstrap` 实现 `Builder`，另有 `Attach` / `Run` / `Abort` | 装配层（§16）。应用把 `Config` 内嵌进自己的 orbit 配置段（`yaml:",inline"`），各 starter 的 `Config` 在同一个结构体里并列声明，仍由 `contrib/config` 加载。`New` 收应用的整份配置，按类型找到 `start.Config` 与每个已声明 starter 的配置段（必须恰好一处；找不到、找到多处都在构造任何东西之前报错），替应用构造并启用 `With` 声明的 starter；应用用 `Starter.Get` 取产物，用 `Attach` 登记业务组件的收尾。日志走 `orbitlog.NewHandler`（格式名 `text` / `json`，`WithLogFormat` 可注册 zap / zerolog）；时长字段零值 = 内核默认值，负数让 `New` 报错；`ctx` 为 nil 或已取消时不建任何东西。`New` 的第三个返回值是 Wire 形状的 cleanup：没走到 `Run` 即 `Abort`（声明在 `With` 里的 starter 启用失败时，`New` 已经自己回滚完），`Run` 已返回只再刷一次日志，`Run` 进行中是 no-op。不读环境变量、不读 `os.Args`、不读配置文件、不调 `slog.SetDefault`，不按类型存取对象（产物按 starter 的名字记） |
 | `contrib/web/starter`（独立 module） | `Config`（`Addr` / `Middlewares` / `ReadHeaderTimeout` / `ReadTimeout` / `WriteTimeout` / `IdleTimeout`）、`Middleware`（`RequestID` / `AccessLog` / `Recover` / `MaxBody` / `Timeout`，恰好填一个）、`MaxBodyConfig`、`TimeoutConfig`、`DefaultAddr`、`Starter`（名字 `web`）、`Option`、`WithHandler(h)`、`Server.Build` / `Addr` / `Mux` / `Handle`、`Provide(b, handler)` | HTTP 服务的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.server.http`；声明 `Starter` 后由装配层构造。`Build`：校验 → `net.Listen`（`Addr` 留空取 `127.0.0.1:8080`）→ 登记关闭 → 挂 `GET /healthz/live`、`GET /healthz/ready`（readiness 的检查预算取 `orbit.health.check_timeout`）→ 登记名为 `http` 的 unit。`Middlewares` 不写用默认链 request_id → access_log → recover，显式写 `[]` 一个都不装；四个超时零值取 `contrib/web` 的默认值，负数在 `Build` 报错。路由两种给法：手工装配在 `webstarter.Starter.Get(boot).Mux()` 上注册，Wire 由业务 provider 产出根 `http.Handler` 经 `Provide(b, handler)` 交给 starter。日志器取装配层的 |
-| `contrib/sql/starter`（独立 module） | `Config`（`map[string]Database`，键是库名）、`Database{Driver; DSN; Pool}`、`Pool`（四个连接池字段）、`Starter`（名字 `sql`）、`Option`、`WithHook(hooks...)`、`WithLogging(opts...)`、`WithoutPing()`、`Databases.Build` / `Get` / `Names`、`Provide(b)` | 数据库的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.data.databases`，一段都不写表示没有数据库。`Build` 按库名排序：先校验全部配置（任何一个写错都不打开连接），再逐个 `orbitsql.Open` 并登记关闭（`db.<库名>`），全部打开后共用一份 10s 预算 Ping 一遍，最后每个库登记一个 `db.<库名>` 的健康检查；`WithLogging` 给每个连接池接上 `orbitsql.Logging` 的调用日志（日志器取装配层的，排在中间件链的最外层；慢查询与参数用 `orbitsql` 自己的选项再调）；`WithoutPing` 关闭启动期 Ping（连通性交给就绪探针）。驱动由应用 import 注册。映射不参与环境变量覆盖（env tag 进不了 map，库名与每个库的字段都一样），DSN 这类值在 YAML 里用 `${VAR}` 引用 |
+| `contrib/sql/starter`（独立 module） | `Config`（`map[string]Database`，键是库名）、`Database{Driver; DSN; Pool}`、`Pool`（四个连接池字段）、`Starter`（名字 `sql`）、`Option`、`WithHook(hooks...)`、`WithLogging(opts...)`、`WithoutPing()`、`Databases.Build` / `Get` / `Names`、`Provide(b)` | 数据库的 starter（§16）。配置段按类型查找，习惯上放在 `orbit.data.database`，一段都不写表示没有数据库。`Build` 按库名排序：先校验全部配置（任何一个写错都不打开连接），再逐个 `orbitsql.Open` 并登记关闭（`db.<库名>`），全部打开后共用一份 10s 预算 Ping 一遍，最后每个库登记一个 `db.<库名>` 的健康检查；`WithLogging` 给每个连接池接上 `orbitsql.Logging` 的调用日志（日志器取装配层的，排在中间件链的最外层；慢查询与参数用 `orbitsql` 自己的选项再调）；`WithoutPing` 关闭启动期 Ping（连通性交给就绪探针）。驱动由应用 import 注册。映射不参与环境变量覆盖（env tag 进不了 map，库名与每个库的字段都一样），DSN 这类值在 YAML 里用 `${VAR}` 引用 |
 | `orbittest` | `Run(t, fn func(ctx) error)`、`Logger(t) *slog.Logger`、`Events()`、`RecordLifecycle(em)`、`Record(rec, topic)`、`Of(rec, topic)` | `Run`：起 goroutine 跑 `fn` + `t.Cleanup` 取消 + 最多等 30s + 非 nil 返回或 panic（recover 带堆栈）均 `t.Errorf`；`Logger`：接到 `testing.TB`；`Recorder`：并发安全收集 typed Topic 值（`All`/`Kinds`/`Wait`/`Reset`），`Of[T]` 按 Topic 身份返回强类型事件；包内已含自测 |
 
 `orbittest` 放根目录而不是 `contrib/`：它不是与外部系统的集成，而是核心的测试配套（定位类似标准库的 `httptest`）。
@@ -741,7 +741,7 @@ unit 级事件（`UnitUpInvokingEvent` / `UnitUpInvokedEvent` / `UnitDownInvokin
 type Orbit struct {
     start.Config         `yaml:",inline"` // logging / health / 四个关停预算
     Server  ServerConfig `yaml:"server"`  // server.http     → contrib/web/starter
-    Data    DataConfig   `yaml:"data"`    // data.databases  → contrib/sql/starter
+    Data    DataConfig   `yaml:"data"`    // data.database   → contrib/sql/starter
 }
 ```
 
@@ -753,7 +753,7 @@ orbit:
   server:
     http: {addr: ":8080", middlewares: [{request_id: true}, {access_log: true}, {recover: true}]}
   data:
-    databases:
+    database:
       main: {driver: mysql, dsn: ${MAIN_DSN}, pool: {max_open_conns: 20}}
 ```
 

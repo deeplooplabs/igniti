@@ -62,13 +62,13 @@ api:
 	assertSame(t, got.Orbit.Ops, appconfig.Default().Orbit.Ops)
 }
 
-// databases 是一张 map：文件里出现的库整体取代默认值里的同名库，不逐字段合并。
+// database 是一张 map：文件里出现的库整体取代默认值里的同名库，不逐字段合并。
 // 所以文件里要改一个库，就得把它写全——这里漏了 driver，启动时会被 sql starter 的校验拦下。
 func TestConfigFileReplacesADatabaseWhole(t *testing.T) {
 	path := exampletest.WriteConfig(t, `
 orbit:
   data:
-    databases:
+    database:
       main:
         dsn: other
 `)
@@ -76,15 +76,15 @@ orbit:
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	main := got.Orbit.Data.Databases[kv.Main]
+	main := got.Orbit.Data.Database[kv.Main]
 	if main.DSN != "other" || main.Driver != "" {
-		t.Errorf("databases.main = %+v, want only the dsn from the file", main)
+		t.Errorf("database.main = %+v, want only the dsn from the file", main)
 	}
 	if main.Pool.MaxOpenConns != 0 || main.Pool.MaxIdleConns != 0 {
-		t.Errorf("databases.main pool = %+v, want the zero pool: the file entry replaced the default one", main.Pool)
+		t.Errorf("database.main pool = %+v, want the zero pool: the file entry replaced the default one", main.Pool)
 	}
 	// 文件里没提到的库原样保留。
-	assertSame(t, got.Orbit.Data.Databases[kv.Archive], appconfig.Default().Orbit.Data.Databases[kv.Archive])
+	assertSame(t, got.Orbit.Data.Database[kv.Archive], appconfig.Default().Orbit.Data.Database[kv.Archive])
 }
 
 // middlewares 不写 = 用默认链；显式写 [] = 一个都不装（空切片，不是 nil）。

@@ -17,7 +17,7 @@ orbit:
 
   # ---- contrib/sql/starter：键是库名，业务代码按它取库 ----
   data:
-    databases:
+    database:
       # 映射的键不参与环境变量覆盖；DSN 这类机密用 ${VAR} 占位符引用环境变量。
       main:
         driver: example-kv # 驱动由应用 import 注册

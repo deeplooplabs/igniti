@@ -22,7 +22,7 @@ Other integrations are optional modules. Each nested module is released independ
 ```bash
 go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the starter contract
 go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # HTTP server, probes, and middleware from server.http
-go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.databases
+go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.database
 ```
 
 ## 2. Choose the lifecycle role for each component

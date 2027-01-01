@@ -22,7 +22,7 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 ```bash
 go get github.com/deeplooplabs/orbit/contrib/start@latest        # 装配层：Bootstrap 与 starter 契约
 go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # 按 server.http 段装配 HTTP 服务、探针与中间件
-go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # 按 data.databases 段装配具名连接池
+go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # 按 data.database 段装配具名连接池
 ```
 
 ## 2. 为组件选择合适的生命周期角色
