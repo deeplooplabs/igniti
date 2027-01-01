@@ -69,7 +69,7 @@ func main() {
 }
 ```
 
-需要 HTTP 服务、健康探针、中间件和优雅摘流时，请看 [`web` 示例](_examples/web/README.md)。
+需要 HTTP 服务、健康探针、中间件和优雅摘流时，请看 [`web` 示例](_examples/web/README.md)。想让 starter 按 `orbit:` 配置段把日志器、探针、HTTP 服务和数据库连接池建好、省掉逐个手工接线，请看 [`start` 示例](_examples/start/README.md)。
 
 ## 生命周期概览
 
@@ -91,7 +91,10 @@ func main() {
 | 核心 | `orbit`、`orbittest` |
 | 标准库优先的扩展 | `contrib/builtin`、`contrib/web`（含 `web/client`：opt-in 重试/熔断的 HTTP 客户端）、`contrib/messaging`、`contrib/registry`、`contrib/cluster`、`contrib/sql` |
 | 可选集成 | `contrib/config`、`contrib/grpc`（含 `grpc/client`：opt-in 的 unary 重试/熔断 interceptor）、`contrib/messaging/kafka`、`contrib/messaging/topicbridge`、`contrib/registry/redis`、`contrib/schedule`、`contrib/log/zap`、`contrib/log/zerolog` |
+| 装配层 | `contrib/start`（`Bootstrap` 与 starter 契约）、`contrib/web/starter`、`contrib/sql/starter`；应用只声明要用哪些 starter，绝不隐式生效 |
 | OpenTelemetry | `contrib/telemetry`、`contrib/web/otel`、`contrib/grpc/otel`、`contrib/sql/otel`、`contrib/messaging/otel`；`contrib/telemetry/slog` 是 telemetry 模块中的包 |
+
+装配层是"手工写装配代码"之外的可选替代，不是容器，也不是凌驾于 `orbit.Run` 之上的框架：应用只声明要用哪些 starter，装配层按类型找到各自的配置段并代为构造，`Bootstrap` 再把 unit、健康检查和 closer 交给 `orbit.Run`。它可以与 [Wire](https://github.com/google/wire) 配合，而 orbit 自己不 import Wire。
 
 Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 OpenTelemetry 全局 provider，也不会从环境变量读取 exporter 设置。详见[可观测性示例](_examples/observability/README.md)和[telemetry 包说明](contrib/telemetry/README.md)。
 
@@ -99,7 +102,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 
 ## 示例
 
-[`_examples/`](_examples/) 下包含 10 个可独立运行的 Go module：
+[`_examples/`](_examples/) 下包含 11 个可独立运行的 Go module：
 
 | 示例 | 内容 |
 |---|---|
@@ -108,6 +111,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 | [`messaging`](_examples/messaging/) | 内存消息、重试、死信处理与顺序控制 |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka 生产消费与位点处理 |
 | [`clean-arch`](_examples/clean-arch/) | 生产形态 Golden Path：DDD/Clean 分层 + Wire 依赖注入；HTTP API、PostgreSQL 事务性 outbox、Kafka 消费 |
+| [`start`](_examples/start/) | 装配层：日志、探针、HTTP、具名数据库连接池的 starter，手工装配与 `Bootstrap` 进 Wire 图两种形态 |
 | [`schedule`](_examples/schedule/) | 定时任务与基于可控时钟的确定性测试 |
 | [`ha`](_examples/ha/) | 服务注册与 leader election 模式 |
 | [`grpc`](_examples/grpc/) | gRPC 服务生命周期、优雅停止与 opt-in 客户端韧性 |
@@ -118,7 +122,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 
 ## 文档
 
-- [开发者使用指南](docs/USAGE_ZH.md)：服务装配、HTTP 与健康检查、关停、可观测性和测试；[English](docs/USAGE.md)。
+- [开发者使用指南](docs/USAGE_ZH.md)：服务装配、HTTP 与健康检查、starter、关停、可观测性和测试；[English](docs/USAGE.md)。
 - [核心设计](docs/DESIGN.md)：生命周期契约、关停模型与包边界。
 - [配置](docs/CONFIG.md)：静态加载与动态配置。
 - [消息模型](docs/MESSAGING.md)：消息契约、确认、重试与驱动。

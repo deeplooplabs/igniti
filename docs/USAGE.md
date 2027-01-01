@@ -19,6 +19,12 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 
 Other integrations are optional modules. Each nested module is released independently; pin it using its own version. See the [module overview](../README.md#modules) and each package's API reference on [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/orbit).
 
+```bash
+go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the starter contract
+go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # HTTP server, probes, and middleware from server.http
+go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.databases
+```
+
 ## 2. Choose the lifecycle role for each component
 
 | Component | Use | Examples |
@@ -142,6 +148,35 @@ Register checks explicitly with `Health.Register`, then pass the same registry t
 
 Keep liveness independent of downstream dependencies so a dependency outage does not cause a restart loop. If not using `net/http`, call `Health.State`, `Health.Check`, or `Health.Report` from the transport-specific probe.
 
+### Let starters assemble the service
+
+The fragment above stays the canonical composition point. When the same skeleton — building the logger and the health registry from configuration, choosing kernel options, ordering closers — repeats in every service, the optional assembly layer in `contrib/start` can take it over. It is opt-in: nothing is constructed or enabled unless the application asks for it.
+
+```go
+boot, abort, err := start.New(ctx, cfg, start.With( // cfg is the whole application config
+    sqlstarter.Starter.With(sqlstarter.WithHook(sqlLog)), // options go through the starter's own With
+    webstarter.Starter,
+))
+if err != nil {
+    return err // a taken port or an unreachable database fails here; what was built is rolled back
+}
+defer abort() // rolls back what was built when Run is never reached
+
+store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger()) // business components stay ordinary constructors
+if err := boot.Attach(closeStore, err); err != nil {
+    return err
+}
+api.Mount(webstarter.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
+
+return boot.Run(opts...)
+```
+
+- `start.New` takes the whole application config. It finds `start.Config` and the `Config` of every declared starter **by type** (each must appear exactly once in the config struct), builds the logger and the health registry from the `orbit.logging` and `orbit.health` sections, turns the configured shutdown budgets into kernel options, then enables the declared starters in order. Validation, listening, and startup pings happen inside `start.New`, so a taken port or an unreachable database fails at that line — and whatever was built before it is rolled back there, in reverse order.
+- Business components are still constructed and wired by hand, after the starters they depend on; take a starter's product with `Starter.Get(boot)`. Register their shutdown with `boot.Attach(closeStore, err)`, `boot.Cleanup`, or `boot.Closer`: everything registered this way shares one table with the starters' resources and runs in reverse registration order during the kernel's close stage, before the log flush.
+- With [Wire](https://github.com/google/wire), the `Bootstrap` can be part of the dependency graph and starters ship a `Provide` function. Register the injector's cleanup with `boot.Cleanup(cleanup)` instead of deferring it, so it runs in the close stage rather than after `Run` returns.
+
+For a single-unit worker or an unusual composition, plain `orbit.Run` is smaller. The contracts, the close order, and the Wire layout are specified in [core design](DESIGN.md) §16; [`_examples/start`](../_examples/start/README.md) runs the same service in both forms, side by side with the manual composition in the [web example](../_examples/web/README.md).
+
 ## 5. Call downstream services with standard clients
 
 The client packages keep standard library shapes: `contrib/web/client` returns a plain `*http.Client`, and `contrib/grpc/client` provides a unary interceptor for `grpc.NewClient`. Neither owns connection lifecycles — close idle HTTP connections or the `*grpc.ClientConn` yourself (a unit-owned client can `defer` inside `Up`; long-lived handles can be registered with `orbit.WithClosers`).
@@ -226,4 +261,5 @@ Use `orbittest.Logger(t)` for test-scoped logs and `orbittest.RecordLifecycle(em
 - Read [configuration](CONFIG.md) for `contrib/config`.
 - Read [messaging](MESSAGING.md) for publisher, subscription, retry, and Kafka patterns.
 - See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka with Wire-generated wiring.
+- See the [start example](../_examples/start/README.md) for the same service assembled by hand and with starters plus Wire.
 - Read [contributing and development](../CONTRIBUTING.md) before changing this repository.

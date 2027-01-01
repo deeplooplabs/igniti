@@ -19,6 +19,12 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 
 其他集成都属于可选模块。每个嵌套模块分别发布版本，锁定版本时要使用该模块自己的版本。模块总览见[README 模块表](../README_ZH.md#模块)，API 参考见 [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/orbit)。
 
+```bash
+go get github.com/deeplooplabs/orbit/contrib/start@latest        # 装配层：Bootstrap 与 starter 契约
+go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # 按 server.http 段装配 HTTP 服务、探针与中间件
+go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # 按 data.databases 段装配具名连接池
+```
+
 ## 2. 为组件选择合适的生命周期角色
 
 | 组件 | 使用方式 | 示例 |
@@ -142,6 +148,35 @@ func run(
 
 存活探针应与下游依赖状态解耦，避免依赖故障触发重启风暴。如果不使用 `net/http`，可以在相应传输层探针中调用 `Health.State`、`Health.Check` 或 `Health.Report`。
 
+### 让 starter 代劳装配
+
+上面的片段始终是标准的装配点。当"按配置建日志器和健康注册表、挑内核选项、排 closer 顺序"这套骨架在每个服务里重复出现时，可以交给 `contrib/start` 里可选的装配层。它是显式启用的：应用不要求，就不会构造或启用任何东西。
+
+```go
+boot, abort, err := start.New(ctx, cfg, start.With( // cfg 是应用的整份配置
+    sqlstarter.Starter.With(sqlstarter.WithHook(sqlLog)), // 要定制就用 starter 自己的 With
+    webstarter.Starter,
+))
+if err != nil {
+    return err // 端口被占或数据库连不上在这一行报错，已建好的资源已回滚
+}
+defer abort() // 没走到 Run 时，把已建好的东西逆序回滚
+
+store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger()) // 业务组件仍然是普通构造函数
+if err := boot.Attach(closeStore, err); err != nil {
+    return err
+}
+api.Mount(webstarter.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
+
+return boot.Run(opts...)
+```
+
+- `start.New` 收应用的整份配置：按类型在其中找到 `start.Config` 与每个已声明 starter 的 `Config` 段（每一段必须在配置结构体里恰好出现一次），按 `orbit.logging`、`orbit.health` 两段建日志器和健康注册表，把配置里的关停预算换算成内核选项，然后按声明顺序启用 starter。校验、监听、启动期 Ping 都在 `start.New` 里执行，所以端口被占或数据库连不上会在这一行报错——它之前建好的资源也在这里按逆序回滚。
+- 业务组件仍然手工构造、手工接线，位置在它依赖的 starter 之后，产物用 `Starter.Get(boot)` 取。它们的收尾用 `boot.Attach(closeStore, err)`、`boot.Cleanup` 或 `boot.Closer` 登记：与 starter 的资源进同一张表，在内核的关资源阶段按登记逆序执行，排在日志刷出之前。
+- 用 [Wire](https://github.com/google/wire) 时，`Bootstrap` 可以进依赖图，各 starter 自带 `Provide` 函数。注入器的 cleanup 用 `boot.Cleanup(cleanup)` 登记，而不是 defer 它，这样它跑在关资源阶段，而不是等 `Run` 返回之后。
+
+对只有一个 Unit 的 worker 或装配方式比较特殊的服务，直接用 `orbit.Run` 更小。契约、收尾顺序与 Wire 的组织方式见[核心设计](DESIGN.md) §16；[`_examples/start`](../_examples/start/README.md) 用手工与 Wire 两种形态跑同一个服务，可以与 [web 示例](../_examples/web/README.md)里不经装配层的手工接线对照着看。
+
 ## 5. 用标准客户端调用下游服务
 
 客户端包保持标准库形状：`contrib/web/client` 返回普通的 `*http.Client`，`contrib/grpc/client` 提供给 `grpc.NewClient` 使用的 unary interceptor。两者都不接管连接生命周期——HTTP 的空闲连接或 `*grpc.ClientConn` 由调用方关闭（Unit 独占的客户端可在 `Up` 内 `defer`；长生命周期句柄可经 `orbit.WithClosers` 注册）。
@@ -225,4 +260,5 @@ func TestService(t *testing.T) {
 - 阅读[配置指南](CONFIG.md)，了解 `contrib/config`。
 - 阅读[消息模型](MESSAGING.md)，了解 Publisher、Subscription、重试与 Kafka 模式。
 - 查看[clean-arch 示例](../_examples/clean-arch/README.md)，了解按 DDD/Clean 分层、由 Wire 生成装配代码的 HTTP + PostgreSQL + Kafka 完整服务。
+- 查看[start 示例](../_examples/start/README.md)，了解同一个服务分别用手工装配和 starter + Wire 装配的写法。
 - 修改本仓库前阅读[贡献与开发指南](../CONTRIBUTING_ZH.md)。

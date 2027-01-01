@@ -69,7 +69,7 @@ func main() {
 }
 ```
 
-For an HTTP service with health probes, middleware, and graceful draining, see the [`web` example](_examples/web/README.md).
+For an HTTP service with health probes, middleware, and graceful draining, see the [`web` example](_examples/web/README.md). To let starters build the logger, probes, HTTP server, and database pools from an `orbit:` config section instead of wiring each by hand, see the [`start` example](_examples/start/README.md).
 
 ## Lifecycle at a glance
 
@@ -91,7 +91,10 @@ Each directory with a `go.mod` is an independent module. The root module stays d
 | Core | `orbit`, `orbittest` |
 | Standard-library-oriented extensions | `contrib/builtin`, `contrib/web` (+ `web/client` HTTP clients with opt-in retry/circuit breaking), `contrib/messaging`, `contrib/registry`, `contrib/cluster`, `contrib/sql` |
 | Optional integrations | `contrib/config`, `contrib/grpc` (+ `grpc/client` opt-in unary retry/circuit-breaking interceptors), `contrib/messaging/kafka`, `contrib/messaging/topicbridge`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
+| Assembly layer | `contrib/start` (`Bootstrap` and the starter contract), `contrib/web/starter`, `contrib/sql/starter`; the application declares the starters it wants, and none is ever enabled implicitly |
 | OpenTelemetry | `contrib/telemetry`, `contrib/web/otel`, `contrib/grpc/otel`, `contrib/sql/otel`, `contrib/messaging/otel`; `contrib/telemetry/slog` is a package in the telemetry module |
+
+The assembly layer is an alternative to writing the composition by hand, not a container or a framework above `orbit.Run`: the application declares the starters it wants, the assembly layer finds each one's configuration section and constructs it, and the `Bootstrap` hands the units, checks, and closers to `orbit.Run`. It composes with [Wire](https://github.com/google/wire) without orbit importing it.
 
 The telemetry module configures trace, metric, and log providers explicitly; it does not install OpenTelemetry globals or read exporter settings from the environment. See the [observability example](_examples/observability/README.md) and [telemetry package guide](contrib/telemetry/README.md).
 
@@ -99,7 +102,7 @@ Client resilience is strictly opt-in: retries and circuit breakers are off unles
 
 ## Examples
 
-The [`_examples/`](_examples/) directory contains ten standalone, runnable Go modules:
+The [`_examples/`](_examples/) directory contains eleven standalone, runnable Go modules:
 
 | Example | What it covers |
 |---|---|
@@ -108,6 +111,7 @@ The [`_examples/`](_examples/) directory contains ten standalone, runnable Go mo
 | [`messaging`](_examples/messaging/) | In-memory messaging, retries, dead-letter handling, and ordering |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka producer/consumer integration and offset handling |
 | [`clean-arch`](_examples/clean-arch/) | Golden-path service: DDD/Clean layering with Wire-generated wiring; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
+| [`start`](_examples/start/) | Assembly layer: starters for logging, probes, HTTP, and named database pools, wired by hand and with `Bootstrap` inside the Wire graph |
 | [`schedule`](_examples/schedule/) | Scheduled work and deterministic clock-based tests |
 | [`ha`](_examples/ha/) | Service registration and leader-election patterns |
 | [`grpc`](_examples/grpc/) | gRPC server lifecycle, graceful stop, and opt-in client resilience |
@@ -118,7 +122,7 @@ See the [examples index](_examples/README.md) for run instructions.
 
 ## Documentation
 
-- [Application usage guide](docs/USAGE.md) — service composition, HTTP and health wiring, shutdown, observability, and testing; [中文](docs/USAGE_ZH.md).
+- [Application usage guide](docs/USAGE.md) — service composition, HTTP and health wiring, starters, shutdown, observability, and testing; [中文](docs/USAGE_ZH.md).
 - [Core design](docs/DESIGN.md) — lifecycle contracts, shutdown model, and package boundaries.
 - [Configuration](docs/CONFIG.md) — static loading and dynamic configuration.
 - [Messaging](docs/MESSAGING.md) — messaging contracts, acknowledgements, retries, and drivers.
