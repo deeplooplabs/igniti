@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 一键运行 Kafka 真实 broker 集成测试（自动通过 Docker 启动单节点 KRaft Kafka）。
+# 一键运行 Kafka 的真实 broker 集成测试（自动通过 Docker 启动单节点 KRaft Kafka）。
+# 覆盖两个 module：驱动 contrib/messaging/kafka 与 starter contrib/messaging/kafka/starter。
 #
 # 用法：
 #   scripts/kafka-it.sh [-race]      # 可选传入额外的 go test 参数
@@ -65,6 +66,14 @@ if [[ "$ready" != "1" ]]; then
   exit 1
 fi
 
-# 3) 运行集成测试（contrib/messaging/kafka 是独立 module，需进入其目录执行）
-echo "==> 运行 Kafka 真实 broker 集成测试"
-(cd "$root/contrib/messaging/kafka" && ORBIT_KAFKA_BROKERS="127.0.0.1:$port" go test "$@" -v -run Integration -timeout 180s ./...)
+# 3) 运行集成测试（驱动与它的 starter 各是独立 module，需分别进入目录执行；两个都跑完再汇总退出码）
+modules=(
+  "contrib/messaging/kafka"
+  "contrib/messaging/kafka/starter"
+)
+status=0
+for module in "${modules[@]}"; do
+  echo "==> 运行 $module 的真实 broker 集成测试"
+  (cd "$root/$module" && ORBIT_KAFKA_BROKERS="127.0.0.1:$port" go test "$@" -v -run Integration -timeout 180s ./...) || status=1
+done
+exit "$status"

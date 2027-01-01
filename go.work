@@ -28,6 +28,7 @@ use (
 	./contrib/messaging
 	./contrib/messaging/otel
 	./contrib/messaging/kafka
+	./contrib/messaging/kafka/starter
 	./contrib/messaging/topicbridge
 	./contrib/registry
 	./contrib/registry/redis
@@ -54,6 +55,7 @@ replace (
 	github.com/deeplooplabs/orbit/contrib/messaging v0.5.0 => ./contrib/messaging
 	github.com/deeplooplabs/orbit/contrib/messaging/otel v0.5.0 => ./contrib/messaging/otel
 	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.5.0 => ./contrib/messaging/kafka
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter v0.5.0 => ./contrib/messaging/kafka/starter
 	github.com/deeplooplabs/orbit/contrib/messaging/topicbridge v0.5.0 => ./contrib/messaging/topicbridge
 	github.com/deeplooplabs/orbit/contrib/telemetry v0.5.0 => ./contrib/telemetry
 	github.com/deeplooplabs/orbit/contrib/registry v0.5.0 => ./contrib/registry

@@ -23,6 +23,7 @@ Other integrations are optional modules. Each nested module is released independ
 go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the starter contract
 go get github.com/deeplooplabs/orbit/contrib/web/starter@latest  # HTTP server, probes, and middleware from server.http
 go get github.com/deeplooplabs/orbit/contrib/sql/starter@latest  # named database pools from data.database
+go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter@latest  # Kafka producers and consumers from messaging.kafka
 ```
 
 ## 2. Choose the lifecycle role for each component
@@ -173,6 +174,7 @@ return boot.Run(opts...)
 
 - `start.New` takes the whole application config. It finds `start.Config` and the `Config` of every declared starter **by type** (each must appear exactly once in the config struct), builds the logger and the health registry from the `orbit.logging` and `orbit.health` sections, turns the configured shutdown budgets into kernel options, then enables the declared starters in order. Validation, listening, and startup pings happen inside `start.New`, so a taken port or an unreachable database fails at that line — and whatever was built before it is rolled back there, in reverse order.
 - Business components are still constructed and wired by hand, after the starters they depend on; take a starter's product with `Starter.Get(boot)`. Register their shutdown with `boot.Attach(closeStore, err)`, `boot.Cleanup`, or `boot.Closer`: everything registered this way shares one table with the starters' resources and runs in reverse registration order during the kernel's close stage, before the log flush.
+- A starter whose product the application completes belongs between `start.New` and `Run`. `kafkastarter` builds the producers and consumers from `orbit.messaging.kafka`; the handlers go on afterwards, for example `kafkastarter.SubscribeTyped(kafkastarter.Starter.Get(boot), "order_events", handleOrderEvent)`. Every endpoint with a `consumer` block needs one before `Run`: the consumer unit fails at startup and names what is missing.
 - With [Wire](https://github.com/google/wire), the `Bootstrap` can be part of the dependency graph and starters ship a `Provide` function. Register the injector's cleanup with `boot.Cleanup(cleanup)` instead of deferring it, so it runs in the close stage rather than after `Run` returns.
 
 For a single-unit worker or an unusual composition, plain `orbit.Run` is smaller. The contracts, the close order, and the Wire layout are specified in [core design](DESIGN.md) §16; [`_examples/start`](../_examples/start/README.md) runs the same service in both forms, side by side with the manual composition in the [web example](../_examples/web/README.md).

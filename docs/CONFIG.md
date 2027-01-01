@@ -54,7 +54,7 @@ cfg, err := config.Load(Config{HTTPAddr: ":8080", Timeout: 5 * time.Second}, con
 - 递归只沿**结构体字段**向下，嵌套多深都行：`orbit.server.http.addr` 这样的路径，在 `Addr` 字段上写 tag 即可。**map 的值与结构体切片的元素进不去**：库名是 map 键的 `orbit.data.database.main.dsn` 这类值，只能用占位符 `${VAR}` 引用环境变量；map 字段上不要写 `env` tag，变量一旦设置 `Load` 就报 `config: env X: unsupported kind map`。
 - `T` 必须是 struct：标量、切片、映射、指针这样的 `T` 在应用环境变量时返回 `config: T must be a struct, got int` 一类的错误。内嵌的结构体无论类型名是否导出都会递归进去（把未导出的 `base` 以 `yaml:",inline"` 内嵌是常见写法）；其余未导出字段不参与。
 
-各模块 starter 的配置段（`contrib/start` 的 `start.Config`、`contrib/web/starter` 的 `webstarter.Config` 等）也是普通 struct：应用把它们内嵌或并列进自己的配置结构体（装配层按类型找到它们，每一段恰好一处），加载、严格解码、环境变量覆盖都不变。形状见 [DESIGN.md](DESIGN.md) §16.1 与 [`_examples/start`](../_examples/start/README.md)。
+各模块 starter 的配置段（`contrib/start` 的 `start.Config`、`contrib/web/starter` 的 `webstarter.Config`、`contrib/sql/starter` 的 `sqlstarter.Config` 等）也是普通 struct 或以它为值的映射（`contrib/messaging/kafka/starter` 的 `kafkastarter.Config` 是 `map[string]Endpoint`）：应用把它们内嵌或并列进自己的配置结构体（装配层按类型找到它们，每一段恰好一处），加载、严格解码、环境变量覆盖都不变。形状见 [DESIGN.md](DESIGN.md) §16.1 与 [`_examples/start`](../_examples/start/README.md)。
 
 **YAML 占位符**
 

@@ -119,8 +119,9 @@ Create and atomically push the core and contrib release tags from a clean, pushe
 - Put the starter in its own module under `<module>/starter`, requiring that module and `contrib/start`. Applications that use only the base module must not pull the assembly layer into their module graph.
 - Define it as a package-level `var Starter = start.NewStarter(name, new, (*Product).Build)`. The constructor only stores configuration. Validation and I/O — opening pools, listening — belong in `Build`, which runs synchronously inside `start.New` (or `Starter.Enable`); honor the context it receives. Register each resource with `Builder.Closer` as soon as it exists, and do not roll back yourself: `Abort` is the only rollback path.
 - Provide a `Provide(b, …)` function so the starter can join a Wire graph: it calls `Starter.Enable` and returns the product; business output such as the root handler goes in through `Starter.With`.
-- A configuration section is a plain struct with `yaml` tags, placed wherever it fits in the application's config struct: the assembly layer finds it **by type**, so it must appear exactly once. Map fields, such as named databases, cannot be reached through `env` tags.
+- A configuration section is a plain struct with `yaml` tags, or a map of structs keyed by name, placed wherever it fits in the application's config struct: the assembly layer finds it **by type**, so it must appear exactly once. Map fields, such as named databases or Kafka topics, cannot be reached through `env` tags.
 - Test the `Build` failure path, the close order relative to the other starters, and the error reported when the handle is used before `Build`.
+- When the application completes the product after `Build` — `kafkastarter` takes a handler per consumer endpoint between `start.New` and `Run` — do not check that in `Build`. Register a unit and check it in its `Up`, so the gap fails at startup and names what is missing.
 
 [`_examples/start/internal/ops`](_examples/start/internal/ops/ops.go) is a hand-written starter of fewer than a hundred lines, comments included. [Core design](docs/DESIGN.md) §16 is the normative reference.
 
