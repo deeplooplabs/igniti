@@ -138,7 +138,7 @@ func run(
 
 `web.Chain` 中第一个 middleware 是最外层。不要给流式响应、SSE 或 WebSocket handler 套 `web.Timeout`；该工具会缓冲响应。listener 上的 `defer` 仅用于提前返回兜底；正常运行时由 HTTP Unit 负责关闭 server。
 
-这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `orbit` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`clean-arch` 示例](../_examples/clean-arch/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，units、探针与 closers 仍在装配点显式列出。
+这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `orbit` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`clean-arch` 示例](../_examples/clean-arch/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，日志器、探针、unit 与关停由装配层（`contrib/start`）按配置建好，装配点只负责装配与启动。
 
 ### 健康检查与探针
 
@@ -261,6 +261,6 @@ func TestService(t *testing.T) {
 - 阅读[核心设计](DESIGN.md)，了解精确的生命周期与取消契约。
 - 阅读[配置指南](CONFIG.md)，了解 `contrib/config`。
 - 阅读[消息模型](MESSAGING.md)，了解 Publisher、Subscription、重试与 Kafka 模式。
-- 查看[clean-arch 示例](../_examples/clean-arch/README.md)，了解按 DDD/Clean 分层、由 Wire 生成装配代码的 HTTP + PostgreSQL + Kafka 完整服务。
+- 查看[clean-arch 示例](../_examples/clean-arch/README.md)，了解按 DDD/Clean 分层、跑在装配层上的 HTTP + PostgreSQL + Kafka 完整服务，依赖图由 Wire 生成。
 - 查看[start 示例](../_examples/start/README.md)，了解同一个服务分别用手工装配和 starter + Wire 装配的写法。
 - 修改本仓库前阅读[贡献与开发指南](../CONTRIBUTING_ZH.md)。

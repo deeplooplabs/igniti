@@ -2,48 +2,72 @@
 #
 #   CONFIG_FILE=config.yaml go run .
 #
-# 合并顺序：Default() < 本文件 < 环境变量（带 env tag 的键：HTTP_ADDR、SHUTDOWN_TIMEOUT）。
+# 合并顺序：Default() < 本文件 < 环境变量（带 env tag 的键：ORBIT_SERVER_HTTP_ADDR）。
+# 映射里的条目（库、Kafka 端点）不参与环境变量覆盖；机密在文件里用 ${VAR} 占位符引用环境变量。
 # 未知的键会报错，拼错 key 不会静默失效。
 
-http:
-  addr: "127.0.0.1:18090"
+orbit:
+  # ---- 装配层（contrib/start 内嵌在 orbit 段里）----
+  logging: {level: info, format: text} # 日志器由装配层建好，各 starter 与业务组件共用
+  health: {check_timeout: 2s} # 就绪探针给全部检查项共用的一份预算
 
-postgres:
-  driver: pgx
-  dsn: "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable"
-  max_open_conns: 10
-  max_idle_conns: 5
-  conn_max_lifetime: 30m
+  # 四个关停预算。时长写 0 = 用内核默认值；负数让启动失败。
+  # 本示例没有摘流动作（没有接入服务发现），所以 drain_timeout 取 0：摘流后不等待。
+  drain_timeout: 0s
+  drain_func_timeout: 3s
+  # 停机预算公式：inflight_timeout 5s + 关 Receiver 并提交位点 10s（messaging 默认）≤ 20s
+  shutdown_timeout: 20s
+  close_timeout: 5s
 
-# 每个端点以逻辑 topic 名（领域事件名）为键：代码、outbox 行、订阅里用的都是这个名字。
-# brokers 相同的端点共享一个集群连接。producer / consumer 按需至少配其一，块内字段就是
-# orbit 的 kafka 驱动自己的配置项，零值取驱动默认值。
-# 物理 topic 由运维预建（本目录见 docker-compose.yaml 的 init-topics），程序不会自己建。
-kafka:
-  order.created:
-    brokers: ["127.0.0.1:19093"]
-    client_id: orbit-example-clean-arch
-    topic: orders-v1
-    producer: {}
-    consumer:
-      group: order-worker
-  order.created.DLT:
-    brokers: ["127.0.0.1:19093"]
-    client_id: orbit-example-clean-arch
-    topic: orders-dlt-v1
-    producer: {}
-    consumer:
-      group: dlq-inspector
+  # ---- contrib/sql/starter：键是库名，业务代码按它取库 ----
+  data:
+    database:
+      main:
+        driver: pgx # 驱动由应用 import 注册
+        dsn: "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable"
+        pool: {max_open_conns: 10, max_idle_conns: 5, conn_max_lifetime: 30m}
 
+  # ---- contrib/web/starter：监听、探针、中间件链与超时 ----
+  server:
+    http:
+      addr: "127.0.0.1:18090" # 环境变量 ORBIT_SERVER_HTTP_ADDR 可覆盖
+      # 按书写顺序包裹，排在前面的最外层。整个路由树都过这条链，健康探针也在其上。
+      middlewares:
+        - request_id: true
+        - access_log: true
+        - recover: true
+        - max_body: {limit: 1024} # 请求体只有一个小 JSON，再大就是打错门了
+      # read_header_timeout / read_timeout / write_timeout / idle_timeout 不写 = contrib/web 的默认值
+
+  # ---- contrib/messaging/kafka/starter ----
+  # 每个端点以逻辑 topic 名（领域事件名）为键：代码、outbox 行、订阅里用的都是这个名字。
+  # brokers 相同的端点共享一个集群连接。producer / consumer 按需至少配其一，块内字段就是
+  # orbit 的 kafka 驱动自己的配置项，零值取驱动默认值。
+  # 物理 topic 由运维预建（本目录见 docker-compose.yaml 的 init-topics），程序不会自己建。
+  messaging:
+    kafka:
+      order.created:
+        brokers: ["127.0.0.1:19093"]
+        client_id: orbit-example-clean-arch
+        topic: orders-v1
+        producer: {} # outbox relay 往它发布
+        consumer: # 订单事件的消费：驱动的消费参数与消息处理语义写在同一个块里
+          group: order-worker
+          concurrency: 4 # 不同订单之间并发
+          ordering: key # 同一订单的事件按 key 保序
+          inflight_timeout: 5s # 关停时等在途消息处理完的排空窗口
+          retry: {attempts: 3, delay: 50ms}
+          dead_letter: order.created.DLT # 重试耗尽的消息转投到它
+      order.created.DLT: # 死信端点：要有 producer（收死信），这里再加 consumer 巡检
+        brokers: ["127.0.0.1:19093"]
+        client_id: orbit-example-clean-arch
+        topic: orders-dlt-v1
+        producer: {}
+        consumer:
+          group: dlq-inspector
+          inflight_timeout: 5s # 每个消费端点的排空预算（inflight_timeout + 10s）都要落在 shutdown_timeout 之内
+
+# ---- 应用自己的段 ----
 outbox:
   interval: 200ms
   batch: 100
-
-consumer:
-  retry_attempts: 3
-  retry_delay: 50ms
-  concurrency: 4
-  inflight_timeout: 5s     # 关停时等在途消息处理完的排空窗口
-
-# 停机预算公式：inflight_timeout 5s + 关 Receiver 并提交位点 10s（messaging 默认）≤ 20s
-shutdown_timeout: 20s

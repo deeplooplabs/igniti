@@ -878,7 +878,7 @@ return d.Boot.Run()
 
 `kafkastarter` 另有一个投影 `kafkastarter.Publishers`：只要发布器的业务构造函数收 `*messaging.Publishers`，不必见到 `*kafkastarter.Kafka`。订阅型适配器的 provider 收 `*kafkastarter.Kafka`，在构造时调 `Subscribe` 挂 handler——它的返回值要被注入器用到（放进 `deps`，或被别的 provider 接收），否则 Wire 不会构造它，handler 也就没挂上；缺的 handler 在消费 unit 的 `Up` 里报错（§16.3）。
 
-注入器的 cleanup 用 `Bootstrap.Cleanup` 登记进收尾表，**登记之后不要再 `defer`**（会执行两遍）：登记在全部 starter 资源之后，逆序时先执行，业务 provider 的 `(T, func(), error)` 收尾因此跑在连接池与监听关闭之前。业务构造函数要的 `*slog.Logger` / `*orbit.Health` 用投影 `start.Logger` / `start.Health` 取。可运行的完整形态见 `_examples/start/wire`。
+注入器的 cleanup 用 `Bootstrap.Cleanup` 登记进收尾表，**登记之后不要再 `defer`**（会执行两遍）：登记在全部 starter 资源之后，逆序时先执行，业务 provider 的 `(T, func(), error)` 收尾因此跑在连接池与监听关闭之前。业务构造函数要的 `*slog.Logger` / `*orbit.Health` 用投影 `start.Logger` / `start.Health` 取。可运行的完整形态见 `_examples/start/wire`；`_examples/clean-arch` 是同一形态用在带外部依赖的服务上：sql、kafka 两个 starter 声明在 `startOptions` 里、web 经 `Provide` 启用，订阅型适配器的 provider 收 `*kafkastarter.Kafka` 挂 handler，后台任务的 provider 经 `Builder.Unit` 登记 unit。
 
 ### 16.6 边界
 
@@ -890,4 +890,4 @@ return d.Boot.Run()
 
 ### 16.7 示例
 
-`_examples/start`：同一个服务的手工装配（根目录）与 Wire 进图（`wire/`）两种形态，配置、业务组件、接口是同一份代码，跑同一组端到端测试。`_examples/web` 是不经装配层、从零接线的版本。
+`_examples/start`：同一个服务的手工装配（根目录）与 Wire 进图（`wire/`）两种形态，配置、业务组件、接口是同一份代码，跑同一组端到端测试。`_examples/clean-arch`：分层服务（HTTP + PostgreSQL + Kafka）用 Wire 进图的形态，sql / kafka / web 三个 starter 进同一张依赖图。`_examples/web` 是不经装配层、从零接线的版本。

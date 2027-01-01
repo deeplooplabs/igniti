@@ -110,7 +110,7 @@ Telemetry 模块显式配置 trace、metric 和 log provider；不会安装 Open
 | [`lifecycle`](_examples/lifecycle/) | Unit 自然完成、失败处理与关停行为 |
 | [`messaging`](_examples/messaging/) | 内存消息、重试、死信处理与顺序控制 |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka 生产消费与位点处理 |
-| [`clean-arch`](_examples/clean-arch/) | 生产形态 Golden Path：DDD/Clean 分层 + Wire 依赖注入；HTTP API、PostgreSQL 事务性 outbox、Kafka 消费 |
+| [`clean-arch`](_examples/clean-arch/) | 生产形态 Golden Path：DDD/Clean 分层 + 装配层（`Bootstrap` 进 Wire 依赖图）；HTTP API、PostgreSQL 事务性 outbox、Kafka 消费 |
 | [`start`](_examples/start/) | 装配层：日志、探针、HTTP、具名数据库连接池的 starter，手工装配与 `Bootstrap` 进 Wire 图两种形态 |
 | [`schedule`](_examples/schedule/) | 定时任务与基于可控时钟的确定性测试 |
 | [`ha`](_examples/ha/) | 服务注册与 leader election 模式 |

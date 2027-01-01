@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/orderapp"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/ordermem"
@@ -21,12 +20,12 @@ import (
 	"github.com/deeplooplabs/orbit/contrib/web"
 )
 
-// newServer 用真实的用例服务起一个 HTTP 测试服务；探针挂在一个尚未运行的 Health 上
-// （把 Health 推到 running 的是 orbit.Run，那条路径由根包的端到端测试覆盖）。
+// newServer 用真实的用例服务起一个 HTTP 测试服务。这里测的只是适配器自己的东西：路由与错误映射。
+// 监听、中间件链与健康探针由 web starter 按配置挂上，那条装配路径由组合根的测试覆盖。
 func newServer(t *testing.T, repo order.Repository) (*httptest.Server, *testutil.LogRecorder) {
 	t.Helper()
 	logs := testutil.NewLogRecorder()
-	srv := httptest.NewServer(rest.Handler(orderapp.NewService(repo), orbit.NewHealth(), logs.Logger()))
+	srv := httptest.NewServer(rest.Handler(orderapp.NewService(repo), logs.Logger()))
 	t.Cleanup(srv.Close)
 	return srv, logs
 }
@@ -94,10 +93,6 @@ func TestCreateAndGetOrder(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339Nano, created["created_at"].(string)); err != nil {
 		t.Errorf("response created_at %v is not an RFC 3339 timestamp: %v", created["created_at"], err)
 	}
-	// 中间件链生效：每个响应都带请求 ID。
-	if res.Header.Get("X-Request-Id") == "" {
-		t.Error("response has no X-Request-Id header")
-	}
 
 	res, body = do(t, http.MethodGet, srv.URL+"/orders/"+id, "")
 	if res.StatusCode != http.StatusOK {
@@ -124,7 +119,6 @@ func TestCreateOrderRejectsInvalidRequests(t *testing.T) {
 		{"unknown field", `{"amount":1,"extra":true}`, http.StatusBadRequest, "invalid request body"},
 		{"malformed JSON", `{"amount":`, http.StatusBadRequest, "invalid request body"},
 		{"empty body", ``, http.StatusBadRequest, "request body is empty"},
-		{"body over the limit", `{"padding":"` + strings.Repeat("x", 2048) + `"}`, http.StatusRequestEntityTooLarge, "request body too large"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,20 +142,6 @@ func TestGetUnknownOrderIsNotFound(t *testing.T) {
 	decode(t, res, body, "application/problem+json", &problem)
 	if res.StatusCode != http.StatusNotFound || problem.Detail != "order not found" {
 		t.Errorf("GET unknown order = %d %+v, want 404 %q", res.StatusCode, problem, "order not found")
-	}
-}
-
-func TestProbes(t *testing.T) {
-	srv, _ := newServer(t, ordermem.New())
-
-	res, body := do(t, http.MethodGet, srv.URL+"/healthz/live", "")
-	if res.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"ok"`) {
-		t.Errorf("liveness = %d (%s), want 200 ok", res.StatusCode, body)
-	}
-	// 还没 Run：Health 处于 starting，readiness 必须 503，不能提前放流量。
-	res, body = do(t, http.MethodGet, srv.URL+"/healthz/ready", "")
-	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
-		t.Errorf("readiness before Run = %d (%s), want 503 starting", res.StatusCode, body)
 	}
 }
 

@@ -110,7 +110,7 @@ The [`_examples/`](_examples/) directory contains eleven standalone, runnable Go
 | [`lifecycle`](_examples/lifecycle/) | Unit completion, failure handling, and shutdown behavior |
 | [`messaging`](_examples/messaging/) | In-memory messaging, retries, dead-letter handling, and ordering |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka producer/consumer integration and offset handling |
-| [`clean-arch`](_examples/clean-arch/) | Golden-path service: DDD/Clean layering with Wire-generated wiring; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
+| [`clean-arch`](_examples/clean-arch/) | Golden-path service: DDD/Clean layering assembled through the assembly layer with `Bootstrap` inside the Wire graph; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
 | [`start`](_examples/start/) | Assembly layer: starters for logging, probes, HTTP, and named database pools, wired by hand and with `Bootstrap` inside the Wire graph |
 | [`schedule`](_examples/schedule/) | Scheduled work and deterministic clock-based tests |
 | [`ha`](_examples/ha/) | Service registration and leader-election patterns |

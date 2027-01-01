@@ -1,47 +1,46 @@
+// Package kafka 是本服务连接 Kafka 的出站适配器：实现应用层的 outbox.Publisher 端口。
+//
+// 连接、发布器、订阅器与它们的所有权不在这里——那部分由 contrib/messaging/kafka/starter 按
+// orbit.messaging.kafka 配置代建。本包只做一件事：把 starter 的发布器集合适配成 outbox.Publisher。
+// 消息语义（订阅 handler、重试、死信）在 interfaces/consumer；物理 topic 名只出现在配置里，
+// 代码各处只用逻辑名。
 package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log/slog"
+
+	"github.com/google/wire"
 
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
-// NewPublishers 为每个带 producer 的端点建一个 Sender，组装成 Publishers。
-// 返回的 cleanup 交给 Wire；正常运行时 Publishers 由组合根经 WithClosers 关闭。
-func NewPublishers(bs *Brokers, logger *slog.Logger) (*messaging.Publishers, func(), error) {
-	senders := make(map[messaging.TopicMapping]messaging.Sender)
-	for _, e := range bs.endpoints {
-		if e.producer == nil {
-			continue // 纯消费端点
-		}
-		sender, err := e.cluster.broker.NewSender(e.producerConfig())
-		if err != nil {
-			return nil, nil, fmt.Errorf("kafka.%s: %w", e.mapping.Logical(), err)
-		}
-		senders[e.mapping] = sender
+// ProviderSet 贡献实现 outbox.Publisher 的事件出口。接口绑定写在这里：
+// 实现依赖应用层定义的端口，组合根不需要认识具体类型。
+var ProviderSet = wire.NewSet(
+	NewEventPublisher,
+	wire.Bind(new(outbox.Publisher), new(*EventPublisher)),
+)
+
+// NewEventPublisher 创建 outbox relay 用的事件出口。pubs 是 Kafka starter 的发布器集合
+// （组合根用投影 kafkastarter.Publishers 取得）；一个端点都没配 producer 时它是 nil，
+// outbox 的事件无处可发，所以在这里就报错。
+func NewEventPublisher(pubs *messaging.Publishers) (*EventPublisher, error) {
+	if pubs == nil {
+		return nil, errors.New("kafka: the outbox needs a producer: no endpoint in orbit.messaging.kafka has a producer section")
 	}
-	pubs, err := messaging.NewPublishers(senders, messaging.WithPublisherLogger(logger))
-	if err != nil {
-		return nil, nil, err // NewPublishers 失败时已经关闭全部 Sender
-	}
-	return pubs, func() { _ = pubs.Close(context.Background()) }, nil
+	return &EventPublisher{pubs: pubs}, nil
 }
 
-// EventPublisher 把 Publishers 适配成 outbox.Publisher：outbox 行里存的 topic 就是
+// EventPublisher 把发布器集合适配成 outbox.Publisher：outbox 行里存的 topic 就是
 // 这里注册的逻辑名。
 type EventPublisher struct {
 	pubs *messaging.Publishers
 }
 
 var _ outbox.Publisher = (*EventPublisher)(nil)
-
-// NewEventPublisher 创建 outbox relay 用的事件出口。
-func NewEventPublisher(pubs *messaging.Publishers) *EventPublisher {
-	return &EventPublisher{pubs: pubs}
-}
 
 // Publish 把一条 outbox 事件发到它的逻辑 topic。
 func (p *EventPublisher) Publish(ctx context.Context, ev outbox.Event) error {
