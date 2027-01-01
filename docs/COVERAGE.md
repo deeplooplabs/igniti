@@ -16,7 +16,7 @@ lynx 共 11 个 go.work 模块：根、`_examples`、`contrib/{cluster, cluster-
 | `App` 15 方法、`Register` / `RegisterFactory` | `orbit.Run(ctx, units, opts...)` | 核心 | 无对象状态、无"Run 后注册 panic" |
 | `ServiceFactory` / `FactoryOptions`（多实例） | 普通 `for` 循环生成 N 个 unit | 应用代码 | |
 | 5 个钩子 `OnPreStart` / `OnPostStart` / `OnPreStop` / `OnPostStop` / `OnDrain` | `orbit.Run` 前同步代码 / unit 内 `defer` / `WithDrain` / `Closer` | 核心 | 钩子从 5 个降到 1 个显式扩展点（drain）+ 2 类收尾 |
-| `HookFunc` / `CleanupFunc` + `CleanupTimeout` | `run()` 栈帧 `defer` + `WithClosers` | 核心 | Wire cleanup 由 `contrib/builtin/wire` 承接，不桥接框架 hook |
+| `HookFunc` / `CleanupFunc` + `CleanupTimeout` | `run()` 栈帧 `defer` + `WithClosers` | 核心 | Wire 的 cleanup 不桥接框架 hook：不用装配层时 `defer cleanup()`，要让它进关资源阶段用 `contrib/builtin/wire` 的 `NewCleanup`，用装配层时用 `Bootstrap.Cleanup` 登记 |
 | `Drainer` 自动挂 `OnDrain` | `WithDrain(fn)` 显式注册 | 核心 | 无 `ErrDrainHooksRequireDrainTimeout` |
 | `Ready` + `resolveProbe` 三级探测 | 提前 `net.Listen` / 显式 barrier / `Health.State()` | 核心 + 应用 | 端口就绪在 Run 前同步解决 |
 | `Checker` / `HealthChecker` / `readinessChecker` | `Health.Register` + `Health.Check(ctx)` | 核心 | 显式注册，无类型断言收集 |
@@ -91,7 +91,7 @@ orbit：`err := sm.Subscribe("order.created", handler)` 在 `Up` 前静态注册
 | `contrib/messaging`（`Bus` / `MemoryTransport` / redelivery / fromconfig）+ `messaging-kafka`（Transport / Consumer / Producer / SASL / TLS / metrics / marshaler，底层依赖私有 `messaging-go`） | **契约自建、不依赖私有 `messaging-go`**：**`contrib/messaging`**（`Publisher`/`Subscriptions` 分层 + 泵 `Sender`/`Receiver` SPI + 核心顺序并发与 Ack/DLQ；子包 `contrib/messaging/memory` 为同构内存驱动），Kafka 驱动为 **`contrib/messaging/kafka`**（`package kafka`，显式 `Broker` + 单物理 topic 句柄，基于公开 `segmentio/kafka-go`） | contrib（独立 module） |
 | `contrib/telemetry`（OTLP trace / metric + fromconfig） | **`contrib/telemetry`（已实现）**：显式 provider/middleware，不设全局；HTTP/gRPC/SQL/messaging 的 OTel 适配在各自 `otel` 子模块 | contrib |
 | `contrib/zap`（`SyncableLogger`） | **`contrib/log/zap`**（独立 module，已实现）：基于 zap 官方 slog handler（`zapslog`），`JSON` / `Console` 是 `orbitlog.NewHandler` 的 build 参数，刷出走 `Flushable` / `orbitlog.Closer` 而不是 `defer Sync`；同一形状另有 `contrib/log/zerolog`（lynx 无对应物） | contrib |
-| `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/builtin/wire`**：`NewCleanup`（幂等 cleanup → `Closer` 适配器）+ `wire.Build` provider 模板，**不做聚合结构**；**不接管生命周期**（cleanup 就是 `run()` 里的 `defer`） | `contrib/builtin`（核心扩展 module） |
+| `boot`（Wire `Bootstrap` + 5 个钩子切片类型 + `CleanupFunc`） | **`contrib/start`**（装配层，独立 module）：`Bootstrap` 把"建日志 / 健康 / 事件作用域 → 启用 starter → 登记业务组件 → `orbit.Run` → 收尾"收进一个装配点，各模块的 starter 显式声明：应用把整份配置交给 `start.New`、用 `start.With` 声明要用哪些 starter，装配层按类型找到各自的配置段并代为构造（见 DESIGN §16）。与 lynx 的差别：没有钩子切片类型（扩展点仍只有 drain 动作与 closer 两类显式登记）、不自动收集、不接管生命周期（入口仍是 `orbit.Run`，`Bootstrap` 是一次调用的装配点局部值，不是全局对象）。不用装配层时另有 **`contrib/builtin/wire`**：`NewCleanup`（幂等 cleanup → `Closer` 适配器）+ `wire.Build` provider 模板，cleanup 就是 `run()` 里的 `defer` | `contrib/start`（独立 module）、`contrib/builtin`（核心扩展 module） |
 | `logging`（ctx 传 `[]slog.Attr` + `Logger(kwargs...)`） | 构造期显式注入 `*slog.Logger`（核心 `WithLogger`）；**`contrib/builtin/log`**（包名 `log`，建议别名 `orbitlog`）：`WithAttrs`/`AttrsFrom`/`NewAttrsHandler` 把请求级 `[]slog.Attr` 存 ctx 并显式注入记录；`Config`+`NewHandler`（`StdlibJSON`/`StdlibText`）+ `ParseLevel` + `Flushable`/`Closer{F}`（结构化满足 `orbit.Closer`）。**不提供 logger-in-ctx**；不做 Multi/Redact/Buffered/Sample，不调 `slog.SetDefault`，不读 env/`os.Args`/配置文件 | contrib |
 | `debug`（pprof + `/healthz` + `/loglevel` + `/version`） | `contrib/builtin/debug`：`debug.New(...)` 返回私有 mux handler，由应用挂到自己的 mux 上；`/loglevel` 用标准库 `slog.LevelVar`（比 lynx 靠 `AppContext.SetLogLevel` 更简单） | `contrib/builtin`（核心扩展 module） |
 | `lynxtest`（L2 `Run` + L1 `NewContext` + 测试 client） | **`orbittest`**：`Run(t, fn)` + `Logger(t)` + `Events()` 记录器；L1 fake 不需要（无全局、无 `AppContext`、配置是普通 struct） | 根目录 |
@@ -108,7 +108,7 @@ orbit：`err := sm.Subscribe("order.created", handler)` 在 `Up` 前静态注册
 | 整份配置的键级增量合并 | `Store` 整份快照 + 校验后原子替换 |
 | `lynxtest` 的 L1 `NewContext` fake | 直接构造依赖（`memory.Broker` 句柄、`clock.NewFake`、普通测试 handler） |
 | `client/http` 的 retry / circuitbreaker | 已实现为 `contrib/web/client` / `contrib/grpc/client`（严格 opt-in：默认不重试不熔断；重试还需逐请求 `RetrySafe` 标记） |
-| Wire 的 5 钩子切片命名类型与 `CleanupFunc` 桥接 | `defer cleanup()`；`contrib/builtin/wire` 只做适配，不做聚合 |
+| Wire 的 5 钩子切片命名类型与 `CleanupFunc` 桥接 | `defer cleanup()`，或装配层的 `Bootstrap.Cleanup`；`contrib/builtin/wire` 只做适配，不做聚合 |
 
 **保留但换机制**（不是削减）：配置动态更新 → `config.Store[T]` + `OnChange`；框架生命周期事件 → Emitter 所属强类型 Topic + `slog`；Wire 支持 → `contrib/builtin/wire`。
 

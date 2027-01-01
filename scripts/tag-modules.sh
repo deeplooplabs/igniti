@@ -36,6 +36,7 @@ modules=(
   "contrib/registry"
   "contrib/schedule"
   "contrib/sql"
+  "contrib/start"
   "contrib/telemetry"
   "contrib/web"
   "contrib/grpc/otel"
@@ -44,7 +45,9 @@ modules=(
   "contrib/messaging/topicbridge"
   "contrib/registry/redis"
   "contrib/sql/otel"
+  "contrib/sql/starter"
   "contrib/web/otel"
+  "contrib/web/starter"
 )
 
 tags=("v${version}")

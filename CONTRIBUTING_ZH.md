@@ -7,6 +7,8 @@
 - [构建与测试](#构建与测试)
 - [文档](#文档)
 - [设计与模块边界](#设计与模块边界)
+- [starter 与装配层](#starter-与装配层)
+- [Wire 生成代码](#wire-生成代码)
 - [提交变更](#提交变更)
 - [许可证](#许可证)
 
@@ -89,7 +91,7 @@ mise run doc-check
 ## 设计与模块边界
 
 - **保持根模块精简。** 根模块没有第三方依赖，也不导入 `net`、`net/http` 或 `encoding/json`。可选集成应放入独立的 `contrib` 模块。
-- **保持接线显式。** 不增加全局可变状态、隐式环境变量或命令行读取、基于接口断言的自动注册，也不修改标准库的全局 logger。依赖应由普通 Go 代码构造并显式传入。
+- **保持接线显式。** 不增加全局可变状态、隐式环境变量或命令行读取、基于接口断言的自动注册，也不修改标准库的全局 logger。依赖应由普通 Go 代码构造并显式传入。starter 遵守同一条规则：由应用在 `start.With` 里声明要用哪些（用 Wire 时经 starter 的 `Provide`），starter 绝不自己启用自己。
 - **保持生命周期安全。** `Unit` 必须能应对 `Up` 与 `Down` 并发执行。资源清理只放在一个位置，不要在 `Up` 的取消分支和 `Down` 中重复关闭同一资源。
 - **把 context 与预算当作契约。** 组件的关停路径应遵守收到的 context。框架超时限制等待时间，但无法强制终止忽略取消的 goroutine。
 - **优先确定性测试。** 若仓库的 fake clock 或生命周期测试辅助工具能直接表达行为，就避免依赖定时 sleep。
@@ -103,10 +105,28 @@ mise run doc-check
 2. 不要在 `go.mod` 中加入 `replace` 指令。本地联调尚未发布的模块所需的版本化替换，只能放在根 `go.work`。
 3. 只声明模块实际需要的依赖；核心模块不引入第三方依赖。
 4. 确认仓库测试脚本能够发现并测试该模块。
+5. 如果该模块要发布，把它加入 `scripts/tag-modules.sh` 的 `modules` 列表，并保持列表按依赖顺序排列。
+6. 如果该模块 `require` 了尚无发行 tag 的兄弟模块，在根 `go.work` 里加上对应的按版本 `replace`；测试脚本会随之跳过对该模块的 `GOWORK=off` 独立构建检查。兄弟模块打上 tag 之前，`go mod tidy` 解析不了它 `require` 的本地版本：这段时间手工维护 `go.mod`，tag 打完后补一次 `go mod tidy`。
 
 各模块分别发布版本。新增或调整对仓库其他模块的依赖时，可能还需要更新 workspace 中的本地替换规则以便联调。详见 [README.md 的安装说明](README.md#install)。
 
 核心与 contrib 可发布模块的统一 tag 使用 `mise run tag-modules -- X.Y.Z`；请在干净提交推送到对应 upstream 后运行。追加 `--dry-run` 可预览标签。`_examples/` 下的独立演示模块不打发行 tag。
+
+### starter 与装配层
+
+`contrib/start` 定义了"怎样按配置把一个服务装配起来"：一个 `Bootstrap` 与 `Starter` 契约。具体的 starter 放在它所装配的那个模块里。新增 starter 时：
+
+- 放在 `<module>/starter` 下的独立 module 里，`require` 本模块与 `contrib/start`。只使用基础模块的应用不应该把装配层带进模块图。
+- 定义成包级变量 `var Starter = start.NewStarter(name, new, (*Product).Build)`。构造函数只存配置。校验与 I/O（开连接池、监听端口）都放在 `Build` 里；`Build` 在 `start.New`（或 `Starter.Enable`）里同步执行，要遵守收到的 context。资源一建好就用 `Builder.Closer` 登记，不要自己回滚：回滚只有 `Abort` 一个入口。
+- 提供 `Provide(b, …)` 函数，让 starter 能进 Wire 依赖图：它调用 `Starter.Enable` 并返回产物；根 handler 这类业务产物经 `Starter.With` 带入。
+- 配置段是带 `yaml` tag 的普通 struct，放在应用配置结构体里合适的位置即可：装配层**按类型**找到它，所以它必须恰好出现一次。map 字段（例如具名数据库）无法通过 `env` tag 覆盖。
+- 测试要覆盖 `Build` 失败路径、相对其他 starter 的关闭顺序，以及在 `Build` 之前使用句柄时返回的错误。
+
+[`_examples/start/internal/ops`](_examples/start/internal/ops/ops.go) 是一个连注释不到一百行的手写 starter。[核心设计](docs/DESIGN.md) §16 是规范性参考。
+
+### Wire 生成代码
+
+Wire 生成的注入器（`wire_gen.go`）要提交。在示例的 `go.mod` 里把 `github.com/google/wire/cmd/wire` 声明为 `tool`，用 `go tool wire ./...` 重新生成。不要用 `go generate`：生成物里的指令带 `-mod=mod`，Go 在 workspace 模式下会拒绝它。提交前用 `go tool wire diff ./...` 确认生成物与注入器一致。
 
 ## 提交变更
 

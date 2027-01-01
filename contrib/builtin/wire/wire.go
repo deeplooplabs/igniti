@@ -7,6 +7,9 @@
 //   - 当你想把某个 cleanup 纳入 orbit 的资源关闭阶段（WithClosers，或需要 ctx 预算语义）时，
 //     用 Cleanup(fn) 包成 Close(ctx) error：内部带 sync.Once，即使同时 defer 和注册也只执行一次。
 //     资源本身就是带 ctx 的 Closer 时直接登记它，不必经过本包。
+//   - 用装配层（contrib/start）时不需要本包：Bootstrap 可以进依赖图，注入器的 cleanup 用
+//     Bootstrap.Cleanup 登记进收尾表，登记之后不再 defer，所以没有"执行两遍"要防；
+//     start.New 的第三个返回值就是 Wire 形状的 cleanup。
 //
 // 典型 provider 模板（写在你的业务仓库，不需要 import 本包也能用）：
 //

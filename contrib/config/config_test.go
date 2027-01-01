@@ -449,6 +449,100 @@ func TestYAMLDecoder_Placeholders(t *testing.T) {
 	}
 }
 
+// ---- 解码期的 panic 转成错误 ----
+
+// yaml.v3 对自相矛盾的 struct tag 直接 panic 而不是返回解码错误。
+// 内联字段与外层字段声明了同一个键：
+type inlineDupConfig struct {
+	inlinePart `yaml:",inline"`
+	Logging    struct {
+		Level string `yaml:"level"`
+	} `yaml:"logging"`
+}
+
+type inlinePart struct {
+	Logging struct {
+		Level string `yaml:"level"`
+	} `yaml:"logging"`
+}
+
+// ",inline" 标在了非 struct / map 字段上：
+type inlineScalarConfig struct {
+	Level int `yaml:"level"`
+	X     int `yaml:",inline"`
+}
+
+type panickyJSONConfig struct{}
+
+func (*panickyJSONConfig) UnmarshalJSON([]byte) error { panic("boom in UnmarshalJSON") }
+
+func TestLoad_DecodePanicBecomesError(t *testing.T) {
+	cases := []struct {
+		name    string
+		file    string
+		body    string
+		load    func(path string) error
+		wantMsg string
+	}{
+		{
+			name: "yaml 内联字段与外层字段同键",
+			file: "config.yaml",
+			body: "logging:\n  level: debug\n",
+			load: func(path string) error {
+				_, err := config.Load(inlineDupConfig{}, config.WithFile(path))
+				return err
+			},
+			wantMsg: "decode panicked: duplicated key 'logging' in struct config_test.inlineDupConfig",
+		},
+		{
+			name: "yaml inline 标在标量字段上",
+			file: "config.yaml",
+			body: "level: 1\n",
+			load: func(path string) error {
+				_, err := config.Load(inlineScalarConfig{}, config.WithFile(path))
+				return err
+			},
+			wantMsg: "decode panicked: option ,inline may only be used on a struct or map field",
+		},
+		{
+			name: "自定义 UnmarshalJSON 里 panic",
+			file: "config.json",
+			body: `{}`,
+			load: func(path string) error {
+				_, err := config.Load(panickyJSONConfig{}, config.WithFile(path))
+				return err
+			},
+			wantMsg: "decode panicked: boom in UnmarshalJSON",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeFile(t, c.file, c.body)
+
+			// 直接断言：panic 会让测试直接失败，说明没被转成错误。
+			err := c.load(path)
+			if err == nil {
+				t.Fatalf("load() = nil, want error")
+			}
+			if !strings.HasPrefix(err.Error(), "config: parse "+path+": "+c.wantMsg) {
+				t.Errorf("Load() = %q\nwant 前缀 %q", err, "config: parse "+path+": "+c.wantMsg)
+			}
+			if !strings.Contains(err.Error(), "goroutine ") {
+				t.Errorf("Load() = %q, want 带堆栈（定位自定义方法里的 panic）", err)
+			}
+		})
+	}
+}
+
+func TestYAMLDecoder_DecodePanicBecomesError(t *testing.T) {
+	decode := config.YAMLDecoder[inlineDupConfig]()
+
+	_, err := decode([]byte("logging:\n  level: debug\n"))
+	if err == nil || !strings.HasPrefix(err.Error(), "config: parse yaml: decode panicked: duplicated key 'logging' in struct config_test.inlineDupConfig") {
+		t.Errorf("decode() = %v, want panic 转成的错误", err)
+	}
+}
+
 // ---- env tag 的指针形状 ----
 
 type ptrConfig struct {
@@ -557,5 +651,128 @@ func TestLoad_EnvTagOnPointerBlockIsError(t *testing.T) {
 	want := "config: env ORBIT_PT_BLOCK: unsupported kind struct"
 	if err == nil || err.Error() != want {
 		t.Errorf("Load() = %v\nwant %s", err, want)
+	}
+}
+
+// ---- env tag 的可达范围：内嵌结构体与非 struct 的 T ----
+
+type embedLeaf struct {
+	Level  string `yaml:"level" env:"ORBIT_EM_LEVEL"`
+	DSN    string `yaml:"dsn" env:"ORBIT_EM_DSN"`
+	Region string `yaml:"region" env:"ORBIT_EM_REGION"` // 整个测试都不设置它：环境变量未设置时保留文件值
+}
+
+// EmbedLeafExported 只有类型名是导出的：内嵌字段因此可写，一直都能被环境变量覆盖，是对照组。
+type EmbedLeafExported struct {
+	Level  string `yaml:"level" env:"ORBIT_EM_LEVEL"`
+	DSN    string `yaml:"dsn" env:"ORBIT_EM_DSN"`
+	Region string `yaml:"region" env:"ORBIT_EM_REGION"`
+}
+
+type embedViaUnexported struct {
+	embedLeaf `yaml:",inline"` // 未导出类型的内嵌字段：字段自身只读，导出的子字段可写
+	Name      string           `yaml:"name" env:"ORBIT_EM_NAME"`
+	secret    string           `yaml:"-" env:"ORBIT_EM_SECRET"` // 普通未导出字段：写不了，跳过
+}
+
+type embedViaExported struct {
+	EmbedLeafExported `yaml:",inline"`
+	Name              string `yaml:"name" env:"ORBIT_EM_NAME"`
+}
+
+type embedViaPointer struct {
+	*embedLeaf `yaml:",inline"`
+}
+
+func TestLoad_EnvTagReachesUnexportedEmbeddedStruct(t *testing.T) {
+	t.Setenv("ORBIT_EM_LEVEL", "debug")
+	t.Setenv("ORBIT_EM_DSN", "from-env")
+	t.Setenv("ORBIT_EM_NAME", "app")
+	t.Setenv("ORBIT_EM_SECRET", "leaked")
+
+	t.Run("没有配置文件", func(t *testing.T) {
+		cfg, err := config.Load(embedViaUnexported{})
+		if err != nil {
+			t.Fatalf("Load() = %v", err)
+		}
+		if cfg.embedLeaf != (embedLeaf{Level: "debug", DSN: "from-env"}) || cfg.Name != "app" {
+			t.Errorf("Load() = %+v（embedLeaf=%+v Name=%q）", cfg, cfg.embedLeaf, cfg.Name)
+		}
+		if cfg.secret != "" {
+			t.Errorf("未导出的普通字段不应被写入：secret = %q", cfg.secret)
+		}
+	})
+
+	t.Run("环境变量覆盖文件，未设置的保留文件值", func(t *testing.T) {
+		path := writeFile(t, "config.yaml", "level: info\ndsn: from-file\nregion: eu\nname: file\n")
+		cfg, err := config.Load(embedViaUnexported{}, config.WithFile(path))
+		if err != nil {
+			t.Fatalf("Load() = %v", err)
+		}
+		want := embedLeaf{Level: "debug", DSN: "from-env", Region: "eu"}
+		if cfg.embedLeaf != want || cfg.Name != "app" {
+			t.Errorf("Load() = %+v（embedLeaf=%+v Name=%q）", cfg, cfg.embedLeaf, cfg.Name)
+		}
+	})
+
+	t.Run("以指针内嵌：非 nil 时同样递归", func(t *testing.T) {
+		cfg, err := config.Load(embedViaPointer{embedLeaf: &embedLeaf{}})
+		if err != nil {
+			t.Fatalf("Load() = %v", err)
+		}
+		if cfg.embedLeaf == nil || *cfg.embedLeaf != (embedLeaf{Level: "debug", DSN: "from-env"}) {
+			t.Errorf("embedLeaf = %+v", cfg.embedLeaf)
+		}
+	})
+
+	t.Run("以指针内嵌：nil 指针不凭空激活", func(t *testing.T) {
+		cfg, err := config.Load(embedViaPointer{})
+		if err != nil {
+			t.Fatalf("Load() = %v", err)
+		}
+		if cfg.embedLeaf != nil {
+			t.Errorf("embedLeaf = %+v, want nil", cfg.embedLeaf)
+		}
+	})
+
+	t.Run("导出类型内嵌（对照）", func(t *testing.T) {
+		cfg, err := config.Load(embedViaExported{})
+		if err != nil {
+			t.Fatalf("Load() = %v", err)
+		}
+		if cfg.EmbedLeafExported != (EmbedLeafExported{Level: "debug", DSN: "from-env"}) || cfg.Name != "app" {
+			t.Errorf("Load() = %+v", cfg)
+		}
+	})
+}
+
+// T 不是 struct 时没有字段可挂 env tag：返回错误，而不是让反射 panic。
+func TestLoad_NonStructTIsError(t *testing.T) {
+	path := writeFile(t, "config.yaml", "8080\n")
+	tests := []struct {
+		name string
+		load func() (any, error)
+		want string
+	}{
+		{"int", func() (any, error) { return config.Load(0) }, "config: T must be a struct, got int"},
+		{"int with file", func() (any, error) { return config.Load(0, config.WithFile(path)) }, "config: T must be a struct, got int"},
+		{"string", func() (any, error) { return config.Load("", config.WithFile(path)) }, "config: T must be a struct, got string"},
+		{"slice", func() (any, error) { return config.Load([]string{}) }, "config: T must be a struct, got []string"},
+		{"map", func() (any, error) { return config.Load(map[string]string{}) }, "config: T must be a struct, got map[string]string"},
+		{"pointer to struct", func() (any, error) { return config.Load(&ptrConfig{}) }, "config: T must be a struct, got *config_test.ptrConfig"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.load()
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("Load() error = %v\nwant %s", err, tt.want)
+			}
+		})
+	}
+
+	// WithoutEnv 不经过 env tag：非 struct 的 T 照旧只做文件解码（既有行为）。
+	got, err := config.Load(0, config.WithFile(path), config.WithoutEnv())
+	if err != nil || got != 8080 {
+		t.Errorf("Load(0, WithFile, WithoutEnv) = %v, %v; want 8080, nil", got, err)
 	}
 }

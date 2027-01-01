@@ -16,6 +16,7 @@ use (
 	./_examples/messaging-kafka
 	./_examples/clean-arch
 	./_examples/schedule
+	./_examples/start
 	./_examples/testing
 	./contrib/builtin
 	./contrib/cluster
@@ -33,9 +34,12 @@ use (
 	./contrib/schedule
 	./contrib/sql
 	./contrib/sql/otel
+	./contrib/sql/starter
+	./contrib/start
 	./contrib/telemetry
 	./contrib/web
 	./contrib/web/otel
+	./contrib/web/starter
 )
 
 replace (
@@ -57,6 +61,9 @@ replace (
 	github.com/deeplooplabs/orbit/contrib/schedule v0.5.0 => ./contrib/schedule
 	github.com/deeplooplabs/orbit/contrib/sql v0.5.0 => ./contrib/sql
 	github.com/deeplooplabs/orbit/contrib/sql/otel v0.5.0 => ./contrib/sql/otel
+	github.com/deeplooplabs/orbit/contrib/sql/starter v0.5.0 => ./contrib/sql/starter
+	github.com/deeplooplabs/orbit/contrib/start v0.5.0 => ./contrib/start
 	github.com/deeplooplabs/orbit/contrib/web v0.5.0 => ./contrib/web
 	github.com/deeplooplabs/orbit/contrib/web/otel v0.5.0 => ./contrib/web/otel
+	github.com/deeplooplabs/orbit/contrib/web/starter v0.5.0 => ./contrib/web/starter
 )

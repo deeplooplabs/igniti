@@ -1,0 +1,55 @@
+# start 示例的配置文件：与 appconfig.Default() 逐字段相同（config_test.go 盯着两边一起改）。
+# 优先级：代码默认值 < 本文件 < 环境变量（env tag 写在结构体字段上）。
+
+orbit:
+  # ---- 装配层（contrib/start 内嵌在 orbit 段里）----
+  logging:
+    level: info # debug / info / warn / error；运行期可用运维端口的 /loglevel 修改
+    format: text # text / json
+  health:
+    check_timeout: 1s # 就绪探针给全部检查项共用的一份预算
+
+  # 四个关停预算。时长写 0 = 用内核默认值；负数让启动失败。
+  drain_timeout: 0s # 摘流后等负载均衡传播的窗口（0 = 不等）
+  drain_func_timeout: 3s # 摘流动作（注销注册中心等）的执行预算
+  shutdown_timeout: 10s # 停止阶段：取消 unit、并发 Down、等 Up 返回
+  close_timeout: 5s # 关资源阶段：closer 与 cleanup，按登记逆序
+
+  # ---- contrib/sql/starter：键是库名，业务代码按它取库 ----
+  data:
+    databases:
+      # 映射的键不参与环境变量覆盖；DSN 这类机密用 ${VAR} 占位符引用环境变量。
+      main:
+        driver: example-kv # 驱动由应用 import 注册
+        dsn: start-example-main
+        pool:
+          max_open_conns: 4
+          max_idle_conns: 2
+          # conn_max_lifetime / conn_max_idle_time 不写 = 不限制
+      archive:
+        driver: example-kv
+        dsn: start-example-archive
+        pool:
+          max_open_conns: 2
+
+  # ---- contrib/web/starter：配置段按类型查找，放在 orbit 的哪一层都行 ----
+  server:
+    http:
+      addr: 127.0.0.1:18085 # 环境变量 ORBIT_SERVER_HTTP_ADDR 可覆盖；留空取 127.0.0.1:8080
+      # 按书写顺序包裹，排在前面的最外层；不写这个键用默认链，显式写 [] 表示一个都不装。
+      middlewares:
+        - request_id: true
+        - access_log: true
+        - recover: true
+        - max_body: { limit: 65536 }
+      read_header_timeout: 5s
+      # read_timeout / write_timeout 不写 = 不限制
+      idle_timeout: 120s
+
+  # ---- internal/ops：示例里手写的一个 starter ----
+  ops:
+    addr: 127.0.0.1:19096 # 运维端口，只绑回环；环境变量 EX_START_OPS_ADDR 可覆盖
+
+# ---- 应用自己的段 ----
+api:
+  greeting: hello, orbit # 环境变量 EX_START_GREETING 可覆盖

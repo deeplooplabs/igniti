@@ -5,6 +5,8 @@
 //   - 反引号里的 `pkg.Symbol`：pkg 是本仓库某个包名（或文档约定的 import 别名）时，
 //     Symbol 必须是该包的导出符号；写成 `pkg.Symbol(` 的必须是函数。
 //   - `pkg.Type.Method`：Type 必须是类型，且拥有该方法。
+//   - `pkg.Var.Method`（如 `webstarter.Starter.Get`）：Var 是包级变量时，按它的类型核对方法——
+//     变量声明里写的类型，或初始化它的构造函数的首个返回值。类型来自第三方、核对不了的不报。
 //
 // 它挡的是"文档写了不存在的名字""把类型当函数调用"这类漂移；签名与行为是否一致仍需人工评审。
 //
@@ -13,6 +15,7 @@
 // （orbithttp / orbitgrpc / orbitlog）；与自有包同名的第三方符号和有意提到的"不存在的 API"走白名单。
 // contrib/log/zap（包名 zap）与 contrib/log/zerolog（包名 zerolog）同理：裸写 zap.X / zerolog.X
 // 说的多半是上游库，只核对 orbitzap / orbitzerolog 的写法。
+// contrib/telemetry/slog（包名 slog）同理：裸写 slog.X 说的多半是标准库 log/slog，只核对 otelslog 的写法。
 //
 // 用法：go run scripts/doccheck/main.go [额外的 markdown 文件...]
 package main
@@ -38,10 +41,11 @@ var alias = map[string]string{
 	"orbitzap":     "zap",
 	"orbitzerolog": "zerolog",
 	"orbitsql":     "sql",
+	"otelslog":     "slog",
 }
 
 // 与标准库或第三方库同名的自有包：裸写 `http.X` 无法判断是哪一个，只核对别名写法。
-var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true, "sql": true}
+var ambiguous = map[string]bool{"http": true, "grpc": true, "log": true, "zap": true, "zerolog": true, "sql": true, "slog": true}
 
 // 与自有包同名的标准库或第三方包里、文档会引用到的符号：不算漂移。
 // 遇到新的误报，先确认它确实属于对方的包，再补进这里。
@@ -82,7 +86,20 @@ var skippedDocs = map[string]bool{
 type pkgInfo struct {
 	syms    map[string]string          // 导出名 → "func" / "type" / "other"
 	methods map[string]map[string]bool // 类型名 → 方法名
+	funcs   map[string]string          // 导出函数名 → 首个返回值的类型名（去掉指针与类型参数）
+	vars    map[string]varDecl         // 导出变量名 → 声明
+
+	varTypes map[string]typeRef // 导出变量名 → 它的类型所在的包（resolveVarTypes 配上）
 }
+
+// varDecl 是一个包级变量的声明：类型与初始化表达式都可能是 nil。
+type varDecl struct {
+	typ  ast.Expr
+	init ast.Expr
+}
+
+// typeRef 是一个类型在哪个包里：包名，加上去掉指针与类型参数的类型名。
+type typeRef struct{ pkg, name string }
 
 func main() {
 	root, err := repoRoot()
@@ -93,6 +110,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	resolveVarTypes(pkgs)
 	docs, err := defaultDocs(root, os.Args[1:])
 	if err != nil {
 		fail(err)
@@ -163,15 +181,28 @@ func collectPackages(root string) (map[string]*pkgInfo, error) {
 		}
 		p := pkgs[f.Name.Name]
 		if p == nil {
-			p = &pkgInfo{syms: map[string]string{}, methods: map[string]map[string]bool{}}
+			p = &pkgInfo{
+				syms:     map[string]string{},
+				methods:  map[string]map[string]bool{},
+				funcs:    map[string]string{},
+				vars:     map[string]varDecl{},
+				varTypes: map[string]typeRef{},
+			}
 			pkgs[f.Name.Name] = p
 		}
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
 				if d.Recv == nil {
-					if d.Name.IsExported() {
-						p.syms[d.Name.Name] = "func"
+					if !d.Name.IsExported() {
+						continue
+					}
+					p.syms[d.Name.Name] = "func"
+					if d.Type.Results != nil && len(d.Type.Results.List) > 0 {
+						// 只记本包的类型：返回别包类型的函数，方法的归属要回到那个包去找，这里用不上
+						if t := typeOf(d.Type.Results.List[0].Type, f.Name.Name); t.name != "" && t.pkg == f.Name.Name {
+							p.funcs[d.Name.Name] = t.name
+						}
 					}
 					continue
 				}
@@ -188,10 +219,22 @@ func collectPackages(root string) (map[string]*pkgInfo, error) {
 							p.syms[s.Name.Name] = "type"
 						}
 					case *ast.ValueSpec:
-						for _, n := range s.Names {
-							if n.IsExported() {
-								p.syms[n.Name] = "other"
+						for i, n := range s.Names {
+							if !n.IsExported() {
+								continue
 							}
+							p.syms[n.Name] = "other"
+							if d.Tok != token.VAR {
+								continue
+							}
+							decl := varDecl{typ: s.Type}
+							switch {
+							case len(s.Values) == len(s.Names):
+								decl.init = s.Values[i]
+							case len(s.Values) == 1:
+								decl.init = s.Values[0]
+							}
+							p.vars[n.Name] = decl
 						}
 					}
 				}
@@ -203,6 +246,79 @@ func collectPackages(root string) (map[string]*pkgInfo, error) {
 		return nil, err
 	}
 	return pkgs, nil
+}
+
+// typeOf 认出一个表达式写的是哪个包里的哪个类型：去掉指针、括号与类型参数；限定名 `pkg.T` 归 pkg，
+// 不带限定符的归 current。认不出（接口、结构体字面量、第三方类型等）返回空 name。
+func typeOf(expr ast.Expr, current string) typeRef {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return typeOf(t.X, current)
+	case *ast.ParenExpr:
+		return typeOf(t.X, current)
+	case *ast.IndexExpr:
+		return typeOf(t.X, current)
+	case *ast.IndexListExpr:
+		return typeOf(t.X, current)
+	case *ast.Ident:
+		return typeRef{current, t.Name}
+	case *ast.SelectorExpr:
+		if pkg, ok := t.X.(*ast.Ident); ok {
+			return typeRef{pkg.Name, t.Sel.Name}
+		}
+	}
+	return typeRef{}
+}
+
+// resolveVarTypes 给每个包级变量配上类型所在的包：声明里写了类型就用它；否则看初始化表达式——
+// 构造函数调用的首个返回值，或 `T{...}` / `&T{...}` 的 T。全部包解析完才能跨包找构造函数，
+// 所以单独一遍。推不出的变量留着不配，引用它的方法时不报。
+func resolveVarTypes(pkgs map[string]*pkgInfo) {
+	for pkgName, p := range pkgs {
+		for v, d := range p.vars {
+			switch {
+			case d.typ != nil:
+				p.varTypes[v] = typeOf(d.typ, pkgName)
+			case d.init != nil:
+				if t, ok := initType(d.init, pkgName, pkgs); ok {
+					p.varTypes[v] = t
+				}
+			}
+		}
+	}
+}
+
+// initType 是初始化表达式给出的类型；认不出返回 ok == false。
+func initType(expr ast.Expr, current string, pkgs map[string]*pkgInfo) (typeRef, bool) {
+	call := func(fun ast.Expr) (typeRef, bool) {
+		fn := typeOf(fun, current)
+		if fn.name == "" || fn.pkg == "" {
+			return typeRef{}, false
+		}
+		owner := pkgs[fn.pkg]
+		switch {
+		case owner == nil:
+			return typeRef{}, false
+		case owner.syms[fn.name] == "type": // 类型转换 T(...)
+			return fn, true
+		case owner.funcs[fn.name] != "":
+			return typeRef{fn.pkg, owner.funcs[fn.name]}, true
+		}
+		return typeRef{}, false
+	}
+	switch t := expr.(type) {
+	case *ast.CallExpr:
+		return call(t.Fun)
+	case *ast.CompositeLit:
+		if r := typeOf(t.Type, current); r.name != "" {
+			return r, true
+		}
+	case *ast.UnaryExpr:
+		if t.Op == token.AND {
+			return initType(t.X, current, pkgs)
+		}
+	}
+	return typeRef{}, false
 }
 
 // receiverName 取接收者的类型名，兼容指针与泛型接收者（如 *Watcher[T]）。
@@ -304,12 +420,24 @@ func checkRef(span string, loc []int, pkgs map[string]*pkgInfo) string {
 		return ""
 	}
 	called := loc[1] < len(span) && span[loc[1]] == '('
-	if loc[6] >= 0 { // pkg.Type.Method
+	if loc[6] >= 0 { // pkg.Type.Method，或 pkg.Var.Method
 		method := span[loc[6]:loc[7]]
+		owner, typ := p, sym
 		if p.syms[sym] != "type" {
-			return fmt.Sprintf("%s.%s 不是类型", name, sym)
+			_, isVar := p.vars[sym]
+			vt := p.varTypes[sym]
+			if vt.name == "" {
+				if isVar {
+					return "" // 变量的类型推不出来（多半来自第三方）：核对不了
+				}
+				return fmt.Sprintf("%s.%s 不是类型", name, sym)
+			}
+			owner, typ = pkgs[vt.pkg], vt.name
 		}
-		if !p.methods[sym][method] {
+		if owner == nil || owner.methods[typ] == nil {
+			return "" // 类型的定义不在本仓库：核对不了
+		}
+		if !owner.methods[typ][method] {
 			return fmt.Sprintf("类型 %s.%s 没有方法 %s", name, sym, method)
 		}
 		return ""
