@@ -1,4 +1,4 @@
-// Package kafkastarter 是 Kafka 的 starter：声明之后由装配层按 orbit.messaging.kafka 这一段配置
+// Package kafkastart 是 Kafka 的 starter：声明之后由装配层按 orbit.messaging.kafka 这一段配置
 // 建好集群连接、发布器与订阅器，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
@@ -7,7 +7,7 @@
 // 以及本进程往它发布（producer）还是订阅它（consumer）：
 //
 //	type Messaging struct {
-//	    Kafka kafkastarter.Config `yaml:"kafka"`
+//	    Kafka kafkastart.Config `yaml:"kafka"`
 //	}
 //
 //	messaging:
@@ -30,13 +30,13 @@
 //
 // 用法三步：声明 starter；在 start.New 之后、Run 之前给每个订阅端点挂 handler；发布时按逻辑名取发布器。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(kafkastarter.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter))
 //	if err != nil {
 //	    return err // 配置写错、Kafka 连不上都在这里报，不会拖到第一次发布
 //	}
 //	defer abort()
-//	k := kafkastarter.Starter.Get(boot)
-//	err = kafkastarter.SubscribeTyped(k, "order_events", handleOrderEvent)
+//	k := kafkastart.Starter.Get(boot)
+//	err = kafkastart.SubscribeTyped(k, "order_events", handleOrderEvent)
 //	publisher, err := k.Publisher("orders")
 //	err = boot.Run()
 //
@@ -55,7 +55,7 @@
 //
 // 机密不要写进文件：映射不参与环境变量覆盖（contrib/config 只按 env tag 覆盖 struct 字段，进不了 map，
 // 端点名与每个端点的字段都一样），sasl.password 这类值在 YAML 里用 ${VAR} 占位符引用环境变量。
-package kafkastarter
+package kafkastart
 
 import (
 	"context"
@@ -81,7 +81,7 @@ const (
 )
 
 // pingTimeout 是启动期全部集群的 Ping 共用的一份预算：给"启动最多等多久"一个上界，
-// 与 sqlstarter 同一个直觉。ctx 先取消则以它为准。
+// 与 sqlstart 同一个直觉。ctx 先取消则以它为准。
 const pingTimeout = 10 * time.Second
 
 // defaultShutdownTimeout 与 orbit.WithShutdownTimeout 的默认值一致：shutdown_timeout 未设置时按它核对预算。
@@ -213,10 +213,10 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		return err
 	}
 	if k.closeTimeout < 0 {
-		return fmt.Errorf("kafkastarter: receiver close timeout must not be negative, got %s", k.closeTimeout)
+		return fmt.Errorf("kafkastart: receiver close timeout must not be negative, got %s", k.closeTimeout)
 	}
 	if k.errorHandler != nil && len(p.deadLetters) > 0 {
-		return fmt.Errorf("kafkastarter: WithErrorHandler cannot be combined with dead_letter (set for %s):"+
+		return fmt.Errorf("kafkastart: WithErrorHandler cannot be combined with dead_letter (set for %s):"+
 			" keep one way to handle failures", quoted(slices.Sorted(maps.Keys(p.deadLetters))))
 	}
 	logger := b.Logger()
@@ -224,7 +224,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		k.mu.Lock()
 		k.built = true
 		k.mu.Unlock()
-		logger.Debug("kafkastarter: no endpoints configured")
+		logger.Debug("kafkastart: no endpoints configured")
 		return nil
 	}
 
@@ -235,7 +235,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		cl, err := openCluster(c.cfg, logger)
 		// 连接配置的错归到集群上第一个端点的名下：错误里带得上逻辑名，找得到是哪一段配置。
 		if err != nil {
-			return fmt.Errorf("kafkastarter: endpoint %q: %w", c.first, err)
+			return fmt.Errorf("kafkastart: endpoint %q: %w", c.first, err)
 		}
 		if err := b.Closer(&brokerCloser{key: c.key, c: cl}); err != nil {
 			_ = cl.Close(ctx)
@@ -265,7 +265,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		cfg.Topic = e.mapping.Physical()
 		s, err := e.cluster.handle.NewSender(cfg)
 		if err != nil {
-			return fmt.Errorf("kafkastarter: endpoint %q: %w", e.mapping.Logical(), err)
+			return fmt.Errorf("kafkastart: endpoint %q: %w", e.mapping.Logical(), err)
 		}
 		senders[e.mapping] = s
 		producers = append(producers, e.mapping.Logical())
@@ -281,7 +281,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		// NewPublishers 校验失败时会自己关掉全部生产者，之后不要再关它们。
 		pubs, err := messaging.NewPublishers(senders, publishersOpts...)
 		if err != nil {
-			return fmt.Errorf("kafkastarter: %w", err)
+			return fmt.Errorf("kafkastart: %w", err)
 		}
 		if err := b.Closer(&publishersCloser{p: pubs}); err != nil {
 			_ = pubs.Close(ctx)
@@ -301,7 +301,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		}
 		r, err := e.cluster.handle.NewReceiver(*e.consumer)
 		if err != nil {
-			return fmt.Errorf("kafkastarter: endpoint %q: %w", e.mapping.Logical(), err)
+			return fmt.Errorf("kafkastart: endpoint %q: %w", e.mapping.Logical(), err)
 		}
 		receivers[e.mapping] = r
 		consumers = append(consumers, e.mapping.Logical())
@@ -331,7 +331,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 		// NewSubscriptions 校验失败时会自己关掉全部消费者，之后不要再关它们。
 		subs, err := messaging.NewSubscriptions(receivers, subsOpts...)
 		if err != nil {
-			return fmt.Errorf("kafkastarter: %w", err)
+			return fmt.Errorf("kafkastart: %w", err)
 		}
 		if err := b.Unit(unitName, &consumerUnit{k: k}); err != nil {
 			// unit 没登记上就不会被 Run 启动：订阅器还停在装配态，Down 会关掉全部消费者。
@@ -354,7 +354,7 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 	k.consumers = consumers
 	k.built = true
 	k.mu.Unlock()
-	logger.Debug("kafkastarter: ready",
+	logger.Debug("kafkastart: ready",
 		"clusters", clusterKeys(clusters), "producers", producers, "consumers", consumers, "ping", k.ping)
 	return nil
 }
@@ -388,11 +388,11 @@ func (k *Kafka) Publisher(logical string) (*messaging.Publisher, error) {
 		return nil, errNotBuilt
 	}
 	if _, ok := k.byName[logical]; !ok {
-		return nil, fmt.Errorf("kafkastarter: topic %q is not configured (configured: %s)", logical, list(k.Names()))
+		return nil, fmt.Errorf("kafkastart: topic %q is not configured (configured: %s)", logical, list(k.Names()))
 	}
 	p, ok := k.pubs.Get(logical)
 	if !ok {
-		return nil, fmt.Errorf("kafkastarter: topic %q has no producer section", logical)
+		return nil, fmt.Errorf("kafkastart: topic %q has no producer section", logical)
 	}
 	return p, nil
 }
@@ -439,13 +439,13 @@ func (k *Kafka) subscribe(logical string, handler messaging.HandlerFunc, opts []
 	}
 	e, ok := k.byName[logical]
 	if !ok {
-		return fmt.Errorf("kafkastarter: topic %q is not configured (configured: %s)", logical, list(k.Names()))
+		return fmt.Errorf("kafkastart: topic %q is not configured (configured: %s)", logical, list(k.Names()))
 	}
 	if e.consumer == nil {
-		return fmt.Errorf("kafkastarter: topic %q has no consumer section", logical)
+		return fmt.Errorf("kafkastart: topic %q has no consumer section", logical)
 	}
 	if err := k.subs.Subscribe(logical, handler, append(slices.Clone(e.options), opts...)...); err != nil {
-		return fmt.Errorf("kafkastarter: topic %q: %w", logical, err)
+		return fmt.Errorf("kafkastart: topic %q: %w", logical, err)
 	}
 	k.subscribed[logical] = struct{}{}
 	return nil
@@ -463,7 +463,7 @@ func (k *Kafka) missingHandlers() []string {
 }
 
 // errNotBuilt 是产物还没经过 Build 时每个取用方法返回的错误。
-var errNotBuilt = errors.New("kafkastarter: kafka is not built: take it from kafkastarter.Starter (Get) or Provide")
+var errNotBuilt = errors.New("kafkastart: kafka is not built: take it from kafkastart.Starter (Get) or Provide")
 
 // consumerUnit 把订阅器交给 Run 并发启动。
 type consumerUnit struct{ k *Kafka }
@@ -478,7 +478,7 @@ func (u *consumerUnit) Up(ctx context.Context) error {
 	subs, missing := u.k.subs, u.k.missingHandlers()
 	u.k.mu.Unlock()
 	if len(missing) > 0 {
-		return fmt.Errorf("kafkastarter: %d topic(s) are configured as consumers but have no handler: %s;"+
+		return fmt.Errorf("kafkastart: %d topic(s) are configured as consumers but have no handler: %s;"+
 			" call Kafka.Subscribe before Run", len(missing), strings.Join(missing, ", "))
 	}
 	return subs.Up(ctx)
@@ -503,7 +503,7 @@ func pingAll(ctx context.Context, clusters []clusterRef) error {
 	var errs []error
 	for _, c := range clusters {
 		if err := c.c.Ping(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("kafkastarter: ping %s: %w", c.key, err))
+			errs = append(errs, fmt.Errorf("kafkastart: ping %s: %w", c.key, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -517,7 +517,7 @@ func warnShutdownBudget(logger *slog.Logger, shutdownTimeout, inflight, closeTim
 		shutdownTimeout = defaultShutdownTimeout
 	}
 	if need := inflight + closeTimeout; shutdownTimeout < need {
-		logger.Warn("kafkastarter: shutdown budget is smaller than the consumer drain budget",
+		logger.Warn("kafkastart: shutdown budget is smaller than the consumer drain budget",
 			"shutdown_timeout", shutdownTimeout,
 			"inflight_timeout", inflight,
 			"receiver_close_timeout", closeTimeout,

@@ -15,7 +15,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/internal/testutil"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
 	driver "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
 )
 
 // outbox 行里的逻辑名没有对应端点时，投递当场报错（事件留在 outbox 里等修复配置），不是发到某个默认 topic。
@@ -52,13 +52,13 @@ func TestRoundTripAgainstKafka(t *testing.T) {
 	stack := testutil.ComposeStack(t)
 	run := time.Now().UnixNano() // 栈是共享的：消费组与消息键都带上本次运行的编号
 	runCtx, stopRun := context.WithCancel(context.Background())
-	boot, k := testutil.StartKafka(t, runCtx, kafkastarter.Config{
+	boot, k := testutil.StartKafka(t, runCtx, kafkastart.Config{
 		"order.created": {
 			Config:   driver.Config{Brokers: stack.Brokers, ClientID: "orbit-example-clean-arch-it"},
 			Topic:    "orders-v1", // 由 docker-compose.yaml 的 init-topics 预建
 			Producer: &driver.ProducerConfig{},
 			// 新消费组从 earliest 读起，一定读得到本测试刚发的那条。
-			Consumer: &kafkastarter.Subscription{
+			Consumer: &kafkastart.Subscription{
 				ConsumerConfig: driver.ConsumerConfig{Group: fmt.Sprintf("it-order-worker-%d", run)},
 			},
 		},

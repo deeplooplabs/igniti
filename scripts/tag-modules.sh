@@ -45,10 +45,10 @@ modules=(
   "contrib/messaging/topicbridge"
   "contrib/registry/redis"
   "contrib/sql/otel"
-  "contrib/sql/starter"
+  "contrib/sql/start"
   "contrib/web/otel"
-  "contrib/web/starter"
-  "contrib/messaging/kafka/starter"
+  "contrib/web/start"
+  "contrib/messaging/kafka/start"
 )
 
 tags=("v${version}")

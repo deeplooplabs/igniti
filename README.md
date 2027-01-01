@@ -91,7 +91,7 @@ Each directory with a `go.mod` is an independent module. The root module stays d
 | Core | `orbit`, `orbittest` |
 | Standard-library-oriented extensions | `contrib/builtin`, `contrib/web` (+ `web/client` HTTP clients with opt-in retry/circuit breaking), `contrib/messaging`, `contrib/registry`, `contrib/cluster`, `contrib/sql` |
 | Optional integrations | `contrib/config`, `contrib/grpc` (+ `grpc/client` opt-in unary retry/circuit-breaking interceptors), `contrib/messaging/kafka`, `contrib/messaging/topicbridge`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
-| Assembly layer | `contrib/start` (`Bootstrap` and the starter contract), `contrib/web/starter`, `contrib/sql/starter`, `contrib/messaging/kafka/starter`; the application declares the starters it wants, and none is ever enabled implicitly |
+| Assembly layer | `contrib/start` (`Bootstrap` and the starter contract), `contrib/web/start`, `contrib/sql/start`, `contrib/messaging/kafka/start`; the application declares the starters it wants, and none is ever enabled implicitly |
 | OpenTelemetry | `contrib/telemetry`, `contrib/web/otel`, `contrib/grpc/otel`, `contrib/sql/otel`, `contrib/messaging/otel`; `contrib/telemetry/slog` is a package in the telemetry module |
 
 The assembly layer is an alternative to writing the composition by hand, not a container or a framework above `orbit.Run`: the application declares the starters it wants, the assembly layer finds each one's configuration section and constructs it, and the `Bootstrap` hands the units, checks, and closers to `orbit.Run`. It composes with [Wire](https://github.com/google/wire) without orbit importing it.

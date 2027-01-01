@@ -12,9 +12,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/appconfig"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kv"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/ops"
-	"github.com/deeplooplabs/orbit/contrib/sql/starter"
+	"github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	"github.com/deeplooplabs/orbit/contrib/web/starter"
+	"github.com/deeplooplabs/orbit/contrib/web/start"
 )
 
 import (
@@ -40,7 +40,7 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 		return nil, nil, err
 	}
 	config := cfg.API
-	databases, err := sqlstarter.Provide(bootstrap)
+	databases, err := sqlstart.Provide(bootstrap)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
@@ -52,7 +52,7 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 		return nil, nil, err
 	}
 	handler := api.NewHandler(config, store, logger)
-	webstarterServer, err := webstarter.Provide(bootstrap, handler)
+	webstartServer, err := webstart.Provide(bootstrap, handler)
 	if err != nil {
 		cleanup2()
 		cleanup()
@@ -61,7 +61,7 @@ func initialize(ctx context.Context, cfg appconfig.Config) (*deps, func(), error
 	mainDeps := &deps{
 		Boot: bootstrap,
 		Ops:  server,
-		Web:  webstarterServer,
+		Web:  webstartServer,
 	}
 	return mainDeps, func() {
 		cleanup2()

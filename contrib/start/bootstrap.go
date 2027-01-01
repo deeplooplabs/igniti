@@ -239,7 +239,7 @@ func (b *Bootstrap) Cleanup(fns ...func()) error {
 //
 // 手工装配里业务组件因此只有一句（组件的值照常从构造函数接）：
 //
-//	store, closeStore, err := kv.New(sqlstarter.Starter.Get(boot), boot.Logger())
+//	store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger())
 //	if err := boot.Attach(closeStore, err); err != nil {
 //	    return err
 //	}

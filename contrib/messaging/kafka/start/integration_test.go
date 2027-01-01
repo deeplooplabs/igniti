@@ -1,4 +1,4 @@
-package kafkastarter_test
+package kafkastart_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
 	orbitkafka "github.com/deeplooplabs/orbit/contrib/messaging/kafka"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
 	segkafka "github.com/segmentio/kafka-go"
 )
@@ -100,7 +100,7 @@ type dlqSeen struct{ key, origin, failure string }
 type itConfig struct {
 	start.Config
 	Messaging struct {
-		Kafka kafkastarter.Config `yaml:"kafka"`
+		Kafka kafkastart.Config `yaml:"kafka"`
 	} `yaml:"messaging"`
 }
 
@@ -120,12 +120,12 @@ func TestIntegrationStarterRoundTrip(t *testing.T) {
 	conn := orbitkafka.Config{Brokers: brokers, ClientID: "orbit-it"}
 	newApp := func() itConfig {
 		var app itConfig
-		app.Messaging.Kafka = kafkastarter.Config{
+		app.Messaging.Kafka = kafkastart.Config{
 			// orders 只有生产端。
 			"orders": {Config: conn, Topic: orders, Producer: &orbitkafka.ProducerConfig{BatchSize: 1}},
 			"events": {
 				Config: conn, Topic: events, Producer: &orbitkafka.ProducerConfig{BatchSize: 1},
-				Consumer: &kafkastarter.Subscription{
+				Consumer: &kafkastart.Subscription{
 					ConsumerConfig: orbitkafka.ConsumerConfig{Group: group},
 					Concurrency:    3,
 					DeadLetter:     "dlt",
@@ -136,18 +136,18 @@ func TestIntegrationStarterRoundTrip(t *testing.T) {
 				Config:   conn,
 				Topic:    dlt,
 				Producer: &orbitkafka.ProducerConfig{BatchSize: 1},
-				Consumer: &kafkastarter.Subscription{ConsumerConfig: orbitkafka.ConsumerConfig{Group: group + "-dlt"}},
+				Consumer: &kafkastart.Subscription{ConsumerConfig: orbitkafka.ConsumerConfig{Group: group + "-dlt"}},
 			},
 		}
 		return app
 	}
-	boot := func(t *testing.T, ctx context.Context, app itConfig) (*start.Bootstrap, func(), *kafkastarter.Kafka) {
+	boot := func(t *testing.T, ctx context.Context, app itConfig) (*start.Bootstrap, func(), *kafkastart.Kafka) {
 		t.Helper()
-		b, abort, err := start.New(ctx, app, start.WithWriter(itOutput()), start.With(kafkastarter.Starter))
+		b, abort, err := start.New(ctx, app, start.WithWriter(itOutput()), start.With(kafkastart.Starter))
 		if err != nil {
 			t.Fatalf("start.New() = %v", err)
 		}
-		return b, abort, kafkastarter.Starter.Get(b)
+		return b, abort, kafkastart.Starter.Get(b)
 	}
 	run := func(b *start.Bootstrap) <-chan error {
 		done := make(chan error, 1)
@@ -167,7 +167,7 @@ func TestIntegrationStarterRoundTrip(t *testing.T) {
 	}
 
 	handled := make(chan string, 16)
-	err := kafkastarter.SubscribeTyped(k, "events", func(_ context.Context, msg *messaging.TypedMessage[orderEvent]) error {
+	err := kafkastart.SubscribeTyped(k, "events", func(_ context.Context, msg *messaging.TypedMessage[orderEvent]) error {
 		handled <- msg.Key
 		if msg.Key == "bad" {
 			return fmt.Errorf("poison message %s", msg.Payload.ID)
@@ -234,7 +234,7 @@ func TestIntegrationStarterRoundTrip(t *testing.T) {
 	b2, abort2, k2 := boot(t, ctx2, newApp())
 	defer abort2()
 	again := make(chan string, 16)
-	err = kafkastarter.SubscribeTyped(k2, "events", func(_ context.Context, msg *messaging.TypedMessage[orderEvent]) error {
+	err = kafkastart.SubscribeTyped(k2, "events", func(_ context.Context, msg *messaging.TypedMessage[orderEvent]) error {
 		again <- msg.Key
 		return nil
 	})

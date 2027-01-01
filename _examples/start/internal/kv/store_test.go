@@ -10,7 +10,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/exampletest"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kv"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
 )
 
@@ -21,18 +21,18 @@ func TestNew_RequiresBothDatabases(t *testing.T) {
 	// 装配层按类型在配置里找 starter 的配置段：测试里用一个只有两段的最小配置。
 	cfg := struct {
 		start.Config
-		Databases sqlstarter.Config
+		Databases sqlstart.Config
 	}{
-		Databases: sqlstarter.Config{kv.Main: {Driver: kvdriver.Name, DSN: "kv-missing-archive"}},
+		Databases: sqlstart.Config{kv.Main: {Driver: kvdriver.Name, DSN: "kv-missing-archive"}},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstarter.Starter))
+	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstart.Starter))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
 	defer abort()
 
-	_, _, err = kv.New(sqlstarter.Starter.Get(boot), discard)
-	want := `sqlstarter: database "archive" is not configured (configured: main)`
+	_, _, err = kv.New(sqlstart.Starter.Get(boot), discard)
+	want := `sqlstart: database "archive" is not configured (configured: main)`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("New error = %v, want it to contain %q", err, want)
 	}

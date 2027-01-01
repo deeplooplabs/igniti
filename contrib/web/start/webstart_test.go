@@ -1,4 +1,4 @@
-package webstarter_test
+package webstart_test
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/contrib/start"
 	"github.com/deeplooplabs/orbit/contrib/web"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 )
 
 // ---- 测试辅助 ----
@@ -24,33 +24,33 @@ type harness struct {
 	t      *testing.T
 	cancel context.CancelFunc
 	boot   *start.Bootstrap
-	srv    *webstarter.Server
+	srv    *webstart.Server
 	logs   *bytes.Buffer // 装配层日志器的输出：访问日志应该落在这里
 	done   <-chan error
 	base   string
 }
 
-// appConfig 是最小的应用配置：装配层按类型找配置段，start.Config 与 webstarter.Config 各占一个字段。
+// appConfig 是最小的应用配置：装配层按类型找配置段，start.Config 与 webstart.Config 各占一个字段。
 type appConfig struct {
 	start.Config
-	HTTP webstarter.Config
+	HTTP webstart.Config
 }
 
 // newHarness 声明 HTTP starter（带上 opts）并交给 start.New 启用，即手工装配的形态。
-func newHarness(t *testing.T, cfg webstarter.Config, startCfg start.Config, opts ...webstarter.Option) *harness {
+func newHarness(t *testing.T, cfg webstart.Config, startCfg start.Config, opts ...webstart.Option) *harness {
 	t.Helper()
-	return newHarnessWith(t, appConfig{Config: startCfg, HTTP: cfg}, start.WithOptions(webstarter.Starter, opts...))
+	return newHarnessWith(t, appConfig{Config: startCfg, HTTP: cfg}, start.WithOptions(webstart.Starter, opts...))
 }
 
 // newHarnessWith 自定配置与声明，启用必须成功。
-func newHarnessWith(t *testing.T, cfg any, st *start.Starter[webstarter.Config, *webstarter.Server]) *harness {
+func newHarnessWith(t *testing.T, cfg any, st *start.Starter[webstart.Config, *webstart.Server]) *harness {
 	t.Helper()
 	cancel, boot, logs := newBootWith(t, cfg, st)
 	return newHarnessOn(t, cancel, boot, logs, st.Get(boot))
 }
 
 // newHarnessOn 把一个启用了 HTTP starter 的 Bootstrap 包成 harness。
-func newHarnessOn(t *testing.T, cancel context.CancelFunc, boot *start.Bootstrap, logs *bytes.Buffer, srv *webstarter.Server) *harness {
+func newHarnessOn(t *testing.T, cancel context.CancelFunc, boot *start.Bootstrap, logs *bytes.Buffer, srv *webstart.Server) *harness {
 	t.Helper()
 	return &harness{
 		t:      t,
@@ -156,8 +156,8 @@ func post(url, body string) (status int, ok bool) {
 	return resp.StatusCode, true
 }
 
-func loopback() webstarter.Config {
-	return webstarter.Config{Addr: "127.0.0.1:0"}
+func loopback() webstart.Config {
+	return webstart.Config{Addr: "127.0.0.1:0"}
 }
 
 func okHandler() http.Handler {
@@ -177,7 +177,7 @@ func assertRefused(t *testing.T, addr string) {
 // ---- 声明与配置段 ----
 
 func TestStarter_Name(t *testing.T) {
-	if got, want := webstarter.Starter.Name(), "web"; got != want {
+	if got, want := webstart.Starter.Name(), "web"; got != want {
 		t.Errorf("Name() = %q, want %q", got, want)
 	}
 }
@@ -188,14 +188,14 @@ func TestServer_SectionIsFoundByType(t *testing.T) {
 		start.Config
 		Orbit struct {
 			Server struct {
-				HTTP webstarter.Config
+				HTTP webstart.Config
 			} `yaml:"server"`
 		} `yaml:"orbit"`
 	}{}
 	cfg.Orbit.Server.HTTP = loopback()
 
-	cancel, boot, logs := newBootWith(t, cfg, webstarter.Starter)
-	h := newHarnessOn(t, cancel, boot, logs, webstarter.Starter.Get(boot))
+	cancel, boot, logs := newBootWith(t, cfg, webstart.Starter)
+	h := newHarnessOn(t, cancel, boot, logs, webstart.Starter.Get(boot))
 	h.run()
 
 	if resp, _ := h.get(web.LivenessPath); resp.StatusCode != http.StatusOK {
@@ -208,8 +208,8 @@ func TestServer_SectionIsFoundByType(t *testing.T) {
 
 // 声明了 starter 却没给它留配置段：构造任何东西之前就报错，并说明该怎么加。
 func TestServer_SectionIsRequired(t *testing.T) {
-	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.With(webstarter.Starter))
-	want := "start: web: config has no section of type webstarter.Config: add a field of that type to the config passed to start.New"
+	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.With(webstart.Starter))
+	want := "start: web: config has no section of type webstart.Config: add a field of that type to the config passed to start.New"
 	if err == nil || err.Error() != want {
 		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
@@ -318,7 +318,7 @@ func TestServer_ReadinessUsesCheckTimeout(t *testing.T) {
 func TestServer_WithHandler(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /orders", okHandler())
-	h := newHarness(t, loopback(), start.Config{}, webstarter.WithHandler(mux))
+	h := newHarness(t, loopback(), start.Config{}, webstart.WithHandler(mux))
 	h.run()
 
 	if resp, body := h.get("/orders"); resp.StatusCode != http.StatusOK || body != "hello" {
@@ -338,7 +338,7 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 	type probe func(t *testing.T, h *harness)
 	cases := []struct {
 		name          string
-		mws           []webstarter.Middleware
+		mws           []webstart.Middleware
 		pattern       string
 		handler       http.Handler
 		check         probe
@@ -346,7 +346,7 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 	}{
 		{
 			name:    "显式空链是一个都不装",
-			mws:     []webstarter.Middleware{},
+			mws:     []webstart.Middleware{},
 			pattern: "GET /hello",
 			handler: okHandler(),
 			check: func(t *testing.T, h *harness) {
@@ -358,7 +358,7 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 		},
 		{
 			name:    "只装 recover 时 panic 转成 500",
-			mws:     []webstarter.Middleware{{Recover: true}},
+			mws:     []webstart.Middleware{{Recover: true}},
 			pattern: "GET /boom",
 			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("bang") }),
 			check: func(t *testing.T, h *harness) {
@@ -376,7 +376,7 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 		},
 		{
 			name:    "max_body 限制请求体",
-			mws:     []webstarter.Middleware{{RequestID: true}, {MaxBody: &webstarter.MaxBodyConfig{Limit: 64}}},
+			mws:     []webstart.Middleware{{RequestID: true}, {MaxBody: &webstart.MaxBodyConfig{Limit: 64}}},
 			pattern: "POST /echo",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, err := io.ReadAll(r.Body)
@@ -396,7 +396,7 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 		},
 		{
 			name:    "timeout 给请求设时限",
-			mws:     []webstarter.Middleware{{Timeout: &webstarter.TimeoutConfig{Duration: 30 * time.Millisecond}}},
+			mws:     []webstart.Middleware{{Timeout: &webstart.TimeoutConfig{Duration: 30 * time.Millisecond}}},
 			pattern: "GET /slow",
 			handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }),
 			check: func(t *testing.T, h *harness) {
@@ -430,36 +430,36 @@ func TestServer_ExplicitMiddlewares(t *testing.T) {
 // ---- 失败路径 ----
 
 func TestServer_InvalidConfig(t *testing.T) {
-	const oneField = "start: web: webstarter: middlewares[0]: exactly one field must be set (request_id, access_log, recover, max_body, timeout)"
+	const oneField = "start: web: webstart: middlewares[0]: exactly one field must be set (request_id, access_log, recover, max_body, timeout)"
 	cases := []struct {
 		name string
-		cfg  webstarter.Config
+		cfg  webstart.Config
 		want string
 	}{
-		{"空项", webstarter.Config{Middlewares: []webstarter.Middleware{{}}}, oneField},
-		{"一项填两个字段", webstarter.Config{Middlewares: []webstarter.Middleware{{RequestID: true, AccessLog: true}}}, oneField},
-		{"max_body 上限为零", webstarter.Config{Middlewares: []webstarter.Middleware{{RequestID: true}, {MaxBody: &webstarter.MaxBodyConfig{}}}}, "start: web: webstarter: middlewares[1]: max_body: limit must be positive, got 0"},
-		{"max_body 上限为负", webstarter.Config{Middlewares: []webstarter.Middleware{{MaxBody: &webstarter.MaxBodyConfig{Limit: -1}}}}, "start: web: webstarter: middlewares[0]: max_body: limit must be positive, got -1"},
-		{"timeout 时限为零", webstarter.Config{Middlewares: []webstarter.Middleware{{Timeout: &webstarter.TimeoutConfig{}}}}, "start: web: webstarter: middlewares[0]: timeout: duration must be positive, got 0s"},
-		{"read_header_timeout 为负", webstarter.Config{ReadHeaderTimeout: -time.Second}, "start: web: webstarter: read_header_timeout must not be negative, got -1s"},
-		{"read_timeout 为负", webstarter.Config{ReadTimeout: -time.Second}, "start: web: webstarter: read_timeout must not be negative, got -1s"},
-		{"write_timeout 为负", webstarter.Config{WriteTimeout: -time.Second}, "start: web: webstarter: write_timeout must not be negative, got -1s"},
-		{"idle_timeout 为负", webstarter.Config{IdleTimeout: -time.Second}, "start: web: webstarter: idle_timeout must not be negative, got -1s"},
+		{"空项", webstart.Config{Middlewares: []webstart.Middleware{{}}}, oneField},
+		{"一项填两个字段", webstart.Config{Middlewares: []webstart.Middleware{{RequestID: true, AccessLog: true}}}, oneField},
+		{"max_body 上限为零", webstart.Config{Middlewares: []webstart.Middleware{{RequestID: true}, {MaxBody: &webstart.MaxBodyConfig{}}}}, "start: web: webstart: middlewares[1]: max_body: limit must be positive, got 0"},
+		{"max_body 上限为负", webstart.Config{Middlewares: []webstart.Middleware{{MaxBody: &webstart.MaxBodyConfig{Limit: -1}}}}, "start: web: webstart: middlewares[0]: max_body: limit must be positive, got -1"},
+		{"timeout 时限为零", webstart.Config{Middlewares: []webstart.Middleware{{Timeout: &webstart.TimeoutConfig{}}}}, "start: web: webstart: middlewares[0]: timeout: duration must be positive, got 0s"},
+		{"read_header_timeout 为负", webstart.Config{ReadHeaderTimeout: -time.Second}, "start: web: webstart: read_header_timeout must not be negative, got -1s"},
+		{"read_timeout 为负", webstart.Config{ReadTimeout: -time.Second}, "start: web: webstart: read_timeout must not be negative, got -1s"},
+		{"write_timeout 为负", webstart.Config{WriteTimeout: -time.Second}, "start: web: webstart: write_timeout must not be negative, got -1s"},
+		{"idle_timeout 为负", webstart.Config{IdleTimeout: -time.Second}, "start: web: webstart: idle_timeout must not be negative, got -1s"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			// 经 start.With 声明：New 直接报错，不返回 Bootstrap。
-			_, _, err := start.New(context.Background(), appConfig{HTTP: c.cfg}, start.With(webstarter.Starter))
+			_, _, err := start.New(context.Background(), appConfig{HTTP: c.cfg}, start.With(webstart.Starter))
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("start.New() = %v\nwant %s", err, c.want)
 			}
 
 			// 经 Enable：失败即封口，Bootstrap 之后的启用都带着同一个原因。
 			_, boot, _ := newBootWith(t, appConfig{HTTP: c.cfg})
-			if _, err := webstarter.Starter.Enable(boot); err == nil || err.Error() != c.want {
+			if _, err := webstart.Starter.Enable(boot); err == nil || err.Error() != c.want {
 				t.Fatalf("Enable() = %v\nwant %s", err, c.want)
 			}
-			_, err = webstarter.Starter.Enable(boot)
+			_, err = webstart.Starter.Enable(boot)
 			if !errors.Is(err, start.ErrSealed) || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("封口后 Enable() = %v, want 包裹 ErrSealed 与原因 %s", err, c.want)
 			}
@@ -474,18 +474,18 @@ func TestServer_PortConflictFailsFast(t *testing.T) {
 	}
 	defer ln.Close()
 
-	cfg := webstarter.Config{Addr: ln.Addr().String()}
-	want := "start: web: webstarter: listen " + ln.Addr().String() + ": "
+	cfg := webstart.Config{Addr: ln.Addr().String()}
+	want := "start: web: webstart: listen " + ln.Addr().String() + ": "
 
 	// 经 start.With 声明：New 直接报错。
-	_, _, err = start.New(context.Background(), appConfig{HTTP: cfg}, start.With(webstarter.Starter))
+	_, _, err = start.New(context.Background(), appConfig{HTTP: cfg}, start.With(webstart.Starter))
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("start.New() = %v\nwant 前缀 %q", err, want)
 	}
 
 	// 经 Enable：失败即封口，Run 把同一个原因原样报回来，不会把服务拉起来。
 	_, boot, _ := newBootWith(t, appConfig{HTTP: cfg})
-	_, err = webstarter.Starter.Enable(boot)
+	_, err = webstart.Starter.Enable(boot)
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("Enable() = %v\nwant 前缀 %q", err, want)
 	}
@@ -496,15 +496,15 @@ func TestServer_PortConflictFailsFast(t *testing.T) {
 
 func TestServer_DefaultAddr(t *testing.T) {
 	// 默认端口被别的进程占着时这个用例无从验证。
-	probe, err := net.Listen("tcp", webstarter.DefaultAddr)
+	probe, err := net.Listen("tcp", webstart.DefaultAddr)
 	if err != nil {
-		t.Skipf("%s 被占用，跳过：%v", webstarter.DefaultAddr, err)
+		t.Skipf("%s 被占用，跳过：%v", webstart.DefaultAddr, err)
 	}
 	probe.Close()
 
-	_, boot, _ := newBootWith(t, appConfig{HTTP: webstarter.Config{}}, webstarter.Starter)
-	if got := webstarter.Starter.Get(boot).Addr(); got != webstarter.DefaultAddr {
-		t.Errorf("addr 留空时 Addr() = %q, want %q", got, webstarter.DefaultAddr)
+	_, boot, _ := newBootWith(t, appConfig{HTTP: webstart.Config{}}, webstart.Starter)
+	if got := webstart.Starter.Get(boot).Addr(); got != webstart.DefaultAddr {
+		t.Errorf("addr 留空时 Addr() = %q, want %q", got, webstart.DefaultAddr)
 	}
 }
 
@@ -535,7 +535,7 @@ func TestProvide(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /orders", okHandler())
 	cancel, boot, logs := newBootWith(t, appConfig{HTTP: loopback()})
-	srv, err := webstarter.Provide(boot, mux)
+	srv, err := webstart.Provide(boot, mux)
 	if err != nil {
 		t.Fatalf("Provide() = %v", err)
 	}
@@ -557,11 +557,11 @@ func TestProvide(t *testing.T) {
 // Provide 产出的就是 starter 的产物：Get 取到的是同一个。
 func TestProvide_GetReturnsTheSameServer(t *testing.T) {
 	_, boot, _ := newBootWith(t, appConfig{HTTP: loopback()})
-	srv, err := webstarter.Provide(boot, http.NotFoundHandler())
+	srv, err := webstart.Provide(boot, http.NotFoundHandler())
 	if err != nil {
 		t.Fatalf("Provide() = %v", err)
 	}
-	if got := webstarter.Starter.Get(boot); got != srv {
+	if got := webstart.Starter.Get(boot); got != srv {
 		t.Errorf("Get(boot) = %p, want Provide 产出的 %p", got, srv)
 	}
 }
@@ -569,8 +569,8 @@ func TestProvide_GetReturnsTheSameServer(t *testing.T) {
 // 定制只在第一次启用时生效：声明在 start.With 里的 starter 再经 Provide 带定制启用会报错，
 // 而不是悄悄丢掉 handler。
 func TestProvide_AfterDeclarationConflicts(t *testing.T) {
-	_, boot, _ := newBootWith(t, appConfig{HTTP: loopback()}, webstarter.Starter)
-	_, err := webstarter.Provide(boot, http.NotFoundHandler())
+	_, boot, _ := newBootWith(t, appConfig{HTTP: loopback()}, webstart.Starter)
+	_, err := webstart.Provide(boot, http.NotFoundHandler())
 	want := "start: web: already enabled; pass its options where it is first enabled"
 	if err == nil || err.Error() != want {
 		t.Errorf("Provide() = %v\nwant %s", err, want)
@@ -582,7 +582,7 @@ func TestProvide_OnSealedBootstrap(t *testing.T) {
 	if err := boot.Abort(); err != nil {
 		t.Fatalf("Abort() = %v", err)
 	}
-	srv, err := webstarter.Provide(boot, http.NotFoundHandler())
+	srv, err := webstart.Provide(boot, http.NotFoundHandler())
 	if srv != nil {
 		t.Errorf("Provide() = %v, want nil", srv)
 	}

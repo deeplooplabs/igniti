@@ -26,7 +26,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/appconfig"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kv"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
 )
 
@@ -63,7 +63,7 @@ func New(t testing.TB) (appconfig.Config, App) {
 	cfg := appconfig.Default()
 	cfg.Orbit.Server.HTTP.Addr = strings.TrimPrefix(app.HTTP, "http://")
 	cfg.Orbit.Ops.Addr = strings.TrimPrefix(app.Ops, "http://")
-	cfg.Orbit.Data.Database = sqlstarter.Config{
+	cfg.Orbit.Data.Database = sqlstart.Config{
 		kv.Main:    {Driver: kvdriver.Name, DSN: app.MainDSN},
 		kv.Archive: {Driver: kvdriver.Name, DSN: app.ArchiveDSN},
 	}
@@ -122,7 +122,7 @@ func FailsWhenADatabaseIsNotConfigured(t testing.TB, run Run) {
 	delete(cfg.Orbit.Data.Database, kv.Archive)
 
 	err := run(context.Background(), cfg, orbit.WithSignals())
-	want := `sqlstarter: database "archive" is not configured (configured: main)`
+	want := `sqlstart: database "archive" is not configured (configured: main)`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("run error = %v, want it to contain %q", err, want)
 	}
@@ -300,19 +300,19 @@ func NewStore(t testing.TB) (*kv.Store, DSNs, func()) {
 	// 装配层按类型在配置里找 starter 的配置段：测试里用一个只有两段的最小配置。
 	cfg := struct {
 		start.Config
-		Databases sqlstarter.Config
+		Databases sqlstart.Config
 	}{
-		Databases: sqlstarter.Config{
+		Databases: sqlstart.Config{
 			kv.Main:    {Driver: kvdriver.Name, DSN: app.MainDSN},
 			kv.Archive: {Driver: kvdriver.Name, DSN: app.ArchiveDSN},
 		},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstarter.Starter))
+	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstart.Starter))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
 	t.Cleanup(abort)
-	store, _, err := kv.New(sqlstarter.Starter.Get(boot), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	store, _, err := kv.New(sqlstart.Starter.Get(boot), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("kv.New: %v", err)
 	}

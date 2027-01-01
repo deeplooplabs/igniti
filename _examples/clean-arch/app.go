@@ -5,10 +5,10 @@ import (
 
 	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/contrib/builtin/clock"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/consumer"
@@ -23,7 +23,7 @@ type deps struct {
 	// Boot 是装配层。它是第一个字段：Wire 按字段顺序构造依赖，Bootstrap 因此最先建、最后回滚。
 	Boot *start.Bootstrap
 	// Web 是业务端口（Build 之后 Addr 可用）。
-	Web *webstarter.Server
+	Web *webstart.Server
 	// Relay 表示 outbox relay 已经登记成 unit。
 	Relay *relayUnit
 	// Handlers 表示订阅 handler 已经挂到 Kafka starter 上。
@@ -48,11 +48,11 @@ func newOutboxClock() outbox.Clock { return clock.Real() }
 
 // startOptions 声明不需要业务产物的 starter，与手工装配的 start.With 是同一行代码；
 // 书写顺序就是启用顺序。数据库与 Kafka 的连接、Ping、健康检查、消费 unit 都由它们各自登记。
-// HTTP 要业务产出的根 handler，所以不在这里：它在图里经 webstarter.Provide 启用。
+// HTTP 要业务产出的根 handler，所以不在这里：它在图里经 webstart.Provide 启用。
 func startOptions() []start.Option {
 	return []start.Option{start.With(
-		sqlstarter.Starter,
-		kafkastarter.Starter,
+		sqlstart.Starter,
+		kafkastart.Starter,
 	)}
 }
 

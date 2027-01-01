@@ -116,12 +116,12 @@ mise run doc-check
 
 `contrib/start` 定义了"怎样按配置把一个服务装配起来"：一个 `Bootstrap` 与 `Starter` 契约。具体的 starter 放在它所装配的那个模块里。新增 starter 时：
 
-- 放在 `<module>/starter` 下的独立 module 里，`require` 本模块与 `contrib/start`。只使用基础模块的应用不应该把装配层带进模块图。
+- 放在 `<module>/start` 下的独立 module 里，`require` 本模块与 `contrib/start`。只使用基础模块的应用不应该把装配层带进模块图。
 - 定义成包级变量 `var Starter = start.NewStarter(name, new, (*Product).Build)`。构造函数只存配置。校验与 I/O（开连接池、监听端口）都放在 `Build` 里；`Build` 在 `start.New`（或 `Starter.Enable`）里同步执行，要遵守收到的 context。资源一建好就用 `Builder.Closer` 登记，不要自己回滚：回滚只有 `Abort` 一个入口。
 - 提供 `Provide(b, …)` 函数，让 starter 能进 Wire 依赖图：它调用 `Starter.Enable` 并返回产物；根 handler 这类业务产物经 `Starter.With` 带入。
 - 配置段是带 `yaml` tag 的普通 struct，或以名字为键、值为 struct 的映射，放在应用配置结构体里合适的位置即可：装配层**按类型**找到它，所以它必须恰好出现一次。map 字段（例如具名数据库、Kafka 的 topic）无法通过 `env` tag 覆盖。
 - 测试要覆盖 `Build` 失败路径、相对其他 starter 的关闭顺序，以及在 `Build` 之前使用句柄时返回的错误。
-- 产物在 `Build` 之后由应用补齐的 starter（`kafkastarter` 在 `start.New` 与 `Run` 之间给每个订阅端点挂 handler），这部分完整性不要放在 `Build` 里核对：登记一个 unit，在它的 `Up` 里核对，缺口在启动时失败并写出缺的是谁。
+- 产物在 `Build` 之后由应用补齐的 starter（`kafkastart` 在 `start.New` 与 `Run` 之间给每个订阅端点挂 handler），这部分完整性不要放在 `Build` 里核对：登记一个 unit，在它的 `Up` 里核对，缺口在启动时失败并写出缺的是谁。
 
 [`_examples/start/internal/ops`](_examples/start/internal/ops/ops.go) 是一个连注释不到一百行的手写 starter。[核心设计](docs/DESIGN.md) §16 是规范性参考。
 

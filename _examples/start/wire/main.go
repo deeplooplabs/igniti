@@ -19,9 +19,9 @@ import (
 	"github.com/deeplooplabs/orbit"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/appconfig"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/ops"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 
 	// 驱动 example-kv 由应用 import 注册：contrib/sql 与它的 starter 都不替你 import 驱动。
 	_ "github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
@@ -48,7 +48,7 @@ type deps struct {
 	// Ops 是运维端口（Build 之后 Addr 可用）。
 	Ops *ops.Server
 	// Web 是业务端口（Build 之后 Addr 可用）。
-	Web *webstarter.Server
+	Web *webstart.Server
 }
 
 // run 是装配点：让 Wire 造依赖图 → 把注入器的 cleanup 交给 Bootstrap → Run。
@@ -74,10 +74,10 @@ func run(ctx context.Context, cfg appconfig.Config, opts ...orbit.Option) error 
 // Wire 需要一个产出 []start.Option 的 provider。
 //
 // 不需要业务产物的 starter 声明在这里，与手工装配的 start.With 是同一行代码；业务 provider 用到它们的
-// 产物时，由 starter 自己的 Provide（ops.Provide、sqlstarter.Provide）投影出来。
+// 产物时，由 starter 自己的 Provide（ops.Provide、sqlstart.Provide）投影出来。
 func startOptions() []start.Option {
 	return []start.Option{start.With(
 		ops.Starter,
-		sqlstarter.Starter.With(sqlstarter.WithLogging()), // SQL 访问日志（Debug 级），记到装配层的日志器
+		sqlstart.Starter.With(sqlstart.WithLogging()), // SQL 访问日志（Debug 级），记到装配层的日志器
 	)}
 }

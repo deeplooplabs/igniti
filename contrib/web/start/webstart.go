@@ -1,11 +1,11 @@
-// Package webstarter 是 contrib/web 的 starter：声明之后由装配层按配置监听端口、挂健康探针、
+// Package webstart 是 contrib/web 的 starter：声明之后由装配层按配置监听端口、挂健康探针、
 // 装中间件链，把 HTTP 服务登记成一个名为 http 的 unit。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
 // 习惯上放在 orbit.server.http：
 //
 //	type Server struct {
-//	    HTTP webstarter.Config `yaml:"http"`
+//	    HTTP webstart.Config `yaml:"http"`
 //	}
 //
 //	http:
@@ -23,12 +23,12 @@
 //
 // 用法只有两步：声明 starter，取它的产物挂路由。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(webstarter.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.With(webstart.Starter))
 //	if err != nil {
 //	    return err // 端口被占、配置非法都在这里报，不会拖到 Run
 //	}
 //	defer abort()
-//	webstarter.Starter.Get(boot).Handle("GET /orders", orders)
+//	webstart.Starter.Get(boot).Handle("GET /orders", orders)
 //	return boot.Run()
 //
 // 用 Google Wire 时业务 provider 产出根 http.Handler，经 Provide 交给 starter：它先挂健康探针、
@@ -36,7 +36,7 @@
 //
 // 两种给法下健康探针都在 GET /healthz/live 与 GET /healthz/ready，整棵路由树都过中间件链；
 // 日志器取装配层的（start.Config.Logging），readiness 的检查预算取 orbit.health.check_timeout。
-package webstarter
+package webstart
 
 import (
 	"context"
@@ -150,7 +150,7 @@ func (s *Server) Build(ctx context.Context, b start.Builder) error {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("webstarter: listen %s: %w", addr, err)
+		return fmt.Errorf("webstart: listen %s: %w", addr, err)
 	}
 	s.addr = ln.Addr().String()
 	// 资源一建好就登记：之后的步骤再失败，由 Abort 逆序关掉它。
@@ -167,7 +167,7 @@ func (s *Server) Build(ctx context.Context, b start.Builder) error {
 	}
 	ready, err := orbithealth.ReadinessHandler(h, readyOpts...)
 	if err != nil {
-		return fmt.Errorf("webstarter: readiness handler: %w", err)
+		return fmt.Errorf("webstart: readiness handler: %w", err)
 	}
 	s.mux.Handle("GET "+web.ReadinessPath, ready)
 	s.mux.Handle("GET "+web.LivenessPath, orbithealth.LivenessHandler(h))
@@ -177,13 +177,13 @@ func (s *Server) Build(ctx context.Context, b start.Builder) error {
 
 	srv, err := web.NewServer(web.Chain(s.mux, mws...), serverOpts...)
 	if err != nil {
-		return fmt.Errorf("webstarter: %w", err)
+		return fmt.Errorf("webstart: %w", err)
 	}
 	s.srv = srv
 	if err := b.Unit("http", orbithttp.New(srv, ln)); err != nil {
 		return err
 	}
-	b.Logger().Debug("webstarter: listening", "addr", s.addr, "middlewares", names)
+	b.Logger().Debug("webstart: listening", "addr", s.addr, "middlewares", names)
 	return nil
 }
 
@@ -216,7 +216,7 @@ func (c Config) middlewares(logger *slog.Logger) ([]web.Middleware, []string, er
 	for i, entry := range entries {
 		mw, name, err := entry.middleware(logger)
 		if err != nil {
-			return nil, nil, fmt.Errorf("webstarter: middlewares[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("webstart: middlewares[%d]: %w", i, err)
 		}
 		mws = append(mws, mw)
 		names = append(names, name)
@@ -275,7 +275,7 @@ func (c Config) serverOptions() ([]web.ServerOption, error) {
 	var opts []web.ServerOption
 	for _, f := range fields {
 		if f.d < 0 {
-			return nil, fmt.Errorf("webstarter: %s must not be negative, got %s", f.name, f.d)
+			return nil, fmt.Errorf("webstart: %s must not be negative, got %s", f.name, f.d)
 		}
 		if f.d > 0 {
 			opts = append(opts, f.opt(f.d))

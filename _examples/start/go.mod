@@ -7,10 +7,10 @@ require (
 	github.com/deeplooplabs/orbit/contrib/builtin v0.5.0
 	github.com/deeplooplabs/orbit/contrib/config v0.5.0
 	github.com/deeplooplabs/orbit/contrib/sql v0.5.0
-	github.com/deeplooplabs/orbit/contrib/sql/starter v0.5.0
+	github.com/deeplooplabs/orbit/contrib/sql/start v0.5.0
 	github.com/deeplooplabs/orbit/contrib/start v0.5.0
 	github.com/deeplooplabs/orbit/contrib/web v0.5.0
-	github.com/deeplooplabs/orbit/contrib/web/starter v0.5.0
+	github.com/deeplooplabs/orbit/contrib/web/start v0.5.0
 	github.com/google/wire v0.7.0
 )
 

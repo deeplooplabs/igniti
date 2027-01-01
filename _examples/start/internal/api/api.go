@@ -1,8 +1,8 @@
 // Package api 是业务 HTTP 接口：三条路由，背后是 kv.Store。
 //
 // 同一组路由支持两种装配形态：
-//   - 手工装配：Mount 把路由注册到 HTTP starter 的路由器上（webstarter.Server.Mux）；
-//   - Google Wire：NewHandler 产出根 http.Handler，作为一个 provider 交给 webstarter.Provide。
+//   - 手工装配：Mount 把路由注册到 HTTP starter 的路由器上（webstart.Server.Mux）；
+//   - Google Wire：NewHandler 产出根 http.Handler，作为一个 provider 交给 webstart.Provide。
 //
 // 探针不在这里：它们由 HTTP starter 在 Build 时挂上（GET /healthz/live、GET /healthz/ready）。
 package api
@@ -22,7 +22,7 @@ type Config struct {
 }
 
 // NewHandler 返回业务路由的根 handler——Wire provider 的形状：整个 handler 是依赖图里的一个产物，
-// 由 webstarter.Provide 挂到 /。
+// 由 webstart.Provide 挂到 /。
 func NewHandler(cfg Config, store *kv.Store, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	Mount(mux, cfg, store, logger)

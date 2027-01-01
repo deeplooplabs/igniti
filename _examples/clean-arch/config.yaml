@@ -19,7 +19,7 @@ orbit:
   shutdown_timeout: 20s
   close_timeout: 5s
 
-  # ---- contrib/sql/starter：键是库名，业务代码按它取库 ----
+  # ---- contrib/sql/start：键是库名，业务代码按它取库 ----
   data:
     database:
       main:
@@ -27,7 +27,7 @@ orbit:
         dsn: "postgres://orbit:orbit@127.0.0.1:15432/orbit?sslmode=disable"
         pool: {max_open_conns: 10, max_idle_conns: 5, conn_max_lifetime: 30m}
 
-  # ---- contrib/web/starter：监听、探针、中间件链与超时 ----
+  # ---- contrib/web/start：监听、探针、中间件链与超时 ----
   server:
     http:
       addr: "127.0.0.1:18090" # 环境变量 ORBIT_SERVER_HTTP_ADDR 可覆盖
@@ -39,7 +39,7 @@ orbit:
         - max_body: {limit: 1024} # 请求体只有一个小 JSON，再大就是打错门了
       # read_header_timeout / read_timeout / write_timeout / idle_timeout 不写 = contrib/web 的默认值
 
-  # ---- contrib/messaging/kafka/starter ----
+  # ---- contrib/messaging/kafka/start ----
   # 每个端点以逻辑 topic 名（领域事件名）为键：代码、outbox 行、订阅里用的都是这个名字。
   # brokers 相同的端点共享一个集群连接。producer / consumer 按需至少配其一，块内字段就是
   # orbit 的 kafka 驱动自己的配置项，零值取驱动默认值。

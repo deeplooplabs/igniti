@@ -14,9 +14,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/postgres"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/consumer"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/interfaces/rest"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 )
 
 // initialize 是 Wire 注入器：输入配置，输出依赖图造出来的句柄（deps）和一条 cleanup 链。
@@ -45,10 +45,10 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 		// starter 的产物投影出来给适配器用。sql 与 kafka 声明在 startOptions 里，这里的 Provide 不带定制、
 		// 幂等，只取出产物；web 要业务产出的根 handler，所以经 Provide 在图里启用。先后由依赖关系决定，
 		// 实际顺序见 wire_gen.go。
-		sqlstarter.Provide,
-		kafkastarter.Provide,    // *kafkastarter.Kafka：入站适配器在它上面挂 handler
-		kafkastarter.Publishers, // *messaging.Publishers：只要发布功能的出站适配器不必见到 *kafkastarter.Kafka
-		webstarter.Provide,
+		sqlstart.Provide,
+		kafkastart.Provide,    // *kafkastart.Kafka：入站适配器在它上面挂 handler
+		kafkastart.Publishers, // *messaging.Publishers：只要发布功能的出站适配器不必见到 *kafkastart.Kafka
+		webstart.Provide,
 
 		// 应用层：普通构造函数直接进图——应用层不 import Wire，所以不定义 ProviderSet。
 		// relay 的时间端口由应用层自己定义，组合根提供真实时钟。

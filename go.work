@@ -28,19 +28,19 @@ use (
 	./contrib/messaging
 	./contrib/messaging/otel
 	./contrib/messaging/kafka
-	./contrib/messaging/kafka/starter
+	./contrib/messaging/kafka/start
 	./contrib/messaging/topicbridge
 	./contrib/registry
 	./contrib/registry/redis
 	./contrib/schedule
 	./contrib/sql
 	./contrib/sql/otel
-	./contrib/sql/starter
+	./contrib/sql/start
 	./contrib/start
 	./contrib/telemetry
 	./contrib/web
 	./contrib/web/otel
-	./contrib/web/starter
+	./contrib/web/start
 )
 
 replace (
@@ -55,7 +55,7 @@ replace (
 	github.com/deeplooplabs/orbit/contrib/messaging v0.5.0 => ./contrib/messaging
 	github.com/deeplooplabs/orbit/contrib/messaging/otel v0.5.0 => ./contrib/messaging/otel
 	github.com/deeplooplabs/orbit/contrib/messaging/kafka v0.5.0 => ./contrib/messaging/kafka
-	github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter v0.5.0 => ./contrib/messaging/kafka/starter
+	github.com/deeplooplabs/orbit/contrib/messaging/kafka/start v0.5.0 => ./contrib/messaging/kafka/start
 	github.com/deeplooplabs/orbit/contrib/messaging/topicbridge v0.5.0 => ./contrib/messaging/topicbridge
 	github.com/deeplooplabs/orbit/contrib/telemetry v0.5.0 => ./contrib/telemetry
 	github.com/deeplooplabs/orbit/contrib/registry v0.5.0 => ./contrib/registry
@@ -63,9 +63,9 @@ replace (
 	github.com/deeplooplabs/orbit/contrib/schedule v0.5.0 => ./contrib/schedule
 	github.com/deeplooplabs/orbit/contrib/sql v0.5.0 => ./contrib/sql
 	github.com/deeplooplabs/orbit/contrib/sql/otel v0.5.0 => ./contrib/sql/otel
-	github.com/deeplooplabs/orbit/contrib/sql/starter v0.5.0 => ./contrib/sql/starter
+	github.com/deeplooplabs/orbit/contrib/sql/start v0.5.0 => ./contrib/sql/start
 	github.com/deeplooplabs/orbit/contrib/start v0.5.0 => ./contrib/start
 	github.com/deeplooplabs/orbit/contrib/web v0.5.0 => ./contrib/web
 	github.com/deeplooplabs/orbit/contrib/web/otel v0.5.0 => ./contrib/web/otel
-	github.com/deeplooplabs/orbit/contrib/web/starter v0.5.0 => ./contrib/web/starter
+	github.com/deeplooplabs/orbit/contrib/web/start v0.5.0 => ./contrib/web/start
 )

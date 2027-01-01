@@ -74,8 +74,8 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 		start.New, startOptions,          // Bootstrap 进依赖图；New 是可变参数，所以要一个 []start.Option 的 provider
 		start.Logger,                     // 投影：业务构造函数要的 *slog.Logger 取自 Bootstrap
 		wire.FieldsOf(new(Config), "Outbox"), // 业务组件只拿到自己的配置段（outbox relay 是唯一有配置段的业务组件）
-		sqlstarter.Provide, kafkastarter.Provide, kafkastarter.Publishers, // 把已声明的 starter 的产物投影出来
-		webstarter.Provide,               // 需要业务产物（根 handler）的 starter 经 Provide 启用
+		sqlstart.Provide, kafkastart.Provide, kafkastart.Publishers, // 把已声明的 starter 的产物投影出来
+		webstart.Provide,               // 需要业务产物（根 handler）的 starter 经 Provide 启用
 		orderapp.NewService, outbox.NewRelay, newOutboxClock, // 应用层：普通构造函数直接进图
 		postgres.ProviderSet, kafka.ProviderSet, rest.ProviderSet, consumer.ProviderSet,
 		newRelayUnit,                    // 后台任务：构造即登记 unit
@@ -88,7 +88,7 @@ func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
 - **适配器自带 ProviderSet**。端口到实现的绑定写在实现一侧：组合根只写 `postgres.ProviderSet`，不需要认识 `*postgres.OrderRepository`；换实现只改这一行。
 - **应用层不 import Wire**。应用层的构造函数就是普通函数，由组合根直接放进图。
 - **适配器不认识任何配置段**。连接相关的配置（`orbit.data.database`、`orbit.messaging.kafka`、`orbit.server.http`）由 starter 自己在整份配置里按类型找到，适配器只拿到 starter 的产物。业务组件里只有 outbox relay 有自己的配置段，由 `wire.FieldsOf` 切给它。
-- **starter 分两类进图**。不需要业务产物的（`sql`、`kafka`）声明在 `startOptions` 里，与手工装配的 `start.With` 是同一行代码，书写顺序就是启用顺序；业务 provider 要用它们的产物时，由 starter 自己的 `Provide` 投影出来（不带定制时幂等）。需要业务产物的（`web` 要业务产出的根 handler）经 `webstarter.Provide` 启用。两处不要重叠：定制只在第一次启用时生效。
+- **starter 分两类进图**。不需要业务产物的（`sql`、`kafka`）声明在 `startOptions` 里，与手工装配的 `start.With` 是同一行代码，书写顺序就是启用顺序；业务 provider 要用它们的产物时，由 starter 自己的 `Provide` 投影出来（不带定制时幂等）。需要业务产物的（`web` 要业务产出的根 handler）经 `webstart.Provide` 启用。两处不要重叠：定制只在第一次启用时生效。
 - **有副作用的构造函数靠 `deps` 引用**。`newRelayUnit` 把 relay 登记成 unit，`consumer.New` 把 handler 挂上——Wire 只构造返回值被用到的 provider，所以它们返回的句柄（`Relay`、`Handlers`）要放进 `deps`：不引用，构造函数就不会被调用。
 - **注入器的产物是 `deps`**。装配点要用的句柄放进这个纯数据结构：`Boot`，以及打启动日志用的 `Web`。其余依赖只存在于图里，没有人从这里“解析”依赖。
 
@@ -151,14 +151,14 @@ orbit:
   health: {check_timeout: 2s}            # 就绪探针给全部检查项共用的一份预算
   shutdown_timeout: 20s                  # 另有三个关停预算，见 config.yaml
   data:
-    database:                            # contrib/sql/starter：键是库名，业务代码按它取库
+    database:                            # contrib/sql/start：键是库名，业务代码按它取库
       main: {driver: pgx, dsn: "...", pool: {...}}
   server:
-    http:                                # contrib/web/starter：监听、探针、中间件链
+    http:                                # contrib/web/start：监听、探针、中间件链
       addr: "127.0.0.1:18090"
       middlewares: [{request_id: true}, {access_log: true}, {recover: true}, {max_body: {limit: 1024}}]
   messaging:
-    kafka: {...}                         # contrib/messaging/kafka/starter，见下一节
+    kafka: {...}                         # contrib/messaging/kafka/start，见下一节
 
 outbox: {interval: 200ms, batch: 100}    # 应用自己的段
 ```
@@ -225,7 +225,7 @@ orbit:
 ```
 
 - **三条路径用同一张表**。正常关停、装配失败、启动前 ctx 已取消，都是这张表的整体逆序；不存在“`orbit.Run` 关一次、cleanup 链再关一次”。
-- **不带病启动**。数据库连不上、端口被占、配置写错，`run` 在装配期就返回错误并点名资源（例如 `start: sql: sqlstarter: database "main": ping: …`），已建好的资源由 `Abort` 逆序关掉。
+- **不带病启动**。数据库连不上、端口被占、配置写错，`run` 在装配期就返回错误并点名资源（例如 `start: sql: sqlstart: database "main": ping: …`），已建好的资源由 `Abort` 逆序关掉。
 - **真实失败不被吞掉**。排空窗口到期、位点提交失败、closer 超时都会出现在 `Boot.Run` 的返回值里；只有 `context.Canceled` 被归一化成正常退出。优雅关停的时间上界是 ShutdownTimeout + CloseTimeout，与 unit 数量无关。
 - **停机预算**：每个消费端点的收尾要盖得住——`consumer.inflight_timeout`（排空在途处理）加上 `messaging.DefaultReceiverCloseTimeout`（关闭 Receiver 并提交位点，默认 10s），排空窗口里完成的确认才来得及提交。两个端点都取 5s + 10s ≤ 20s；`orbit.shutdown_timeout` 盖不住时 kafka starter 在启动时告警。排空窗口到期时仍在途的处理被取消：消息不确认（重启后由 Kafka 重投）、不进死信，`Run` 返回包装了 `messaging.ErrInflightTimeout` 的错误。
 
@@ -235,7 +235,7 @@ orbit:
 - **发布失败不丢**：任一条发布失败则整批回滚，relay 下个轮询间隔重试，只记一条 Warn 日志，unit 不停。
 - **处理失败重试，耗尽进死信**：订阅的重试与死信 errorHandler 由 kafka starter 按端点的 `consumer` 块装上（`retry`、`dead_letter`），把重试耗尽的消息发到逻辑名 `order.created.DLT`（配置里对应 `orders-dlt-v1`），死信只巡检记录、不自动重投。死信发不出去时原消息不确认——绝不在死信落盘之前悄悄确认它。
 - **保序**：聚合 ID 就是消息键，`ordering: key` 让同一订单的事件落到同一个处理槽，不同订单之间并发。
-- **探针挂在 readiness 上**：`db.main` 或 `kafka` 的检查项失败时 readiness 变 503。两项都由 starter 登记，是保守默认——装配层目前没有把 starter 的检查项移出 readiness 的开关（`sqlstarter.WithoutPing` 与 `kafkastarter.WithoutPing` 只关启动期 Ping，检查照样登记）。
+- **探针挂在 readiness 上**：`db.main` 或 `kafka` 的检查项失败时 readiness 变 503。两项都由 starter 登记，是保守默认——装配层目前没有把 starter 的检查项移出 readiness 的开关（`sqlstart.WithoutPing` 与 `kafkastart.WithoutPing` 只关启动期 Ping，检查照样登记）。
 
 ## 测试
 

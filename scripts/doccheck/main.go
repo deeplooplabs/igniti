@@ -5,7 +5,7 @@
 //   - 反引号里的 `pkg.Symbol`：pkg 是本仓库某个包名（或文档约定的 import 别名）时，
 //     Symbol 必须是该包的导出符号；写成 `pkg.Symbol(` 的必须是函数。
 //   - `pkg.Type.Method`：Type 必须是类型，且拥有该方法。
-//   - `pkg.Var.Method`（如 `webstarter.Starter.Get`）：Var 是包级变量时，按它的类型核对方法——
+//   - `pkg.Var.Method`（如 `webstart.Starter.Get`）：Var 是包级变量时，按它的类型核对方法——
 //     变量声明里写的类型，或初始化它的构造函数的首个返回值。类型来自第三方、核对不了的不报。
 //
 // 它挡的是"文档写了不存在的名字""把类型当函数调用"这类漂移；签名与行为是否一致仍需人工评审。

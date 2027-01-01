@@ -1,4 +1,4 @@
-package kafkastarter
+package kafkastart
 
 import (
 	"os"
@@ -188,46 +188,46 @@ func TestPlanConfig_Errors(t *testing.T) {
 		want string
 	}{
 		{"端点名为空", Config{"": endpointAt(one, "t")},
-			"kafkastarter: endpoint name must not be empty"},
+			"kafkastart: endpoint name must not be empty"},
 		{"没有 brokers", Config{"x": {Topic: "t", Producer: &kafka.ProducerConfig{}}},
-			`kafkastarter: endpoint "x": brokers are required`},
+			`kafkastart: endpoint "x": brokers are required`},
 		{"没有 topic", Config{"x": produce(endpointAt(one, ""), nil)},
-			`kafkastarter: endpoint "x": topic is required: it is the physical topic that the logical name maps to`},
+			`kafkastart: endpoint "x": topic is required: it is the physical topic that the logical name maps to`},
 		{"既不生产也不订阅", Config{"x": endpointAt(one, "t")},
-			`kafkastarter: endpoint "x": set producer or consumer, at least one`},
+			`kafkastart: endpoint "x": set producer or consumer, at least one`},
 		{"producer.topic 与端点不一致", Config{"x": produce(endpointAt(one, "t"), &kafka.ProducerConfig{Topic: "other"})},
-			`kafkastarter: endpoint "x": producer.topic "other" differs from the endpoint topic "t": set topic on the endpoint only`},
+			`kafkastart: endpoint "x": producer.topic "other" differs from the endpoint topic "t": set topic on the endpoint only`},
 		{"consumer.topic 与端点不一致", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Topic: "other", Group: "g"}})},
-			`kafkastarter: endpoint "x": consumer.topic "other" differs from the endpoint topic "t": set topic on the endpoint only`},
+			`kafkastart: endpoint "x": consumer.topic "other" differs from the endpoint topic "t": set topic on the endpoint only`},
 		{"consumer 没有 group", Config{"x": consume(endpointAt(one, "t"), &Subscription{})},
-			`kafkastarter: endpoint "x": consumer.group is required`},
+			`kafkastart: endpoint "x": consumer.group is required`},
 		{"concurrency 为负", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, Concurrency: -1})},
-			`kafkastarter: endpoint "x": concurrency must not be negative, got -1`},
+			`kafkastart: endpoint "x": concurrency must not be negative, got -1`},
 		{"buffer 为负", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, Buffer: -2})},
-			`kafkastarter: endpoint "x": buffer must not be negative, got -2`},
+			`kafkastart: endpoint "x": buffer must not be negative, got -2`},
 		{"inflight_timeout 为负", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, InflightTimeout: -time.Second})},
-			`kafkastarter: endpoint "x": inflight_timeout must not be negative, got -1s`},
+			`kafkastart: endpoint "x": inflight_timeout must not be negative, got -1s`},
 		{"ordering 写错", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, Ordering: "random"})},
-			`kafkastarter: endpoint "x": ordering "random" is unknown (want auto, key or partition)`},
+			`kafkastart: endpoint "x": ordering "random" is unknown (want auto, key or partition)`},
 		{"ack_mode 写错", Config{"x": consume(endpointAt(one, "t"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, AckMode: "later"})},
-			`kafkastarter: endpoint "x": ack_mode "later" is unknown (want auto or manual)`},
+			`kafkastart: endpoint "x": ack_mode "later" is unknown (want auto or manual)`},
 		{"dead_letter 指向没配置的端点", Config{"x": consume(produce(endpointAt(one, "t"), nil), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, DeadLetter: "nope"})},
-			`kafkastarter: endpoint "x": dead_letter "nope" is not a producer endpoint: it must name an endpoint that has a producer section`},
+			`kafkastart: endpoint "x": dead_letter "nope" is not a producer endpoint: it must name an endpoint that has a producer section`},
 		{"dead_letter 指向只订阅的端点", Config{
 			"x":    consume(produce(endpointAt(one, "t"), nil), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, DeadLetter: "nope"}),
 			"nope": consume(endpointAt(one, "t2"), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g2"}}),
-		}, `kafkastarter: endpoint "x": dead_letter "nope" is not a producer endpoint: it must name an endpoint that has a producer section`},
+		}, `kafkastart: endpoint "x": dead_letter "nope" is not a producer endpoint: it must name an endpoint that has a producer section`},
 		{"dead_letter 指向自己", Config{"x": consume(produce(endpointAt(one, "t"), nil), &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g"}, DeadLetter: "x"})},
-			`kafkastarter: endpoint "x": dead_letter "x" must not point at the endpoint itself`},
+			`kafkastart: endpoint "x": dead_letter "x" must not point at the endpoint itself`},
 		{"同集群的 client_id 不一致", Config{
 			"a": produce(endpointAt(one, "ta"), nil),
 			"b": produce(Endpoint{Config: kafka.Config{Brokers: one, ClientID: "other"}, Topic: "tb"}, nil),
-		}, `kafkastarter: endpoint "b": connection config differs from the other endpoints on brokers [b1:9092]:` +
+		}, `kafkastart: endpoint "b": connection config differs from the other endpoints on brokers [b1:9092]:` +
 			" endpoints sharing a cluster must share client_id, sasl, tls and dial_timeout"},
 		{"同集群的 sasl 不一致", Config{
 			"a": produce(endpointAt(one, "ta"), nil),
 			"b": produce(Endpoint{Config: kafka.Config{Brokers: one, SASL: &kafka.SASLConfig{Username: "u", Password: "p"}}, Topic: "tb"}, nil),
-		}, `kafkastarter: endpoint "b": connection config differs from the other endpoints on brokers [b1:9092]:` +
+		}, `kafkastart: endpoint "b": connection config differs from the other endpoints on brokers [b1:9092]:` +
 			" endpoints sharing a cluster must share client_id, sasl, tls and dial_timeout"},
 	}
 	for _, tc := range cases {

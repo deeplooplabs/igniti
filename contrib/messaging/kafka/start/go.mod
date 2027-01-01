@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter
+module github.com/deeplooplabs/orbit/contrib/messaging/kafka/start
 
 go 1.25
 

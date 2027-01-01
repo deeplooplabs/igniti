@@ -12,21 +12,21 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/infrastructure/postgres"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/internal/testutil"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 )
 
 // 打开与关闭连接池、启动期确认连通都是 sql starter 的事，适配器只取库、迁移。
 // 这个用例不需要后端：关掉启动期 Ping 后 starter 不建连接。库名没有配置时错误点名它。
 func TestOpenNamesTheDatabaseThatIsNotConfigured(t *testing.T) {
-	dbs := testutil.OpenDatabases(t, sqlstarter.Config{
+	dbs := testutil.OpenDatabases(t, sqlstart.Config{
 		"other": {Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/other?sslmode=disable"},
-	}, sqlstarter.WithoutPing())
+	}, sqlstart.WithoutPing())
 
 	db, err := postgres.Open(context.Background(), dbs)
 	if db != nil {
 		t.Error("postgres.Open returned a handle although the database is not configured")
 	}
-	want := `sqlstarter: database "main" is not configured (configured: other)`
+	want := `sqlstart: database "main" is not configured (configured: other)`
 	if err == nil || err.Error() != want {
 		t.Errorf("Open error = %v, want %s", err, want)
 	}
@@ -35,9 +35,9 @@ func TestOpenNamesTheDatabaseThatIsNotConfigured(t *testing.T) {
 // 迁移在启动期执行，连不上就当场失败（不等到第一个请求），错误带上 migrate 的出处。
 // 同样不需要后端：starter 不 Ping，由迁移去撞配置里那个没有数据库的端口。
 func TestOpenFailsWhenMigrationCannotRun(t *testing.T) {
-	dbs := testutil.OpenDatabases(t, sqlstarter.Config{
+	dbs := testutil.OpenDatabases(t, sqlstart.Config{
 		postgres.Database: {Driver: "pgx", DSN: "postgres://orbit:orbit@127.0.0.1:1/orbit?sslmode=disable"},
-	}, sqlstarter.WithoutPing())
+	}, sqlstart.WithoutPing())
 
 	db, err := postgres.Open(context.Background(), dbs)
 	if db != nil {
@@ -55,9 +55,9 @@ func openStack(t *testing.T) *postgres.DB {
 	return openDatabase(t, testutil.Postgres(t))
 }
 
-func openDatabase(t *testing.T, cfg sqlstarter.Database) *postgres.DB {
+func openDatabase(t *testing.T, cfg sqlstart.Database) *postgres.DB {
 	t.Helper()
-	db, err := postgres.Open(context.Background(), testutil.OpenDatabases(t, sqlstarter.Config{postgres.Database: cfg}))
+	db, err := postgres.Open(context.Background(), testutil.OpenDatabases(t, sqlstart.Config{postgres.Database: cfg}))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

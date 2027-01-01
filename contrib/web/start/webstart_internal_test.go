@@ -1,4 +1,4 @@
-package webstarter
+package webstart
 
 import (
 	"context"

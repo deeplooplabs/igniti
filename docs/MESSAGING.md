@@ -1,6 +1,6 @@
 # orbit 消息模型（messaging v0.3 精简收敛版）
 
-> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory`、Kafka 驱动 `contrib/messaging/kafka` 及其 starter `contrib/messaging/kafka/starter` 与薄桥接模块 `contrib/messaging/topicbridge` 的**唯一权威契约说明**。
+> 本文是消息包 `contrib/messaging`、内存驱动 `contrib/messaging/memory`、Kafka 驱动 `contrib/messaging/kafka` 及其 starter `contrib/messaging/kafka/start` 与薄桥接模块 `contrib/messaging/topicbridge` 的**唯一权威契约说明**。
 > 设计蓝本来自生产验证过的 `messaging-go`（`PublisherManager`/`SubscriberManager`（本包对应类型命名为 `Publishers`/`Subscriptions`）分层、`Sender`/`Receiver` 泵式 SPI、核心 runner 顺序派发、`Tracker` 连续前缀位点提交），并按 orbit 硬规矩做了裁剪与改造（见 [`MESSAGING-REDESIGN.md`](./MESSAGING-REDESIGN.md)，其中 §7 为后续的 A 组精简收敛拍板、§8 为类型命名收敛记录、§9 记录 Kafka 驱动从 `contrib/kafka` 改名到旧路径 `contrib/messaging-kafka`、§10 记录当前适配器路径层级收敛；与早期行冲突处以本文与 §7/§8/§9/§10 为准）。
 > **orbit 不依赖私有模块 `messaging-go`**：代码全部自建在 `github.com/deeplooplabs/orbit` 仓库内。
 
@@ -13,7 +13,7 @@
 | `contrib/messaging`（`package messaging`） | 独立 module `github.com/deeplooplabs/orbit/contrib/messaging` | **零第三方、零根包 require** | 核心：信封、TopicMapping、编解码、发送门面（`Publishers`）、订阅集合（`Subscriptions`）与 runner、Ack 协议、中间件、DLQ |
 | `contrib/messaging/memory`（`package memory`） | 同上（`contrib/messaging` module 子包） | 只 import 核心 `messaging` | 进程内驱动，与 Kafka 消费组/位点确认语义同构，用于单测与本地验证 |
 | `contrib/messaging/kafka`（`package kafka`） | 独立 module `github.com/deeplooplabs/orbit/contrib/messaging/kafka` | 本地 `messaging` + `segmentio/kafka-go v0.4.51` | Kafka 驱动：显式 `Broker`、单物理 topic `Sender` / `Receiver` |
-| `contrib/messaging/kafka/starter`（`package kafkastarter`） | 独立 module `github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter` | 本地 `kafka` + `messaging` + `contrib/start` | Kafka 的 starter：按 `orbit.messaging.kafka` 配置段代建集群连接、发布器与订阅器（§8.7） |
+| `contrib/messaging/kafka/start`（`package kafkastart`） | 独立 module `github.com/deeplooplabs/orbit/contrib/messaging/kafka/start` | 本地 `kafka` + `messaging` + `contrib/start` | Kafka 的 starter：按 `orbit.messaging.kafka` 配置段代建集群连接、发布器与订阅器（§8.7） |
 | `contrib/messaging/topicbridge`（`package topicbridge`） | 独立 module `github.com/deeplooplabs/orbit/contrib/messaging/topicbridge` | 本地核心 `orbit` + `messaging` | 薄桥接：`orbit.Topic` ↔ messaging（只做编解码与转发，不是可靠消息桥，见 §13） |
 
 前三者（核心 `messaging`、`memory`、`kafka`）都**不 import 根包 `orbit`**，靠 Go 结构化类型直接对接框架；`topicbridge` 是唯一同时 import 根包与 `messaging` 的独立 module，两者互不依赖它（starter 自己只直接 import `messaging`，根包经它 `require` 的 `contrib/start` 带入）：
@@ -523,9 +523,9 @@ broker, err := kafka.NewBroker(kafka.Config{
 3. **物理 topic 不存在就创建 Reader 会永久卡死**：`kafka.Reader` 会拿到 0 个分区的空 generation 然后不再拉取。驱动在 `Receive` 创建 Reader 前先 `ensureTopic` 等到至少一个分区可见。
 4. **`conn.ReadPartitions` 会偷偷建 topic！** kafka-go v0.4.51 的 `Conn.ReadPartitions` 在 Metadata 协议 v6 中硬编码 `AllowAutoTopicCreation: true`。因此驱动探测分区**禁用 `conn.ReadPartitions`**，改用 `segkafka.Broker.Metadata`（协议字段默认 `false`）并显式传共享 `c.transport`（保证 SASL/TLS 生效），确保"只探测、绝不隐式建 topic"。
 
-### 8.7 starter：按配置代为装配（`contrib/messaging/kafka/starter`）
+### 8.7 starter：按配置代为装配（`contrib/messaging/kafka/start`）
 
-> 导入路径：`import kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"`（包名就是 `kafkastarter`，别名可省）。它是独立 module：只用驱动、自己装配的不必 `go get` 它。装配契约（声明、启用、收尾表、Wire）见 [DESIGN.md](./DESIGN.md) §16。
+> 导入路径：`import kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"`（包名是 `kafkastart`，与路径末段 `start` 不同，导入时写上别名）。它是独立 module：只用驱动、自己装配的不必 `go get` 它。装配契约（声明、启用、收尾表、Wire）见 [DESIGN.md](./DESIGN.md) §16。
 
 §6.5 那套手工装配——建 `Broker`、派生 `Sender` / `Receiver`、组 `Publishers` / `Subscriptions`、`WithClosers(broker, pm)`、`Health.Register`、启动期 `Ping`——由 starter 代劳。应用声明它，再把订阅的 handler 挂上。
 
@@ -560,14 +560,14 @@ orbit:
 `Build` 在 `start.New` 这一行同步执行，按逻辑名排序（映射的迭代顺序不确定，排序让日志、报错与收尾顺序可复现）：先校验全部配置（任何一个端点写错都不打开连接），再逐个打开集群并登记关闭，全部集群共用一份 10s 预算 Ping 一遍，然后建发布器与订阅器，最后登记名为 `kafka` 的消费 unit（有订阅端点时）与同名的健康检查（一个检查项盖住全部集群）。配置写错、Kafka 连不上都在 `start.New` 报错，已建好的资源在那里逆序回滚。
 
 ```go
-boot, abort, err := start.New(ctx, cfg, start.With(kafkastarter.Starter.With(kafkastarter.WithLogging())))
+boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter.With(kafkastart.WithLogging())))
 if err != nil {
     return err // 配置写错、Kafka 连不上都在这一行
 }
 defer abort()
 
-k := kafkastarter.Starter.Get(boot)
-if err := kafkastarter.SubscribeTyped(k, "order_events", handleOrderEvent); err != nil {
+k := kafkastart.Starter.Get(boot)
+if err := kafkastart.SubscribeTyped(k, "order_events", handleOrderEvent); err != nil {
     return err
 }
 publisher, err := k.Publisher("orders") // 按逻辑名取发布器；端点没配 producer 时报错
@@ -578,11 +578,11 @@ return boot.Run()
 ```
 
 - **handler 要在 `Run` 之前挂齐**：`Subscribe` / `SubscribeTyped` 只能挂在配了 `consumer` 的端点上，每个逻辑 topic 一次（重复报 `ErrDuplicateSubscription`）；`consumer` 块推出的选项先作用，调用时传的 opts 排在它们之后，可以覆盖。配成 consumer 的端点只要有一个没挂 handler，消费 unit 启动即失败，错误里列出缺的逻辑名。
-- **定制**（经 `kafkastarter.Starter.With` 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针。
+- **定制**（经 `kafkastart.Starter.With` 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针。
 - **预算**：关停时消费 unit 先排空（至多 `inflight_timeout`）再关订阅器（至多 receiver close timeout），之后才轮到 closer。`orbit.shutdown_timeout` 盖不住这两段之和时，`Build` 记一条 Warn 并给出需要的值，只告警不改配置（§6.3）。
 - **机密**：映射不参与环境变量覆盖（`contrib/config` 的 env tag 进不了 map），`sasl.password` 在 YAML 里用 `${VAR}` 引用。
 
-Wire：`kafkastarter.Provide(b)` 启用 starter 并产出 `*kafkastarter.Kafka`；`kafkastarter.Publishers(b)` 是只要发布器时的投影 provider。订阅型适配器的 provider 收 `*kafkastarter.Kafka`、在构造时挂 handler，它的返回值要被注入器用到，否则 Wire 不会构造它。
+Wire：`kafkastart.Provide(b)` 启用 starter 并产出 `*kafkastart.Kafka`；`kafkastart.Publishers(b)` 是只要发布器时的投影 provider。订阅型适配器的 provider 收 `*kafkastart.Kafka`、在构造时挂 handler，它的返回值要被注入器用到，否则 Wire 不会构造它。
 
 ---
 
@@ -660,7 +660,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// sender, _ := broker.NewSender(kafka.ProducerConfig{Topic: "orders-v1"})
 	// recv, _ := broker.NewReceiver(kafka.ConsumerConfig{Topic: "orders-v1", Group: "billing"})
 	// 并改用 orbit.WithClosers(broker, pm) 替代 defer broker.Close
-	// 用装配层（contrib/start）时这几行由 kafkastarter 代劳：按配置建好，业务只挂 handler，见 §8.7
+	// 用装配层（contrib/start）时这几行由 kafkastart 代劳：按配置建好，业务只挂 handler，见 §8.7
 
 	topic := messaging.NewTopicMapping("orders", "orders")
 	sender := broker.NewSender(topic.Physical())
@@ -748,7 +748,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 `contrib/messaging/kafka` 配置/装配哨兵（3 个，保留）：`ErrNoBrokers`、`ErrTopicRequired`、`ErrGroupRequired`。
 
-`contrib/messaging/kafka/starter` 不导出哨兵：装配期与取用时的错误都是带上下文的普通 error，前缀 `kafkastarter: `，出错的端点带逻辑名（`kafkastarter: endpoint "orders": brokers are required`、`kafkastarter: topic "nope" is not configured (configured: orders)`）；它交给 `Subscriptions` 的错误（如 `ErrDuplicateSubscription`）经 `%w` 原样穿透。
+`contrib/messaging/kafka/start` 不导出哨兵：装配期与取用时的错误都是带上下文的普通 error，前缀 `kafkastart: `，出错的端点带逻辑名（`kafkastart: endpoint "orders": brokers are required`、`kafkastart: topic "nope" is not configured (configured: orders)`）；它交给 `Subscriptions` 的错误（如 `ErrDuplicateSubscription`）经 `%w` 原样穿透。
 
 ---
 

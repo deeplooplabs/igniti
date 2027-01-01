@@ -1,6 +1,6 @@
 // Package consumer 是订单上下文的入站适配器（事件消费）：把领域事件接到 Kafka 订阅上。
 //
-// 它只有 handler 本身。连接、订阅器与消费 unit 归 contrib/messaging/kafka/starter（按
+// 它只有 handler 本身。连接、订阅器与消费 unit 归 contrib/messaging/kafka/start（按
 // orbit.messaging.kafka 配置代建）；重试、并发、排空窗口与死信去向是订阅的处理语义，
 // 写在该端点的 consumer 配置块里。本包在构造时把 handler 挂到 starter 的产物上——
 // 这一步必须在 start.New 之后、Run 之前完成，消费 unit 启动时会核对一个不缺。
@@ -16,7 +16,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/orderapp"
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
-	kafkastarter "github.com/deeplooplabs/orbit/contrib/messaging/kafka/starter"
+	kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"
 )
 
 // DeadLetterTopic 是 order.created 的死信逻辑名：处理失败且重试耗尽的消息发到这里。
@@ -33,8 +33,8 @@ type Handlers struct{}
 
 // New 把本服务的全部 handler 挂到 Kafka starter 的产物上。逻辑名没有配置、那个端点没有 consumer 块
 // 都在这里报错。先挂上的不用回滚：订阅器归 starter 所有，装配失败时随集群连接一起回滚。
-func New(k *kafkastarter.Kafka, orders *orderapp.Service, logger *slog.Logger) (*Handlers, error) {
-	if err := kafkastarter.SubscribeTyped(k, order.CreatedEventName, OnCreated(orders, logger)); err != nil {
+func New(k *kafkastart.Kafka, orders *orderapp.Service, logger *slog.Logger) (*Handlers, error) {
+	if err := kafkastart.SubscribeTyped(k, order.CreatedEventName, OnCreated(orders, logger)); err != nil {
 		return nil, fmt.Errorf("consumer: subscribe %s: %w", order.CreatedEventName, err)
 	}
 	if err := k.Subscribe(DeadLetterTopic, OnDeadLetter(logger)); err != nil {

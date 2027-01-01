@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/orbit/contrib/web/starter
+module github.com/deeplooplabs/orbit/contrib/web/start
 
 go 1.25
 

@@ -1,4 +1,4 @@
-module github.com/deeplooplabs/orbit/contrib/sql/starter
+module github.com/deeplooplabs/orbit/contrib/sql/start
 
 go 1.25
 

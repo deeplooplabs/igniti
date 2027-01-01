@@ -5,8 +5,8 @@
 //
 //	type Orbit struct {
 //	    start.Config `yaml:",inline"` // logging / health / 四个关停预算
-//	    Data         `yaml:"data"`    // data.database   → contrib/sql/starter
-//	    Server       `yaml:"server"`  // server.http     → contrib/web/starter
+//	    Data         `yaml:"data"`    // data.database   → contrib/sql/start
+//	    Server       `yaml:"server"`  // server.http     → contrib/web/start
 //	    Ops          `yaml:"ops"`     // ops             → internal/ops（手写的 starter）
 //	}
 //
@@ -23,9 +23,9 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/kvdriver"
 	"github.com/deeplooplabs/orbit/_examples/start/internal/ops"
 	"github.com/deeplooplabs/orbit/contrib/config"
-	sqlstarter "github.com/deeplooplabs/orbit/contrib/sql/starter"
+	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 	"github.com/deeplooplabs/orbit/contrib/start"
-	webstarter "github.com/deeplooplabs/orbit/contrib/web/starter"
+	webstart "github.com/deeplooplabs/orbit/contrib/web/start"
 )
 
 // Config 是本服务的全部静态配置：整份交给 start.New，装配层在里面按类型找各个 starter 的配置段。
@@ -48,13 +48,13 @@ type Orbit struct {
 // Data 对应 orbit.data。
 type Data struct {
 	// Database 对应 orbit.data.database：键是库名，由应用自定，业务代码按它取库。
-	Database sqlstarter.Config `yaml:"database"`
+	Database sqlstart.Config `yaml:"database"`
 }
 
 // Server 对应 orbit.server。
 type Server struct {
 	// HTTP 对应 orbit.server.http。
-	HTTP webstarter.Config `yaml:"http"`
+	HTTP webstart.Config `yaml:"http"`
 }
 
 // Default 返回“clone 即跑”的默认配置，与 config.yaml 逐字段相同。用 Load 读取时它是合并的起点。
@@ -72,27 +72,27 @@ func Default() Config {
 			},
 			Data: Data{
 				// 两个库、同一个（示例自带的内存）驱动：主库读写，归档库只读兜底。
-				Database: sqlstarter.Config{
+				Database: sqlstart.Config{
 					kv.Main: {
 						Driver: kvdriver.Name,
 						DSN:    "start-example-main",
-						Pool:   sqlstarter.Pool{MaxOpenConns: 4, MaxIdleConns: 2},
+						Pool:   sqlstart.Pool{MaxOpenConns: 4, MaxIdleConns: 2},
 					},
 					kv.Archive: {
 						Driver: kvdriver.Name,
 						DSN:    "start-example-archive",
-						Pool:   sqlstarter.Pool{MaxOpenConns: 2},
+						Pool:   sqlstart.Pool{MaxOpenConns: 2},
 					},
 				},
 			},
 			Server: Server{
-				HTTP: webstarter.Config{
+				HTTP: webstart.Config{
 					Addr: "127.0.0.1:18085",
-					Middlewares: []webstarter.Middleware{
+					Middlewares: []webstart.Middleware{
 						{RequestID: true},
 						{AccessLog: true},
 						{Recover: true},
-						{MaxBody: &webstarter.MaxBodyConfig{Limit: 64 << 10}},
+						{MaxBody: &webstart.MaxBodyConfig{Limit: 64 << 10}},
 					},
 					ReadHeaderTimeout: 5 * time.Second,
 					IdleTimeout:       120 * time.Second,

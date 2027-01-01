@@ -1,4 +1,4 @@
-package kafkastarter
+package kafkastart
 
 import (
 	"errors"
@@ -110,7 +110,7 @@ func planConfig(cfg Config) (*plan, error) {
 			c = &clusterPlan{key: key, cfg: ep.Config, first: name}
 			byKey[key] = c
 		case !sameConnection(c.cfg, ep.Config):
-			return nil, fmt.Errorf("kafkastarter: endpoint %q: connection config differs from the other endpoints on brokers %v"+
+			return nil, fmt.Errorf("kafkastart: endpoint %q: connection config differs from the other endpoints on brokers %v"+
 				": endpoints sharing a cluster must share client_id, sasl, tls and dial_timeout", name, ep.Brokers)
 		}
 		e.cluster = c
@@ -133,9 +133,9 @@ func planConfig(cfg Config) (*plan, error) {
 		target, configured := cfg[dest]
 		switch {
 		case dest == name:
-			return nil, fmt.Errorf("kafkastarter: endpoint %q: dead_letter %q must not point at the endpoint itself", name, dest)
+			return nil, fmt.Errorf("kafkastart: endpoint %q: dead_letter %q must not point at the endpoint itself", name, dest)
 		case !configured || target.Producer == nil:
-			return nil, fmt.Errorf("kafkastarter: endpoint %q: dead_letter %q is not a producer endpoint: it must name an endpoint that has a producer section",
+			return nil, fmt.Errorf("kafkastart: endpoint %q: dead_letter %q is not a producer endpoint: it must name an endpoint that has a producer section",
 				name, dest)
 		}
 	}
@@ -146,10 +146,10 @@ func planConfig(cfg Config) (*plan, error) {
 // 在 NewSender / NewReceiver 时报错（两件事都不建连接，晚一步校验没有代价）。
 func planEndpoint(name string, ep Endpoint) (endpoint, error) {
 	at := func(format string, args ...any) error {
-		return fmt.Errorf("kafkastarter: endpoint %q: %s", name, fmt.Sprintf(format, args...))
+		return fmt.Errorf("kafkastart: endpoint %q: %s", name, fmt.Sprintf(format, args...))
 	}
 	if name == "" {
-		return endpoint{}, errors.New("kafkastarter: endpoint name must not be empty")
+		return endpoint{}, errors.New("kafkastart: endpoint name must not be empty")
 	}
 	switch {
 	case len(ep.Brokers) == 0:
