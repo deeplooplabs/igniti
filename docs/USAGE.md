@@ -20,7 +20,7 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 Other integrations are optional modules. Each nested module is released independently; pin it using its own version. See the [module overview](../README.md#modules) and each package's API reference on [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/orbit).
 
 ```bash
-go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the starter contract
+go get github.com/deeplooplabs/orbit/contrib/start@latest        # assembly layer: Bootstrap and the provider container
 go get github.com/deeplooplabs/orbit/contrib/web/start@latest  # HTTP server, probes, and middleware from server.http
 go get github.com/deeplooplabs/orbit/contrib/sql/start@latest  # named database pools from data.database
 go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/start@latest  # Kafka producers and consumers from messaging.kafka
@@ -138,7 +138,7 @@ func run(
 
 `web.Chain` applies the first middleware as the outermost layer. Do not wrap streaming, SSE, or WebSocket handlers with `web.Timeout`; that helper buffers the response. The `defer` on the listener is only a fallback for early returns; during normal operation the HTTP unit shuts the server down.
 
-This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`clean-arch` example](../_examples/clean-arch/README.md) shows that layout end to end: [Wire](https://github.com/google/wire) builds the dependency graph, and the assembly layer (`contrib/start`) builds the logger, the checks, the units, and the shutdown hooks from the configuration, so the composition point only assembles and runs.
+This fragment is the composition point of a small service. As a service grows, keep business rules and use cases in packages that import neither `orbit` nor the drivers, implement the ports they declare in adapters, and leave all wiring to one composition root. The [`clean-arch` example](../_examples/clean-arch/README.md) shows that layout end to end: the provider container in `contrib/start` wires the dependency graph — the logger, the checks, the units, and the shutdown hooks all come from the configuration, and adapters declare only ordinary constructors — so the composition point only registers providers and runs.
 
 ### Health and probes
 
@@ -149,36 +149,36 @@ Register checks explicitly with `Health.Register`, then pass the same registry t
 
 Keep liveness independent of downstream dependencies so a dependency outage does not cause a restart loop. If not using `net/http`, call `Health.State`, `Health.Check`, or `Health.Report` from the transport-specific probe.
 
-### Let starters assemble the service
+### Let the container assemble the service
 
-The fragment above stays the canonical composition point. When the same skeleton — building the logger and the health registry from configuration, choosing kernel options, ordering closers — repeats in every service, the optional assembly layer in `contrib/start` can take it over. It is opt-in: nothing is constructed or enabled unless the application asks for it.
+The fragment above stays the canonical composition point. When the same skeleton — building the logger and the health registry from configuration, choosing kernel options, ordering closers — repeats in every service, the optional assembly layer in `contrib/start` can take it over. It is opt-in: nothing is constructed or enabled unless the application asks for it. Its core is a **runtime provider container**: the application registers ordinary constructors with `start.Provide`, and `New` validates the whole dependency graph, then calls the providers in dependency order, injecting every parameter by type.
 
 ```go
-boot, abort, err := start.New(ctx, cfg, start.With( // cfg is the whole application config
-    sqlstart.Starter.With(sqlstart.WithHook(sqlLog)), // options go through the starter's own With
-    webstart.Starter,
+boot, abort, err := start.New(ctx, cfg, start.Provide( // cfg is the whole application config
+    ops.New,                                                 // a business component: its own provider
+    sqlstart.New,                                            // a starter: also an ordinary provider
+    start.Value([]sqlstart.Option{sqlstart.WithLogging()}), // options are a provider too
+    kv.New,                                                  // depends on *sqlstart.Databases
+    api.NewHandler,                                          // produces http.Handler: the root of the service
+    webstart.New,                                            // depends on http.Handler
 ))
 if err != nil {
     return err // a taken port or an unreachable database fails here; what was built is rolled back
 }
 defer abort() // rolls back what was built when Run is never reached
 
-store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger()) // business components stay ordinary constructors
-if err := boot.Attach(closeStore, err); err != nil {
-    return err
-}
-api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
-
+boot.Logger().Info("service starting", "http_addr", start.Resolve[*webstart.Server](boot).Addr())
 return boot.Run(opts...)
 ```
 
-- `start.New` takes the whole application config. It finds `start.Config` and the `Config` of every declared starter **by type** (each must appear exactly once in the config struct), builds the logger and the health registry from the `orbit.logging` and `orbit.health` sections, turns the configured shutdown budgets into kernel options, then enables the declared starters in order. Validation, listening, and startup pings happen inside `start.New`, so a taken port or an unreachable database fails at that line — and whatever was built before it is rolled back there, in reverse order.
-- Business components are still constructed and wired by hand, after the starters they depend on; take a starter's product with `Starter.Get(boot)`. Register their shutdown with `boot.Attach(closeStore, err)`, `boot.Cleanup`, or `boot.Closer`: everything registered this way shares one table with the starters' resources and runs in reverse registration order during the kernel's close stage, before the log flush.
-- A starter whose product the application completes belongs between `start.New` and `Run`. `kafkastart` builds the producers and consumers from `orbit.messaging.kafka`; the handlers go on afterwards, for example `kafkastart.SubscribeTyped(kafkastart.Starter.Get(boot), "order_events", handleOrderEvent)`. Every endpoint with a `consumer` block needs one before `Run`: the consumer unit fails at startup and names what is missing.
-- With [Wire](https://github.com/google/wire), the `Bootstrap` can be part of the dependency graph and starters ship a `Provide` function. Register the injector's cleanup with `boot.Cleanup(cleanup)` instead of deferring it, so it runs in the close stage rather than after `Run` returns.
+- `start.New` takes the whole application config plus the providers registered with `start.Provide`. The graph is validated **before anything is constructed**: duplicate products, missing dependencies, ambiguous interfaces, missing config sections, cycles — all reported up front, with the provider and the parameter in the error. Then the providers are called in dependency order; providers with nothing between them run in registration order.
+- Each parameter resolves by type, in order: another provider's product → a builtin (`context.Context`, `*start.Bootstrap`, `*slog.Logger`, `*slog.LevelVar`, `*orbit.Health`, `*orbit.Emitter`, `start.Config`) → an interface with exactly one implementer in the graph → a config section found by type. Variadic `...T` is injected when a `[]T` provider exists, else passed empty — that is how starter options arrive (`start.Value` wraps a value into a provider).
+- Validation, listening, and startup pings happen inside `start.New`, so a taken port or an unreachable database fails at that line — and whatever was built before it is rolled back there, in reverse order, the error prefixed with the provider name (`start: sql/start.New: sqlstart: database "main": ping: ...`).
+- Business components are providers too, declared as ordinary constructors; what they depend on is a parameter, and the container wires it. A constructor returning `(P, func(), error)` hands its cleanup to the container, which registers it in the same table as the starters' resources — both run in reverse registration order during the kernel's close stage, before the log flush.
+- Take a product by type with `start.Resolve[T](boot)` (it panics if nothing provides T — a wiring typo); `start.Lookup[T]` returns false instead. Registration happens only inside `New`; after it returns, the registration methods return `ErrSealed`.
+- `kafkastart` subscriptions hang off an action function that depends on `*Kafka` (registered with `Provide`, the container calls it after the starter), or off calling `Subscribe`/`SubscribeTyped` yourself between `New` and `Run`. Every endpoint with a `consumer` block needs a handler before `Run`: the consumer unit fails at startup and names what is missing.
 
-For a single-unit worker or an unusual composition, plain `orbit.Run` is smaller. The contracts, the close order, and the Wire layout are specified in [core design](DESIGN.md) §16; [`_examples/start`](../_examples/start/README.md) runs the same service in both forms, side by side with the manual composition in the [web example](../_examples/web/README.md).
-
+For a single-unit worker or an unusual composition, plain `orbit.Run` is smaller. The contracts, the close order, and the container rules are specified in [core design](DESIGN.md) §16; [`_examples/start`](../_examples/start/README.md) assembles the same service on the container, side by side with the manual composition in the [web example](../_examples/web/README.md).
 ## 5. Call downstream services with standard clients
 
 The client packages keep standard library shapes: `contrib/web/client` returns a plain `*http.Client`, and `contrib/grpc/client` provides a unary interceptor for `grpc.NewClient`. Neither owns connection lifecycles — close idle HTTP connections or the `*grpc.ClientConn` yourself (a unit-owned client can `defer` inside `Up`; long-lived handles can be registered with `orbit.WithClosers`).
@@ -262,6 +262,6 @@ Use `orbittest.Logger(t)` for test-scoped logs and `orbittest.RecordLifecycle(em
 - Read [core design](DESIGN.md) for precise lifecycle and cancellation contracts.
 - Read [configuration](CONFIG.md) for `contrib/config`.
 - Read [messaging](MESSAGING.md) for publisher, subscription, retry, and Kafka patterns.
-- See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka on the assembly layer, with Wire building the dependency graph.
-- See the [start example](../_examples/start/README.md) for the same service assembled by hand and with starters plus Wire.
+- See the [clean-arch example](../_examples/clean-arch/README.md) for a golden-path service that layers HTTP, PostgreSQL, and Kafka on the assembly layer, with the container wiring the whole dependency graph.
+- See the [start example](../_examples/start/README.md) for the same service assembled by hand and on the container.
 - Read [contributing and development](../CONTRIBUTING.md) before changing this repository.

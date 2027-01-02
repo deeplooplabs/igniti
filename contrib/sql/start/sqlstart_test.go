@@ -24,7 +24,7 @@ import (
 
 // ---- 测试辅助 ----
 
-// stubDriver 是测试用的最小 database/sql 驱动：不存数据，只数建过、关过多少连接。
+// stubDriver 是测试用的最小 database/sql 驱动：不存数据（只数建过、关过多少连接）。
 // DSN 为 "down" 时连接失败，模拟数据库不可达。
 type stubDriver struct {
 	mu     sync.Mutex
@@ -119,31 +119,26 @@ func newBootstrap(t *testing.T, ctx context.Context, cfg any, opts ...start.Opti
 	return boot
 }
 
-// newBoot 建一个还没启用任何 starter 的 Bootstrap。
-func newBoot(t *testing.T, ctx context.Context) *start.Bootstrap {
-	t.Helper()
-	return newBootstrap(t, ctx, appConfig{})
+// starterProviders 把 starter 连同它的选项拼成一组 provider；unit 之类的登记交给 extra。
+func starterProviders(opts []sqlstart.Option, extra ...any) []any {
+	return append([]any{sqlstart.New, start.Value(opts)}, extra...)
 }
 
-// customized 把带 opts 的 starter 声明出来。
-func customized(opts ...sqlstart.Option) *start.Starter[sqlstart.Config, *sqlstart.Databases] {
-	return start.WithOptions(sqlstart.Starter, opts...)
-}
-
-// use 建一个 Bootstrap 并启用数据库 starter（带上 opts），启用必须成功。
+// use 建一个 Bootstrap 并装配数据库 starter（带上 opts），装配必须成功。
 func use(t *testing.T, ctx context.Context, cfg sqlstart.Config, opts ...sqlstart.Option) (*start.Bootstrap, *sqlstart.Databases) {
 	t.Helper()
-	boot := newBootstrap(t, ctx, appConfig{Databases: cfg}, start.With(customized(opts...)))
-	return boot, sqlstart.Starter.Get(boot)
+	boot := newBootstrap(t, ctx, appConfig{Databases: cfg}, start.Provide(starterProviders(opts)...))
+	return boot, start.Resolve[*sqlstart.Databases](boot)
 }
 
-// ---- 声明与配置段 ----
-
-func TestStarter_Name(t *testing.T) {
-	if got, want := sqlstart.Starter.Name(), "sql"; got != want {
-		t.Errorf("Name() = %q, want %q", got, want)
-	}
+// useWith 在 use 的基础上再登记几个 provider（比如 unit），并返回产物。
+func useWith(t *testing.T, ctx context.Context, cfg sqlstart.Config, extra ...any) (*start.Bootstrap, *sqlstart.Databases) {
+	t.Helper()
+	boot := newBootstrap(t, ctx, appConfig{Databases: cfg}, start.Provide(starterProviders(nil, extra...)...))
+	return boot, start.Resolve[*sqlstart.Databases](boot)
 }
+
+// ---- 配置段 ----
 
 // 配置段按类型找：放在配置的哪一层都行，应用不必指出它在哪。
 func TestDatabases_SectionIsFoundByType(t *testing.T) {
@@ -158,16 +153,18 @@ func TestDatabases_SectionIsFoundByType(t *testing.T) {
 	}{}
 	cfg.Orbit.Data.Database = sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}
 
-	boot := newBootstrap(t, context.Background(), cfg, start.With(sqlstart.Starter))
-	if got, want := sqlstart.Starter.Get(boot).Names(), []string{"main"}; !slices.Equal(got, want) {
+	boot := newBootstrap(t, context.Background(), cfg, start.Provide(sqlstart.New))
+	got, want := start.Resolve[*sqlstart.Databases](boot).Names(), []string{"main"}
+	if !slices.Equal(got, want) {
 		t.Errorf("Names() = %v, want %v", got, want)
 	}
 }
 
-// 声明了 starter 却没给它留配置段：构造任何东西之前就报错，并说明该怎么加。
+// 登记了 starter 却没给它留配置段：构造任何东西之前就报错，并说明该怎么加。
 func TestDatabases_SectionIsRequired(t *testing.T) {
-	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.With(sqlstart.Starter))
-	want := "start: sql: config has no section of type sqlstart.Config: add a field of that type to the config passed to start.New"
+	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.WithWriter(io.Discard), start.Provide(sqlstart.New))
+	want := "start: sql/start.New: parameter 1 (sqlstart.Config): no provider for it and no section of that type in the config:" +
+		" register a provider that returns it, or add a field of that type to the config passed to start.New"
 	if err == nil || err.Error() != want {
 		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
@@ -183,7 +180,8 @@ func TestDatabases_Build(t *testing.T) {
 	}
 	boot, dbs := use(t, context.Background(), cfg)
 
-	if got, want := dbs.Names(), []string{"main", "readonly"}; !slices.Equal(got, want) {
+	got, want := dbs.Names(), []string{"main", "readonly"}
+	if !slices.Equal(got, want) {
 		t.Errorf("Names() = %v, want %v（按字典序）", got, want)
 	}
 
@@ -204,7 +202,8 @@ func TestDatabases_Build(t *testing.T) {
 	}
 
 	// 启动期 Ping 过：两个库都建过连接。
-	if opened, _ := drv.counts(); opened < 2 {
+	opened, _ := drv.counts()
+	if opened < 2 {
 		t.Errorf("建立的连接 = %d, want 至少 2（每个库 Ping 过一次）", opened)
 	}
 
@@ -219,13 +218,14 @@ func TestDatabases_ClosedAfterRun(t *testing.T) {
 	name, drv := newStub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	boot, dbs := use(t, ctx, sqlstart.Config{"main": {Driver: name, DSN: "file:main"}})
-	if err := boot.Unit("tick", orbit.UnitFunc(func(context.Context) error { return nil })); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
+	boot, dbs := useWith(t, ctx, sqlstart.Config{"main": {Driver: name, DSN: "file:main"}},
+		func(b *start.Bootstrap) error {
+			return b.Unit("tick", orbit.UnitFunc(func(context.Context) error { return nil }))
+		})
 
 	// unit 自然结束 → Run 走完整关停 → 返回时连接池已经关了。
-	if err := boot.Run(); err != nil {
+	err := boot.Run()
+	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	db, err := dbs.Get("main")
@@ -233,9 +233,10 @@ func TestDatabases_ClosedAfterRun(t *testing.T) {
 		t.Fatalf("Run 之后 Get(main) = %v", err)
 	}
 	if err := db.PingContext(context.Background()); err == nil {
-		t.Error("Run 返回后连接池仍然可用，want 已关闭")
+		t.Error("Run 返回后连接池仍然可用。want 已关闭")
 	}
-	if opened, closed := drv.counts(); opened == 0 || opened != closed {
+	opened, closed := drv.counts()
+	if opened == 0 || opened != closed {
 		t.Errorf("连接 建立 %d / 关闭 %d, want 建过的全部关闭", opened, closed)
 	}
 }
@@ -250,7 +251,8 @@ func TestDatabases_EmptyConfig(t *testing.T) {
 			t.Errorf("健康检查 %d 项, want 0", got)
 		}
 		_, err := dbs.Get("main")
-		if want := `sqlstart: database "main" is not configured (configured: none)`; err == nil || err.Error() != want {
+		want := `sqlstart: database "main" is not configured (configured: none)`
+		if err == nil || err.Error() != want {
 			t.Errorf("Get(main) = %v\nwant %s", err, want)
 		}
 	}
@@ -262,17 +264,21 @@ func TestDatabases_Get(t *testing.T) {
 	name, _ := newStub(t)
 	_, dbs := use(t, context.Background(), sqlstart.Config{"main": {Driver: name, DSN: "file:main"}})
 
-	if db, err := dbs.Get("main"); db == nil || err != nil {
+	db, err := dbs.Get("main")
+	if db == nil || err != nil {
 		t.Errorf("Get(main) = %v, %v, want 连接池", db, err)
 	}
-	if db, err := dbs.Get("replica"); db != nil || err == nil || err.Error() != `sqlstart: database "replica" is not configured (configured: main)` {
+	db, err = dbs.Get("replica")
+	if db != nil || err == nil || err.Error() != `sqlstart: database "replica" is not configured (configured: main)` {
 		t.Errorf("Get(replica) = %v, %v", db, err)
 	}
 
-	// 没经过 Build 的零值产物：取库报错，而不是给出一个 nil 池。
+	// 没经过 New 的零值产物：取库报错，而不是给出一个 nil 池。
 	var zero sqlstart.Databases
-	if db, err := zero.Get("main"); db != nil || err == nil || err.Error() != "sqlstart: databases are not built: take them from sqlstart.Starter (Get) or Provide" {
-		t.Errorf("没启用时 Get(main) = %v, %v", db, err)
+	db, err = zero.Get("main")
+	want := "sqlstart: databases are not built: take *Databases from the container (sqlstart.New)"
+	if db != nil || err == nil || err.Error() != want {
+		t.Errorf("没装配时 Get(main) = %v, %v", db, err)
 	}
 }
 
@@ -288,22 +294,22 @@ func TestDatabases_InvalidConfig(t *testing.T) {
 		{
 			name: "driver 未填",
 			cfg:  sqlstart.Config{"main": {DSN: "file:main"}},
-			want: `start: sql: sqlstart: database "main": sql: driver is required`,
+			want: `start: sql/start.New: sqlstart: database "main": sql: driver is required`,
 		},
 		{
 			name: "dsn 未填",
 			cfg:  sqlstart.Config{"main": {Driver: "x"}},
-			want: `start: sql: sqlstart: database "main": sql: dsn is required`,
+			want: `start: sql/start.New: sqlstart: database "main": sql: dsn is required`,
 		},
 		{
 			name: "连接池字段为负",
 			cfg:  sqlstart.Config{"main": {Driver: "x", DSN: "file:main", Pool: sqlstart.Pool{MaxOpenConns: -1}}},
-			want: `start: sql: sqlstart: database "main": sql: max_open_conns must not be negative, got -1`,
+			want: `start: sql/start.New: sqlstart: database "main": sql: max_open_conns must not be negative, got -1`,
 		},
 		{
 			name: "驱动没有注册",
 			cfg:  sqlstart.Config{"main": {Driver: badDriver, DSN: "file:main"}},
-			want: `start: sql: sqlstart: database "main": sql: unknown driver "` + badDriver + `" (forgotten import?)`,
+			want: `start: sql/start.New: sqlstart: database "main": sql: unknown driver "` + badDriver + `" (forgotten import?)`,
 		},
 	}
 	for _, c := range cases {
@@ -313,30 +319,24 @@ func TestDatabases_InvalidConfig(t *testing.T) {
 			cfg := maps.Clone(c.cfg)
 			cfg["zzz"] = sqlstart.Database{Driver: name, DSN: "file:zzz"}
 
-			// 经 start.With 声明：New 直接报错，不返回 Bootstrap。
-			_, _, err := start.New(context.Background(), appConfig{Databases: cfg}, start.With(sqlstart.Starter))
+			// New 直接报错，不返回 Bootstrap。
+			boot, abort, err := start.New(context.Background(), appConfig{Databases: cfg},
+				start.WithWriter(io.Discard), start.Provide(sqlstart.New))
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("start.New() = %v\nwant %s", err, c.want)
 			}
+			if boot != nil || abort != nil {
+				t.Errorf("start.New() = %v, cleanup 非 nil = %v, want nil, nil", boot, abort != nil)
+			}
 			if opened, _ := drv.counts(); opened != 0 {
 				t.Errorf("配置非法时打开了 %d 个连接, want 0（先校验全部配置）", opened)
-			}
-
-			// 经 Enable：失败即封口，Bootstrap 之后的启用都带着同一个原因。
-			boot := newBootstrap(t, context.Background(), appConfig{Databases: cfg})
-			if _, err := sqlstart.Starter.Enable(boot); err == nil || err.Error() != c.want {
-				t.Fatalf("Enable() = %v\nwant %s", err, c.want)
-			}
-			_, err = sqlstart.Starter.Enable(boot)
-			if !errors.Is(err, start.ErrSealed) || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("封口后 Enable() = %v, want 包裹 ErrSealed 与原因 %s", err, c.want)
 			}
 		})
 	}
 }
 
 func TestDatabases_PingFailure(t *testing.T) {
-	want := `start: sql: sqlstart: database "zzz": ping: stub: connection refused`
+	want := `start: sql/start.New: sqlstart: database "zzz": ping: stub: connection refused`
 	config := func(name string) sqlstart.Config {
 		return sqlstart.Config{
 			"aaa": {Driver: name, DSN: "file:aaa"}, // 排在前面：先打开、Ping 通过
@@ -344,34 +344,17 @@ func TestDatabases_PingFailure(t *testing.T) {
 		}
 	}
 
-	t.Run("声明在 start.With 里：New 报错并回滚", func(t *testing.T) {
+	t.Run("New 报错并回滚", func(t *testing.T) {
 		name, drv := newStub(t)
-		_, _, err := start.New(context.Background(), appConfig{Databases: config(name)}, start.With(sqlstart.Starter))
+		_, _, err := start.New(context.Background(), appConfig{Databases: config(name)},
+			start.WithWriter(io.Discard), start.Provide(sqlstart.New))
 		if err == nil || err.Error() != want {
 			t.Fatalf("start.New() = %v\nwant %s", err, want)
 		}
 		// aaa 的连接池已经打开了：New 返回之前就回滚完。
-		if opened, closed := drv.counts(); opened == 0 || opened != closed {
-			t.Errorf("New 返回后连接 建立 %d / 关闭 %d, want 建过的全部关闭", opened, closed)
-		}
-	})
-
-	t.Run("经 Enable：不回滚，等 Abort", func(t *testing.T) {
-		name, drv := newStub(t)
-		boot := newBootstrap(t, context.Background(), appConfig{Databases: config(name)})
-		if _, err := sqlstart.Starter.Enable(boot); err == nil || err.Error() != want {
-			t.Fatalf("Enable() = %v\nwant %s", err, want)
-		}
-		// Enable 不回滚：aaa 的连接池还开着，等 Abort。
 		opened, closed := drv.counts()
-		if opened == 0 || closed != 0 {
-			t.Fatalf("Enable 失败后连接 建立 %d / 关闭 %d, want 建过且都还开着", opened, closed)
-		}
-		if err := boot.Abort(); err != nil {
-			t.Fatalf("Abort() = %v", err)
-		}
-		if opened, closed := drv.counts(); opened != closed {
-			t.Errorf("Abort 之后连接 建立 %d / 关闭 %d, want 全部关闭", opened, closed)
+		if opened == 0 || opened != closed {
+			t.Errorf("New 返回后连接 建立 %d / 关闭 %d, want 建过的全部关闭", opened, closed)
 		}
 	})
 }
@@ -383,8 +366,9 @@ func TestDatabases_WithoutPing(t *testing.T) {
 		sqlstart.WithoutPing(),
 	)
 
-	// 关掉 Ping：连不上的库也能启用，连通性交给健康检查。
-	if opened, _ := drv.counts(); opened != 0 {
+	// 关掉 Ping：连不上的库也能装配，连通性交给健康检查。
+	opened, _ := drv.counts()
+	if opened != 0 {
 		t.Errorf("建立的连接 = %d, want 0（没有 Ping）", opened)
 	}
 	if err := boot.Health().Report(context.Background())["db.main"]; err == nil {
@@ -396,16 +380,21 @@ func TestDatabases_WithoutPing(t *testing.T) {
 }
 
 // 装配到一半 ctx 被取消：Build 里剩下的 Ping 立刻以取消结束，不会继续等。
+// 取消发生在一个排在 sqlstart.New 之前的 provider 里（ctx 取消本来也可能来自外部）。
 func TestDatabases_CancelledContext(t *testing.T) {
 	name, _ := newStub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	boot := newBootstrap(t, ctx, appConfig{Databases: sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}})
-	cancel()
-	_, err := sqlstart.Starter.Enable(boot)
-	want := `start: sql: sqlstart: database "main": ping: context canceled`
+	_, _, err := start.New(ctx,
+		appConfig{Databases: sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}},
+		start.WithWriter(io.Discard),
+		start.Provide(
+			func() { cancel() }, // 没有依赖、排在前面的 provider 先跑
+			sqlstart.New,
+		))
+	want := `start: sql/start.New: sqlstart: database "main": ping: context canceled`
 	if err == nil || err.Error() != want {
-		t.Errorf("Enable() = %v\nwant %s", err, want)
+		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
 }
 
@@ -453,7 +442,7 @@ func TestDatabases_WithHook(t *testing.T) {
 
 // ---- 日志钩子 ----
 
-// loggingBoot 启用数据库 starter，带上 opts，日志器开到 debug 并写进返回的缓冲区。
+// loggingBoot 装配数据库 starter，带上 opts，日志器开到 debug 并写进返回的缓冲区。
 func loggingBoot(t *testing.T, cfg sqlstart.Config, opts ...sqlstart.Option) (*sqlstart.Databases, *bytes.Buffer) {
 	t.Helper()
 	logs := &bytes.Buffer{}
@@ -461,8 +450,8 @@ func loggingBoot(t *testing.T, cfg sqlstart.Config, opts ...sqlstart.Option) (*s
 		Config:    start.Config{Logging: start.LoggingConfig{Level: "debug"}},
 		Databases: cfg,
 	}
-	boot := newBootstrap(t, context.Background(), app, start.WithWriter(logs), start.With(customized(opts...)))
-	return sqlstart.Starter.Get(boot), logs
+	boot := newBootstrap(t, context.Background(), app, start.WithWriter(logs), start.Provide(starterProviders(opts)...))
+	return start.Resolve[*sqlstart.Databases](boot), logs
 }
 
 // WithLogging 用装配层的日志器给每个库接上 contrib/sql 的日志钩子。
@@ -532,14 +521,17 @@ func TestDatabases_WithLoggingIsOutermost(t *testing.T) {
 	}
 }
 
-// 构造日志钩子出的错归到 starter 名下，并且不留半开的连接池。
+// 构造日志钩子出的错归到 provider 名下，并且不留半开的连接池。
 func TestDatabases_LoggingErrorIsReported(t *testing.T) {
 	name, drv := newStub(t)
 	_, _, err := start.New(context.Background(),
 		appConfig{Databases: sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}},
-		start.With(customized(sqlstart.WithLogging(orbitsql.WithSlowThreshold(-time.Second)))),
+		start.WithWriter(io.Discard),
+		start.Provide(starterProviders([]sqlstart.Option{
+			sqlstart.WithLogging(orbitsql.WithSlowThreshold(-time.Second)),
+		})...),
 	)
-	want := "start: sql: sqlstart: logging: sql: logging slow threshold must not be negative, got -1s"
+	want := "start: sql/start.New: sqlstart: logging: sql: logging slow threshold must not be negative, got -1s"
 	if err == nil || err.Error() != want {
 		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
@@ -548,54 +540,25 @@ func TestDatabases_LoggingErrorIsReported(t *testing.T) {
 	}
 }
 
-// ---- Wire provider ----
+// ---- 业务构造函数从容器拿到它 ----
 
-func TestProvide(t *testing.T) {
+// 依赖 *Databases 的业务构造函数照常排在 starter 之后构造：参数由容器注入。
+func TestNew_WiresIntoBusinessProviders(t *testing.T) {
 	name, _ := newStub(t)
 	cfg := sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}
-
-	boot := newBootstrap(t, context.Background(), appConfig{Databases: cfg})
-	dbs, err := sqlstart.Provide(boot)
-	if err != nil {
-		t.Fatalf("Provide() = %v", err)
-	}
-	if got, want := dbs.Names(), []string{"main"}; !slices.Equal(got, want) {
-		t.Errorf("Names() = %v, want %v", got, want)
-	}
-	if _, err := dbs.Get("main"); err != nil {
-		t.Errorf("Get(main) = %v", err)
-	}
-	// Provide 产出的就是 starter 的产物：Get 取到的是同一个。
-	if got := sqlstart.Starter.Get(boot); got != dbs {
-		t.Errorf("Get(boot) = %p, want Provide 产出的 %p", got, dbs)
-	}
-}
-
-// 声明在 start.With 里的 starter 再经 Provide 投影成产物：不带定制，幂等，返回同一个。
-func TestProvide_AfterDeclarationIsIdempotent(t *testing.T) {
-	name, _ := newStub(t)
-	cfg := sqlstart.Config{"main": {Driver: name, DSN: "file:main"}}
-
-	boot := newBootstrap(t, context.Background(), appConfig{Databases: cfg}, start.With(sqlstart.Starter))
-	dbs, err := sqlstart.Provide(boot)
-	if err != nil {
-		t.Fatalf("Provide() = %v", err)
-	}
-	if got := sqlstart.Starter.Get(boot); got != dbs {
-		t.Errorf("Provide() = %p, want 已启用的产物 %p", dbs, got)
-	}
-}
-
-func TestProvide_OnSealedBootstrap(t *testing.T) {
-	boot := newBoot(t, context.Background())
-	if err := boot.Abort(); err != nil {
-		t.Fatalf("Abort() = %v", err)
-	}
-	dbs, err := sqlstart.Provide(boot)
-	if dbs != nil {
-		t.Errorf("Provide() = %v, want nil", dbs)
-	}
-	if !errors.Is(err, start.ErrSealed) || err.Error() != "start: bootstrap is sealed: aborted" {
-		t.Errorf("Provide() = %v, want start: bootstrap is sealed: aborted", err)
+	type repo struct{ db *sql.DB }
+	boot := newBootstrap(t, context.Background(), appConfig{Databases: cfg}, start.Provide(
+		sqlstart.New,
+		func(dbs *sqlstart.Databases) (*repo, error) {
+			db, err := dbs.Get("main")
+			if err != nil {
+				return nil, err
+			}
+			return &repo{db: db}, nil
+		},
+	))
+	r := start.Resolve[*repo](boot)
+	if r.db == nil {
+		t.Error("业务构造函数拿到的连接池 = nil")
 	}
 }

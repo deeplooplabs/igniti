@@ -1,8 +1,8 @@
 // Package orderapp 是订单上下文的应用层：用例编排领域对象与仓储端口。
 //
-// 应用层只依赖领域层，不认识 HTTP、Kafka、SQL，也不依赖任何框架（包括 Wire）：
-// 入站适配器（interfaces/*）调用它，仓储端口由基础设施层实现。依赖注入发生在组合根
-// （模块根目录的 wire.go），这里的构造函数就是普通函数。
+// 应用层只依赖领域层，不认识 HTTP、Kafka、SQL，也不依赖任何框架（包括 orbit）：入站适配器
+// （interfaces/*）调用它，仓储端口由基础设施层实现。依赖注入发生在组合根（模块根目录的
+// app.go）：构造函数登记进 start.Provide，参数由容器注入，这里的构造函数就是普通函数。
 package orderapp
 
 import (

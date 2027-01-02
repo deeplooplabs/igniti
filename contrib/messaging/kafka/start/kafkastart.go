@@ -1,5 +1,5 @@
-// Package kafkastart 是 Kafka 的 starter：声明之后由装配层按 orbit.messaging.kafka 这一段配置
-// 建好集群连接、发布器与订阅器，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
+// Package kafkastart 是 Kafka 的 start 模块：一个普通 provider，由装配层按 orbit.messaging.kafka
+// 这一段配置建好集群连接、发布器与订阅器，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
 // 习惯上放在 orbit.messaging.kafka。它是一个以逻辑 topic 名为键的映射，名字由应用自定，
@@ -28,23 +28,28 @@
 //	      topic: prod-order-events-dlt
 //	      producer: {}
 //
-// 用法三步：声明 starter；在 start.New 之后、Run 之前给每个订阅端点挂 handler；发布时按逻辑名取发布器。
+// 用法三步：把 New 登记进 start.Provide（要选项就再登记一个 []Option 的 provider）；订阅 handler 挂在
+// 依赖 *Kafka 的动作函数里——容器把它排在 New 之后执行，Run 之前挂齐；发布时按逻辑名取发布器。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.Provide(
+//	    kafkastart.New,
+//	    start.Value([]kafkastart.Option{kafkastart.WithLogging()}),
+//	    func(k *kafkastart.Kafka) error {
+//	        return kafkastart.SubscribeTyped(k, "order_events", handleOrderEvent)
+//	    },
+//	))
 //	if err != nil {
 //	    return err // 配置写错、Kafka 连不上都在这里报，不会拖到第一次发布
 //	}
 //	defer abort()
-//	k := kafkastart.Starter.Get(boot)
-//	err = kafkastart.SubscribeTyped(k, "order_events", handleOrderEvent)
-//	publisher, err := k.Publisher("orders")
-//	err = boot.Run()
+//	publisher, err := start.Resolve[*kafkastart.Kafka](boot).Publisher("orders")
+//	return boot.Run()
 //
-// handler 要在 Run 之前挂齐：配置成 consumer 的端点只要有一个没有 handler，消费 unit 启动即失败——
-// 配了订阅却没人处理，多半是漏写了。
+// 挂 handler 的窗口是 Build 之后、Run 之前：依赖 *Kafka 的动作函数，或 New 返回之后自己调 Subscribe。
+// 配置成 consumer 的端点只要有一个没有 handler，消费 unit 启动即失败——配了订阅却没人处理，
+// 多半是漏写了。
 //
-// Google Wire：Provide 同时是 provider，产出 *Kafka；Publishers 是投影 provider，产出
-// *messaging.Publishers，给只要发布器的业务构造函数用。订阅型适配器在自己的 provider 里调 Subscribe。
+// 业务构造函数直接把 *Kafka 声明成参数：容器按依赖关系排在 New 之后调用它。
 //
 // Build 按逻辑名排序（映射的迭代顺序不确定，排序让日志与报错可复现）做五件事：先校验全部配置，
 // 再按 brokers 归并出集群、逐个打开并登记关闭，然后 Ping 一遍，接着建发布器与订阅器，
@@ -87,11 +92,24 @@ const pingTimeout = 10 * time.Second
 // defaultShutdownTimeout 与 orbit.WithShutdownTimeout 的默认值一致：shutdown_timeout 未设置时按它核对预算。
 const defaultShutdownTimeout = 10 * time.Second
 
-// Starter 是 Kafka starter 的声明：名字是 kafka，配置段是应用配置里类型为 Config 的字段，产物是 *Kafka。
-// 传给 start.With 声明它；要产物时用 Starter.Get。
-var Starter = start.NewStarter("kafka", newKafka, (*Kafka).Build)
+// New 是 Kafka starter 的 provider：配置段 + Bootstrap（+ 选项）→ 建好的 *Kafka。
+// 登记进 start.Provide；选项经一个 []Option 的 provider 注入（见 start.Value 的文档）。
+// 装配层按依赖关系排在依赖它的业务构造函数之前调用它。
+func New(cfg Config, b *start.Bootstrap, opts ...Option) (*Kafka, error) {
+	k := newKafka(cfg)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(k)
+		}
+	}
+	if err := k.Build(b.Context(), b); err != nil {
+		return nil, err
+	}
+	return k, nil
+}
 
-// Option 定制 starter 的产物，在 Build 之前作用在 *Kafka 上：经 Starter.With 带上。
+// Option 定制 starter 的产物，在 Build 之前作用在 *Kafka 上：
+// 经一个 []Option 的 provider 注入（start.Value([]kafkastart.Option{...})）。
 type Option func(*Kafka)
 
 // WithoutPing 关闭启动期 Ping。Kafka 在启动时未必可达时用它；健康检查照样登记，
@@ -167,8 +185,8 @@ func WithReceiverCloseTimeout(d time.Duration) Option {
 	}
 }
 
-// Kafka 是 starter 的产物：Build 之后用 Publisher 按逻辑名取发布器、用 Subscribe 给订阅端点挂 handler。
-// 它是 starter 的产物，经 Starter.Get（或 Provide）拿到，不要自己构造。
+// Kafka 是 Kafka start 模块的产物：Build 之后用 Publisher 按逻辑名取发布器、用 Subscribe 给订阅
+// 端点挂 handler。它是 kafkastart.New 的产物，经 start.Resolve 取，不要自己构造。
 type Kafka struct {
 	cfg Config
 
@@ -193,7 +211,7 @@ type Kafka struct {
 	subscribed map[string]struct{}      // 挂过 handler 的逻辑名
 }
 
-// newKafka 是 starter 的构造函数：只存配置，不连接、不校验（两件事都在 Build 里）。
+// newKafka 是构造函数：只存配置，不连接、不校验（两件事都在 Build 里）。
 func newKafka(cfg Config) *Kafka {
 	return &Kafka{
 		cfg:          maps.Clone(cfg),
@@ -204,8 +222,8 @@ func newKafka(cfg Config) *Kafka {
 	}
 }
 
-// Build 是 starter 的装配步骤：校验全部配置 → 打开集群并登记关闭 → Ping → 建发布器与订阅器
-// → 登记消费 unit 与健康检查。配置非法、Kafka 连不上都在这里同步报错，由装配层原样归到 starter 名下。
+// Build 是装配步骤：校验全部配置 → 打开集群并登记关闭 → Ping → 建发布器与订阅器
+// → 登记消费 unit 与健康检查。配置非法、Kafka 连不上都在这里同步报错，由装配层原样归到 provider 名下。
 func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 	// 先校验全部配置：任何一个端点写错都不打开连接，不留半开的资源。
 	p, err := planConfig(k.cfg)
@@ -380,7 +398,7 @@ func (k *Kafka) errorHandlerFor(p *plan) messaging.ErrorHandler {
 	}
 }
 
-// Publisher 按逻辑名取发布器。名字没有配置、那个端点没有 producer、或 starter 还没启用时返回错误。
+// Publisher 按逻辑名取发布器。名字没有配置、那个端点没有 producer、或还没经过 New 时返回错误。
 func (k *Kafka) Publisher(logical string) (*messaging.Publisher, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -398,7 +416,7 @@ func (k *Kafka) Publisher(logical string) (*messaging.Publisher, error) {
 }
 
 // Publishers 返回全部发布器的集合，业务代码可以直接用它做跨 topic 的批量发布。
-// 没有任何端点配 producer 时返回 nil。
+// 没有任何端点配 producer、或还没经过 New 时返回 nil。
 func (k *Kafka) Publishers() *messaging.Publishers {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -413,7 +431,8 @@ func (k *Kafka) Names() []string {
 	return slices.Sorted(maps.Keys(k.cfg))
 }
 
-// Subscribe 给一个配置了 consumer 的逻辑 topic 挂上 handler，只能在 start.New 之后、Run 之前调用。
+// Subscribe 给一个配置了 consumer 的逻辑 topic 挂上 handler，只能在 Build 之后、Run 之前调用：
+// 依赖 *Kafka 的动作函数里，或 New 返回之后。
 //
 // consumer 块推出的选项（concurrency、ordering、ack_mode、inflight_timeout、buffer、retry）先作用，
 // opts 排在它们之后，可以覆盖。每个逻辑 topic 只能挂一次（contrib/messaging 的规定）。
@@ -463,7 +482,7 @@ func (k *Kafka) missingHandlers() []string {
 }
 
 // errNotBuilt 是产物还没经过 Build 时每个取用方法返回的错误。
-var errNotBuilt = errors.New("kafkastart: kafka is not built: take it from kafkastart.Starter (Get) or Provide")
+var errNotBuilt = errors.New("kafkastart: kafka is not built: take *Kafka from the container (kafkastart.New)")
 
 // consumerUnit 把订阅器交给 Run 并发启动。
 type consumerUnit struct{ k *Kafka }
@@ -524,19 +543,6 @@ func warnShutdownBudget(logger *slog.Logger, shutdownTimeout, inflight, closeTim
 			"need", need,
 			"hint", "raise orbit.shutdown_timeout or lower consumer.inflight_timeout")
 	}
-}
-
-// Provide 是 Wire 的 provider：启用 starter，产出 *Kafka 供业务构造函数按名字取发布器、挂订阅。
-// 要选项（日志中间件、编码器、错误处理）时，声明在 start.With 里、由 Get 取产物；
-// 或照它的样子写一个自己的 provider。
-func Provide(b *start.Bootstrap) (*Kafka, error) {
-	return Starter.Enable(b)
-}
-
-// Publishers 是 Wire 的投影 provider：从 Bootstrap 取发布器集合，供只要发布功能的业务构造函数使用。
-// 没有任何端点配 producer、或 starter 还没启用时返回 nil。
-func Publishers(b *start.Bootstrap) *messaging.Publishers {
-	return Starter.Get(b).Publishers()
 }
 
 // brokerCloser 关掉集群连接，连同它派生的、还活着的句柄。它跑在全部 unit 停止之后，

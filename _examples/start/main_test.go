@@ -6,7 +6,7 @@ import (
 	"github.com/deeplooplabs/orbit/_examples/start/internal/exampletest"
 )
 
-// 两个装配点跑同一组端到端场景（场景在 exampletest 里）：手工装配的行为就是 Wire 装配的基准。
+// 装配点（run）的端到端场景：场景在 exampletest 里，组件测试也跑同一份。
 
 // 主场景：启用 starter、拼业务组件、Run，走一遍接口，再优雅关停并核对收尾顺序。
 func TestRunServesEndToEnd(t *testing.T) { exampletest.ServesEndToEnd(t, run) }

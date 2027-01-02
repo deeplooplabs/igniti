@@ -1,11 +1,11 @@
-// Package start 提供 orbit 的装配层：应用加载好配置、声明要用哪些 starter，剩下的都由它来做——
-// 按配置建日志、健康注册表与事件作用域，给每个 starter 找到它的配置段并构造它，收尾时按逆序关掉
-// 建好的一切。组织方式与 Spring Boot starter 同构，启用是显式声明的：没有 import 即生效。
+// Package start 提供 orbit 的装配层：应用加载好配置、登记一组 provider（starter 与业务组件的普通
+// 构造函数），剩下的都由它来做——按配置建日志、健康注册表与事件作用域，按依赖关系算出调用顺序，把每个
+// 参数注入进去逐个调用，收尾时按逆序关掉建好的一切。
 //
 // 这一层以求开发者体验为先；orbit 内核仍然尽可能显式，两者互不影响。
 //
-// 配置：结构体就是配置文件的形状。应用把 start.Config 内嵌进自己的 orbit 段，用到的每个 starter 的
-// Config 各占一个字段，仍由 contrib/config 加载（严格解码、环境变量覆盖都不变）：
+// 配置：结构体就是配置文件的形状。应用把 start.Config 内嵌进自己的 orbit 段，starter 与业务组件的
+// 配置段各占一个字段，仍由 contrib/config 加载（严格解码、环境变量覆盖都不变）：
 //
 //	type Orbit struct {
 //	    start.Config         `yaml:",inline"` // logging / health / 四个关停预算
@@ -13,57 +13,58 @@
 //	    Data    DataConfig   `yaml:"data"`    // 里面有 Database sqlstart.Config
 //	}
 //
-// 装配：把整份配置交给 New，用 With 声明 starter。装配层按类型在配置里找到每个 starter 的 Config 段
-// （必须恰好一处），替应用构造它；业务代码要它的产物时用 Get 取：
+// 装配：把整份配置交给 New，用 Provide 登记 provider。New 先整体校验依赖图，再按依赖顺序调用它们；
+// 任何一个失败，已建好的资源在 New 里就逆序回滚完。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstart.Starter, webstart.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.Provide(
+//	    sqlstart.New,
+//	    webstart.New,
+//	    kv.New,
+//	    api.NewHandler,
+//	))
 //	if err != nil {
-//	    return err // 任一 starter 起不来：已建好的资源在 New 里就逆序回滚完了
+//	    return err // 图有错、端口冲突、数据库连不上：启动失败在这一行
 //	}
-//	defer abort() // 没走到 Run（或 Run 之前失败）时逆序回滚已建好的资源；Run 之后只负责最后一次日志刷出
-//	store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger())
-//	if err := boot.Attach(closeStore, err); err != nil {
-//	    return err
-//	}
-//	api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
+//	defer abort() // 没走到 Run 时逆序回滚；Run 之后只负责最后一次刷日志
 //	return boot.Run()
 //
-// 定制一个 starter（钩子、根 handler）用它自己的 With，传进去的是该 starter 包的 Option：
+// provider 的形状：func(依赖...) P、(P, error)、(P, func())、(P, func(), error)，以及只执行不产出的
+// func(依赖...) / func(依赖...) error。每个参数按顺序找来源：
 //
-//	start.With(sqlstart.Starter.With(sqlstart.WithLogging()), webstart.Starter)
+//   - 产出该类型的 provider；同类型只能有一个。
+//   - 内置对象：context.Context、*start.Bootstrap、*slog.Logger、*slog.LevelVar、*orbit.Health、
+//     *orbit.Emitter、start.Config。
+//   - 参数是接口、且图里恰好一个 provider 的产出可赋值给它。
+//   - 配置里按类型找到的那一段（结构体、映射、切片、指针类型；必须恰好一处）。
+//   - 都没有：报错，说明是哪个 provider 的哪个参数。
 //
-// 用 Google Wire 时 Bootstrap 也在依赖图里：wire.Build 列上 start.New、一个 []start.Option 的
-// provider（New 是可变参数），业务 provider 用 start.Logger / start.Health / start.Emitter 取投影；
-// 需要业务产物的 starter 用它自己的 Provide 启用（内部同样是 Enable），其余的仍声明在 start.With 里。
-// 注入器返回的 cleanup 用 Cleanup 登记进 Bootstrap：
+// 可变参数 ...T 在图里有产出 []T 的 provider 时注入，否则传空——starter 的选项走这里。
+// 登记的 provider 全部会被调用（登记即启用）；调用顺序由依赖关系决定，彼此没有依赖的按登记顺序。
 //
-//	d, cleanup, err := initialize(ctx, cfg)
-//	if err != nil {
-//		return err // 生成物已按构造的逆序回滚；start.New 的 cleanup 在链的最末，Bootstrap 也一并回滚
+// 收尾按登记的逆序执行：provider 交出的 func() 与它登记的 closer 进同一张表。业务组件因此必须把它
+// 用到的资源声明成参数——它排在其后构造，收尾时才抢在那些资源之前。
+//
+// 写一个 starter（官方与第三方同一个入口，装配层不需要为它改一行）：一个配置段类型、一个只存配置的
+// 构造函数、产物上的 Build 方法，再包成一个普通 provider：
+//
+//	func New(cfg Config, b *start.Bootstrap, opts ...Option) (*Client, error) {
+//	    c := &Client{cfg: cfg}
+//	    for _, opt := range opts {
+//	        opt(c)
+//	    }
+//	    if err := c.Build(b.Context(), b); err != nil {
+//	        return nil, err
+//	    }
+//	    return c, nil
 //	}
-//	if err := d.Boot.Cleanup(cleanup); err != nil {
-//		cleanup()
-//		return err
-//	}
-//	return d.Boot.Run()
 //
-// 登记之后 cleanup 归 Bootstrap 管，不要再 defer 它（会执行两遍）：它登记在全部 starter 资源之后，
-// 按逆序先执行——业务组件的收尾抢在 starter 登记的资源（连接池、监听器）之前，与构造顺序严格相反。
-// 完整的可运行形态见 _examples/start。
-//
-// 写一个 starter（官方与第三方同一个入口，装配层不需要为它改一行）：包里声明一个 Starter 变量，
-// 产物带一个 Build 方法——new 只存配置，校验、建资源、向 Builder 登记都在 Build 里：
-//
-//	var Starter = start.NewStarter("redis", newClient, (*Client).Build)
+// Build 做校验、建资源、向 Builder 登记；建好的资源当场登记，之后的步骤再失败由回滚逆序关掉。
 //
 // 边界：
 //   - 内核零改动：Run 只是把登记的 unit、closer、drain 与选项收齐后调用 orbit.Run。
-//   - 没有 import 即生效、init 自注册、接口断言自动报名：starter 必须显式声明（start.With 或 Provide），
-//     业务组件必须显式登记（见 DESIGN §1 第 1 条）。Get 只取得到 starter 的产物；业务组件之间的依赖
-//     用普通构造函数参数传递。
-//   - 不读环境变量、不读 os.Args、不读配置文件、不调 slog.SetDefault：配置由应用加载后
-//     作为值传入。
-//   - Bootstrap 是一次性的：一个进程生命周期对应一个实例，Run 只能调用一次。
+//   - 没有 import 即生效、init 自注册：provider 必须登记在 Provide 里。
+//   - 不读环境变量、不读 os.Args、不读配置文件、不调 slog.SetDefault：配置由应用加载后作为值传入。
+//   - Bootstrap 是一次性的：一个进程生命周期对应一个实例，Run 只能调用一次；New 返回之后不能再登记。
 package start
 
 import (
@@ -72,6 +73,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -176,29 +178,30 @@ func (c Config) validate() error {
 type logBuild = func(orbitlog.Config) (slog.Handler, error)
 
 type settings struct {
-	writer   io.Writer
-	levelVar *slog.LevelVar
-	formats  map[string]logBuild
-	starters []Declaration
+	writer    io.Writer
+	levelVar  *slog.LevelVar
+	formats   map[string]logBuild
+	providers []any
 }
 
 // Option 配置 New。选项在 New 里生效，非法取值让 New 返回错误。
 type Option func(*settings) error
 
-// With 声明要启用的 starter，New 按书写顺序启用它们；写多次 With 时先后拼接。
-// starter 需要定制时用它的 With 方法带上选项：
+// Provide 登记 provider：starter 与业务组件的普通构造函数。New 按依赖关系算出调用顺序，把每个参数
+// 注入进去逐个调用；写多次 Provide 时先后拼接。
 //
-//	start.With(sqlstart.Starter.With(sqlstart.WithLogging()), webstart.Starter)
+// 接受的形状：func(依赖...) P、(P, error)、(P, func())、(P, func(), error)，以及只执行不产出的
+// func(依赖...) / func(依赖...) error。每个参数的来源见包文档：别的 provider 的产出、内置对象、
+// 接口的唯一实现、配置里按类型找到的一段。登记的 provider 全部会被调用；同类型只能有一个。
 //
-// 每个 starter 在配置里按类型找自己的配置段（必须恰好一处）并由装配层构造，应用不写一行构造代码。
-// 任何一个起不来，New 就返回错误，已建好的资源在 New 里回滚完。
-func With(starters ...Declaration) Option {
+// 任何一个 provider 失败，New 就返回错误，已建好的资源在 New 里逆序回滚完。
+func Provide(providers ...any) Option {
 	return func(s *settings) error {
-		for _, st := range starters {
-			if isNilValue(st) {
-				return errors.New("start: With: starter is nil")
-			}
-			s.starters = append(s.starters, st)
+		for _, p := range providers {
+			if p == nil {
+				return errors.New("start: Provide: provider is nil")
+			} // 类型化的 nil 函数留给解析形状时报错
+			s.providers = append(s.providers, p)
 		}
 		return nil
 	}
@@ -247,29 +250,30 @@ func WithLogFormat(name string, build logBuild) Option {
 	}
 }
 
-// New 按 cfg 建好日志、健康注册表与事件作用域，启用 start.With 声明的 starter，返回一个处于装配态的
-// Bootstrap。
+// New 按 cfg 建好日志、健康注册表与事件作用域，再按依赖顺序调用 Provide 登记的 provider，返回一个
+// 装配完成的 Bootstrap。
 //
-// cfg 是应用的整份配置（结构体，或指向结构体的指针）。New 在里面按类型找到 start.Config 段与各
-// starter 的 Config 段：每个段必须有且仅有一个对应类型的字段，找不到、找到多处都在构造任何东西之前
-// 报错。
+// cfg 是应用的整份配置（结构体，或指向结构体的指针）。New 在里面按类型找到 start.Config 段，以及
+// provider 的参数里那些没有 provider 产出、也不是内置对象的类型（结构体、映射、切片、指针类型）所
+// 对应的配置段：每一段必须有且仅有一个对应类型的字段，找不到、找到多处都在调用任何 provider 之前报错。
 //
-// 第三个返回值是 Wire 约定的 cleanup，手工装配直接 defer 它：
+// 第三个返回值是 cleanup：
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(...))
+//	boot, abort, err := start.New(ctx, cfg, start.Provide(...))
 //	if err != nil {
-//		return err
+//	    return err
 //	}
 //	defer abort()
 //
 // 它的行为看 Bootstrap 停在哪一步：还没 Run 就逆序回滚已建好的资源，相当于 Abort；Run 已经返回则只把
 // 日志再刷一次（Run 返回之后写的退出日志也要落盘）；Run 正在进行时是 no-op。
 //
-// 声明的 starter 里有起不来的（端口被占、数据库连不上），New 不返回 Bootstrap：已建好的资源在这里就
-// 逆序回滚完，返回的错误形如 start: <名字>: <原因>，回滚本身出的错也合并在里面。
+// 任何一个 provider 起不来（返回 error 或 panic），New 不返回 Bootstrap：已建好的资源在这里就逆序
+// 回滚完，返回的错误形如 start: <provider>: <原因>，回滚本身出的错也合并在里面。
 //
-// ctx 贯穿整个生命周期：starter 的 Build 收到它，Run 也用它（调用方取消 = 优雅关停），
-// 收尾的预算从它派生（继承取消）。ctx 为 nil 或调用时已取消，直接返回错误，不建任何东西。
+// ctx 贯穿整个生命周期：provider 把它声明成参数就拿到它，starter 的 Build 收到它，Run 也用它
+// （调用方取消 = 优雅关停），收尾的预算从它派生（继承取消）。ctx 为 nil 或调用时已取消，直接返回
+// 错误，不建任何东西。
 func New(ctx context.Context, cfg any, opts ...Option) (*Bootstrap, func(), error) {
 	if ctx == nil {
 		return nil, nil, errors.New("start: nil context")
@@ -278,8 +282,9 @@ func New(ctx context.Context, cfg any, opts ...Option) (*Bootstrap, func(), erro
 		return nil, nil, fmt.Errorf("start: %w", err)
 	}
 
-	// start.Config 段与 starter 的配置段同一条规则：按类型找，必须恰好一处。
-	section, found, err := findSection(reflect.ValueOf(cfg), reflect.TypeFor[Config]())
+	// start.Config 段与 provider 参数的配置段同一条规则：按类型找，必须恰好一处。
+	root := reflect.ValueOf(cfg)
+	section, found, err := findSection(root, reflect.TypeFor[Config]())
 	if err != nil {
 		return nil, nil, fmt.Errorf("start: config: %w", err)
 	}
@@ -303,6 +308,12 @@ func New(ctx context.Context, cfg any, opts ...Option) (*Bootstrap, func(), erro
 		if err := opt(s); err != nil {
 			return nil, nil, err
 		}
+	}
+
+	// 依赖图先整体校验：形状、重复产出、缺依赖、歧义、环都在建任何东西之前报出来。
+	pl, err := buildPlan(root, s.providers)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	format := config.Logging.Format
@@ -329,16 +340,24 @@ func New(ctx context.Context, cfg any, opts ...Option) (*Bootstrap, func(), erro
 	b := &Bootstrap{
 		ctx:       ctx,
 		cfg:       config,
-		cfgRoot:   reflect.ValueOf(cfg),
 		levelVar:  s.levelVar,
 		logger:    slog.New(orbitlog.NewAttrsHandler(h)),
 		flush:     flush,
 		health:    orbit.NewHealth(),
 		emitter:   orbit.NewEmitter(),
 		unitNames: map[string]struct{}{},
-		products:  map[string]any{},
+		instances: map[reflect.Type]any{},
 	}
-	if err := b.enableDeclared(s.starters); err != nil {
+	// 容器自己与它的内置对象：provider 可以直接要这些类型。
+	b.instances[reflect.TypeFor[context.Context]()] = ctx
+	b.instances[reflect.TypeFor[*slog.Logger]()] = b.logger
+	b.instances[reflect.TypeFor[*slog.LevelVar]()] = b.levelVar
+	b.instances[reflect.TypeFor[*orbit.Health]()] = b.health
+	b.instances[reflect.TypeFor[*orbit.Emitter]()] = b.emitter
+	b.instances[reflect.TypeFor[Config]()] = b.cfg
+	b.instances[reflect.TypeFor[*Bootstrap]()] = b // 容器自己也是 provider 可以要的依赖
+	maps.Copy(b.instances, pl.sections)
+	if err := b.assemble(pl); err != nil {
 		// 资源一建好就登记在收尾表里，这里整表逆序回滚；回滚出的错与原因一起返回。
 		if rb := b.abort(nil); rb != nil {
 			return nil, nil, errors.Join(err, rb)

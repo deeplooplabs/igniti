@@ -19,7 +19,7 @@ import (
 //
 // 整份配置交给 start.New：装配层在里面按类型找到 start.Config 与各 starter 的配置段，应用不必指出
 // 每一段在哪一层。适配器不 import 本包——组合根依赖它们，它们不依赖组合根；它们只拿到 starter 的产物，
-// 不认识任何配置段（outbox relay 是唯一例外：轮询参数是应用层自己的配置，由 wire.FieldsOf 切给它）。
+// 不认识任何配置段（outbox relay 是唯一例外：轮询参数是应用层自己的配置，由容器按类型切给它）。
 //
 // 结构体就是配置文件的形状：本目录的 config.yaml 与 Default() 逐字段相同，有测试盯着两边一起改。
 type Config struct {

@@ -25,13 +25,13 @@ func TestNew_RequiresBothDatabases(t *testing.T) {
 	}{
 		Databases: sqlstart.Config{kv.Main: {Driver: kvdriver.Name, DSN: "kv-missing-archive"}},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstart.Starter))
+	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.Provide(sqlstart.New))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
 	defer abort()
 
-	_, _, err = kv.New(sqlstart.Starter.Get(boot), discard)
+	_, _, err = kv.New(start.Resolve[*sqlstart.Databases](boot), discard)
 	want := `sqlstart: database "archive" is not configured (configured: main)`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("New error = %v, want it to contain %q", err, want)

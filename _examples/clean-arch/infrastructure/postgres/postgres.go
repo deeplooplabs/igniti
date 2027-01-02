@@ -11,24 +11,10 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/google/wire"
-
-	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
-	"github.com/deeplooplabs/orbit/_examples/clean-arch/domain/order"
 	sqlstart "github.com/deeplooplabs/orbit/contrib/sql/start"
 
 	// pgx 的 database/sql 驱动（驱动名 "pgx"）；连接池由 sql starter 打开。
 	_ "github.com/jackc/pgx/v5/stdlib"
-)
-
-// ProviderSet 贡献连接池句柄、订单仓储与 outbox 存储。接口绑定写在这里：
-// 实现依赖领域与应用层定义的端口，组合根不需要认识具体类型。
-var ProviderSet = wire.NewSet(
-	Open,
-	NewOrderRepository,
-	NewOutbox,
-	wire.Bind(new(order.Repository), new(*OrderRepository)),
-	wire.Bind(new(outbox.Store), new(*Outbox)),
 )
 
 // Database 是本服务用到的库在 orbit.data.database 下的名字。就绪探针里对应的检查项叫 db.main。

@@ -8,7 +8,6 @@ Thank you for considering a contribution. Bug reports, code, tests, and document
 - [Documentation](#documentation)
 - [Design and module boundaries](#design-and-module-boundaries)
 - [Starters and the assembly layer](#starters-and-the-assembly-layer)
-- [Wire-generated code](#wire-generated-code)
 - [Submitting a change](#submitting-a-change)
 - [License](#license)
 
@@ -91,7 +90,7 @@ The deeper design references in `docs/` are maintained primarily in Chinese. Upd
 ## Design and module boundaries
 
 - **Keep the root module small.** The root module has no third-party dependencies and does not import `net`, `net/http`, or `encoding/json`. Put optional integrations in their own `contrib` module.
-- **Keep wiring explicit.** Do not add global mutable state, implicit environment or command-line reads, automatic interface-based registration, or mutation of the standard library's global logger. Construct dependencies in ordinary Go code and pass them explicitly. Starters follow the same rule: the application declares each one it wants in `start.With` (or through the starter's `Provide` with Wire), and a starter never enables itself.
+- **Keep wiring explicit.** Do not add global mutable state, implicit environment or command-line reads, automatic interface-based registration, or mutation of the standard library's global logger. Construct dependencies in ordinary Go code and pass them explicitly. Starters follow the same rule: the application registers each provider it wants with `start.Provide`, and nothing ever enables itself.
 - **Preserve lifecycle safety.** A `Unit` must tolerate `Up` and `Down` overlapping. Put resource cleanup in one place rather than closing the same resource from both `Up`'s cancellation path and `Down`.
 - **Use contexts and budgets as contracts.** Component shutdown paths should honor their context. A framework timeout bounds waiting; it cannot forcibly terminate a goroutine that ignores cancellation.
 - **Prefer deterministic tests.** Avoid timing sleeps where the repository's fake clock or lifecycle test helpers can express the behavior directly.
@@ -114,20 +113,16 @@ Create and atomically push the core and contrib release tags from a clean, pushe
 
 ### Starters and the assembly layer
 
-`contrib/start` defines how a service is assembled from configuration: a `Bootstrap` and the `Starter` contract. Concrete starters live with the module they assemble. When adding one:
+`contrib/start` defines how a service is assembled from configuration: a `Bootstrap`, a `Builder` contract, and a runtime provider container. Concrete starters live with the module they assemble. When adding one:
 
 - Put the starter in its own module under `<module>/start`, requiring that module and `contrib/start`. Applications that use only the base module must not pull the assembly layer into their module graph.
-- Define it as a package-level `var Starter = start.NewStarter(name, new, (*Product).Build)`. The constructor only stores configuration. Validation and I/O — opening pools, listening — belong in `Build`, which runs synchronously inside `start.New` (or `Starter.Enable`); honor the context it receives. Register each resource with `Builder.Closer` as soon as it exists, and do not roll back yourself: `Abort` is the only rollback path.
-- Provide a `Provide(b, …)` function so the starter can join a Wire graph: it calls `Starter.Enable` and returns the product; business output such as the root handler goes in through `Starter.With`.
+- Wrap it as an ordinary provider: `func New(cfg Config, b *start.Bootstrap, opts ...Option) (*Product, error)` — store the configuration, apply the options, then call `Build(b.Context(), b)`. The constructor only stores configuration. Validation and I/O — opening pools, listening — belong in `Build`, which runs synchronously inside `start.New`; honor the context it receives. Register each resource with `Builder.Closer` as soon as it exists, and do not roll back yourself: `Abort` is the only rollback path.
+- Take the product's dependencies as parameters — the container injects them. The web starter's root handler arrives this way: a business constructor returns the `http.Handler` the server mounts; applications doing manual routing wrap their own provider that passes `nil`.
 - A configuration section is a plain struct with `yaml` tags, or a map of structs keyed by name, placed wherever it fits in the application's config struct: the assembly layer finds it **by type**, so it must appear exactly once. Map fields, such as named databases or Kafka topics, cannot be reached through `env` tags.
 - Test the `Build` failure path, the close order relative to the other starters, and the error reported when the handle is used before `Build`.
-- When the application completes the product after `Build` — `kafkastart` takes a handler per consumer endpoint between `start.New` and `Run` — do not check that in `Build`. Register a unit and check it in its `Up`, so the gap fails at startup and names what is missing.
+- When the application completes the product after `Build` — `kafkastart` hangs the handlers on action functions that depend on `*Kafka`, or the application calls `Subscribe` itself between `start.New` and `Run` — do not check that in `Build`. Register a unit and check it in its `Up`, so the gap fails at startup and names what is missing.
 
 [`_examples/start/internal/ops`](_examples/start/internal/ops/ops.go) is a hand-written starter of fewer than a hundred lines, comments included. [Core design](docs/DESIGN.md) §16 is the normative reference.
-
-### Wire-generated code
-
-Commit Wire-generated injectors (`wire_gen.go`). Declare `github.com/google/wire/cmd/wire` as a `tool` in the example's `go.mod` and regenerate with `go tool wire ./...`. Do not use `go generate`: the directive in the generated file passes `-mod=mod`, which Go rejects inside the workspace. Confirm with `go tool wire diff ./...` before submitting.
 
 ## Submitting a change
 

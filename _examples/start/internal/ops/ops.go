@@ -1,8 +1,8 @@
 // Package ops 是独立运维端口上的调试端点：/version、/loglevel、/debug/pprof。
 //
-// orbit 没有为它提供现成的 starter，所以这里手写一个：包里声明一个 Starter 变量（start.NewStarter），
-// 产物的 Build 方法里建资源、把 closer 与 unit 登记进 Builder。给任何模块补一个 starter 就是这个样子，
-// 装配层不需要为此改一行。声明之后与官方 starter 用法一致：手工装配是 start.With(ops.Starter)，Wire 是 ops.Provide。
+// orbit 没有为它提供现成的 starter，所以这里手写一个：产物上的 Build 方法里建资源、把 closer 与
+// unit 登记进 Builder，再包成普通构造函数 New。给任何模块补一个 starter 就是这个样子，
+// 装配层不需要为此改一行：start.Provide 里登记 New，与官方 starter 的用法一致。
 package ops
 
 import (
@@ -27,8 +27,15 @@ type Config struct {
 	Addr string `yaml:"addr" env:"EX_START_OPS_ADDR"`
 }
 
-// Starter 是运维端口的 starter：名字是 ops，配置段是应用配置里类型为 Config 的字段，产物是 *Server。
-var Starter = start.NewStarter("ops", newServer, (*Server).Build)
+// New 是运维端口的 provider：配置段由装配层按类型在应用配置里找到并传入。只存配置、不监听
+// （监听在 Build 里）；Build 在 New 的调用栈里同步执行，端口冲突在这里报错。
+func New(cfg Config, b *start.Bootstrap) (*Server, error) {
+	s := newServer(cfg)
+	if err := s.Build(b.Context(), b); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
 
 // Server 是运维端口的 starter 产物，Build 之后 Addr 可用。
 type Server struct {
@@ -71,11 +78,6 @@ func (s *Server) Build(ctx context.Context, b start.Builder) error {
 
 // Addr 返回实际监听地址（Build 之后才有值）。
 func (s *Server) Addr() string { return s.addr }
-
-// Provide 是 Wire 的 provider：启用 starter，与官方 starter 的 Provide 同形。
-func Provide(b *start.Bootstrap) (*Server, error) {
-	return Starter.Enable(b)
-}
 
 // listenerCloser 关掉监听器。Serve 返回时标准库已经关过它，再关只会拿到 net.ErrClosed，视为成功；
 // Run 没走到 Serve 就结束（装配失败回滚、启动前取消）时由它负责关。

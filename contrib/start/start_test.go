@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -59,7 +58,7 @@ func traceCloser(tr *trace, name string) orbit.Closer {
 	}}
 }
 
-// traceCleanup 是 Cleanup 形状（func()）的收尾，Wire 的 cleanup 就是它。
+// traceCleanup 是 Cleanup 形状（func()）的收尾，provider 交出的 cleanup 就是它。
 func traceCleanup(tr *trace, name string) func() {
 	return func() { tr.add("cleanup:" + name) }
 }
@@ -111,7 +110,8 @@ func stubbornUnit(release <-chan struct{}) orbit.Unit {
 
 // ---- 测试用的 starter ----
 //
-// 配置段按类型找，所以测试里的每个 starter 用一个自己的配置段类型。
+// starter 就是一个普通 provider：按类型拿到自己的配置段，在 Build 里向 Builder 登记。
+// 配置段按类型找，所以每个测试 starter 用一个自己的配置段类型（泛型实例化的产物类型也因此各不相同）。
 
 type (
 	cfgA struct{ Addr string }
@@ -128,14 +128,14 @@ type appCfg struct {
 }
 
 // probe 是测试 starter 的产物：记下拿到的配置段、定制，以及 Build 是否跑过。
-type probe struct {
-	cfg   any
-	tags  []string
+type probe[C any] struct {
+	cfg   C
+	opts  []string
 	built bool
-	build func(ctx context.Context, p *probe, b start.Builder) error
+	build func(ctx context.Context, p *probe[C], b start.Builder) error
 }
 
-func (p *probe) Build(ctx context.Context, b start.Builder) error {
+func (p *probe[C]) Build(ctx context.Context, b start.Builder) error {
 	p.built = true
 	if p.build != nil {
 		return p.build(ctx, p, b)
@@ -143,38 +143,43 @@ func (p *probe) Build(ctx context.Context, b start.Builder) error {
 	return nil
 }
 
-type probeBuild = func(ctx context.Context, p *probe, b start.Builder) error
+// probeOption 是 starter 包自己命名的 Option 类型（具名类型，与官方 starter 的 Option 同形）。
+type probeOption[C any] func(*probe[C])
 
-// prober 返回一个名为 name 的测试 starter，配置段类型是 C。
-func prober[C any](name string, build probeBuild) *start.Starter[C, *probe] {
-	return start.NewStarter(name, func(cfg C) *probe { return &probe{cfg: cfg, build: build} }, (*probe).Build)
-}
-
-// stA / stB / stC 是用三个配置段类型的测试 starter。
-func stA(name string, build probeBuild) *start.Starter[cfgA, *probe] {
-	return prober[cfgA](name, build)
-}
-func stB(name string, build probeBuild) *start.Starter[cfgB, *probe] {
-	return prober[cfgB](name, build)
-}
-func stC(name string, build probeBuild) *start.Starter[cfgC, *probe] {
-	return prober[cfgC](name, build)
+// newProbe 返回一个测试 starter 的 provider，形状就是文档里写的那种：
+// func New(cfg Config, b *start.Bootstrap, opts ...Option) (*Product, error)。
+func newProbe[C any](build func(ctx context.Context, p *probe[C], b start.Builder) error) func(C, *start.Bootstrap, ...probeOption[C]) (*probe[C], error) {
+	return func(cfg C, b *start.Bootstrap, opts ...probeOption[C]) (*probe[C], error) {
+		p := &probe[C]{cfg: cfg, build: build}
+		for _, opt := range opts {
+			if opt != nil {
+				opt(p)
+			}
+		}
+		if err := p.Build(b.Context(), b); err != nil {
+			return nil, err
+		}
+		return p, nil
+	}
 }
 
 // tagWith 是测试用的定制：往产物上记一个标签，Build 里读得到。
-func tagWith(tag string) func(*probe) {
-	return func(p *probe) { p.tags = append(p.tags, tag) }
+func tagWith[C any](tag string) probeOption[C] {
+	return func(p *probe[C]) { p.opts = append(p.opts, tag) }
 }
 
 // tagBuild 是把定制读出来的 Build：按顺序把标签记进 trace。
-func tagBuild(tr *trace) probeBuild {
-	return func(_ context.Context, p *probe, _ start.Builder) error {
-		for _, tag := range p.tags {
+func tagBuild[C any](tr *trace) func(ctx context.Context, p *probe[C], b start.Builder) error {
+	return func(_ context.Context, p *probe[C], _ start.Builder) error {
+		for _, tag := range p.opts {
 			tr.add("tag:" + tag)
 		}
 		return nil
 	}
 }
+
+// biz 是业务组件的替身：它把 starter 的产物声明成参数，所以排在 starter 之后构造。
+type biz struct{}
 
 // newBoot 建一个日志进 discard 的 Bootstrap，并在测试结束时释放它。
 func newBoot(t *testing.T, ctx context.Context, cfg any, opts ...start.Option) *start.Bootstrap {
@@ -242,10 +247,17 @@ func equal(got, want []string) bool {
 	return true
 }
 
+func catchPanic(fn func()) (r any) {
+	defer func() { r = recover() }()
+	fn()
+	return nil
+}
+
 // ---- New：入参校验与日志 ----
 
 func TestNew_RejectsBadContext(t *testing.T) {
-	boot, abort, err := start.New(nil, start.Config{})
+	var nilCtx context.Context // 故意传 nil：New 必须拒绝
+	boot, abort, err := start.New(nilCtx, start.Config{})
 	if err == nil || err.Error() != "start: nil context" {
 		t.Errorf("New(nil) = %v, want start: nil context", err)
 	}
@@ -438,97 +450,6 @@ func TestNew_FindsConfigSection(t *testing.T) {
 	}
 }
 
-// starter 的配置段：声明 starter 时不指出它在哪，装配层在配置里按类型找。
-func TestSections_StarterSectionsAreFoundByType(t *testing.T) {
-	type inline struct {
-		start.Config
-		A cfgA
-	}
-	type nested struct {
-		start.Config
-		Orbit struct {
-			Data struct{ A cfgA }
-		}
-	}
-	deep := nested{}
-	deep.Orbit.Data.A = cfgA{Addr: ":80"}
-
-	missing := "start: a: config has no section of type " + reflect.TypeFor[cfgA]().String() +
-		": add a field of that type to the config passed to start.New"
-	typ := reflect.TypeFor[cfgA]().String()
-
-	ok := []struct {
-		name string
-		cfg  any
-		want cfgA
-	}{
-		{"嵌在任意深处", deep, cfgA{Addr: ":80"}},
-		{"非 nil 指针字段", struct {
-			start.Config
-			A *cfgA
-		}{A: &cfgA{Addr: ":81"}}, cfgA{Addr: ":81"}},
-		{"经未导出类型的内嵌结构体", struct{ inline }{inline{A: cfgA{Addr: ":82"}}}, cfgA{Addr: ":82"}},
-	}
-	for _, c := range ok {
-		t.Run(c.name, func(t *testing.T) {
-			boot := newBoot(t, context.Background(), c.cfg, start.With(stA("a", nil)))
-			if got := stA("a", nil).Get(boot).cfg; got != c.want {
-				t.Errorf("starter 拿到的配置段 = %+v, want %+v", got, c.want)
-			}
-		})
-	}
-
-	bad := []struct {
-		name string
-		cfg  any
-		want string
-	}{
-		{"一处都没有", struct{ start.Config }{}, missing},
-		{"只藏在未导出的具名字段里", struct {
-			start.Config
-			a cfgA
-		}{}, missing},
-		{"指针字段为 nil", struct {
-			start.Config
-			A *cfgA
-		}{}, missing},
-		{"两处", struct {
-			start.Config
-			A  cfgA
-			A2 cfgA
-		}{}, "start: a: config: found 2 sections of type " + typ + " (A, A2); exactly one is allowed"},
-		{"只出现在 map 里", struct {
-			start.Config
-			M map[string]cfgA
-		}{}, "start: a: config: type " + typ + " appears only inside a map or slice (M); declare one field of that type instead"},
-		{"只出现在切片里", struct {
-			start.Config
-			S []cfgA
-		}{}, "start: a: config: type " + typ + " appears only inside a map or slice (S); declare one field of that type instead"},
-	}
-	for _, c := range bad {
-		t.Run(c.name, func(t *testing.T) {
-			boot, abort, err := start.New(context.Background(), c.cfg, start.WithWriter(io.Discard), start.With(stA("a", nil)))
-			if err == nil || err.Error() != c.want {
-				t.Errorf("New() = %v\nwant %s", err, c.want)
-			}
-			if boot != nil || abort != nil {
-				t.Errorf("New() = %v, cleanup 非 nil = %v, want nil, nil", boot, abort != nil)
-			}
-
-			// 之后经 Enable 启用的是同一套规则、同一句提示。
-			boot2, abort2, err := start.New(context.Background(), c.cfg)
-			if err != nil {
-				t.Fatalf("New() = %v", err)
-			}
-			defer abort2()
-			if _, err := stA("a", nil).Enable(boot2); err == nil || err.Error() != c.want {
-				t.Errorf("Enable() = %v\nwant %s", err, c.want)
-			}
-		})
-	}
-}
-
 // 指针成环的配置不会让查找打转：深度有上限。
 func TestSections_StopsOnCycles(t *testing.T) {
 	type ring struct {
@@ -537,14 +458,15 @@ func TestSections_StopsOnCycles(t *testing.T) {
 	}
 	r := &ring{}
 	r.Next = r // 自环
+	starter := newProbe[cfgA](nil)
 
 	t.Run("环里没有要找的段：按找不到返回", func(t *testing.T) {
-		boot := newBoot(t, context.Background(), struct {
+		_, _, err := start.New(context.Background(), struct {
 			start.Config
 			R *ring
-		}{R: r})
-		if _, err := stA("a", nil).Enable(boot); err == nil || !strings.Contains(err.Error(), "config has no section of type") {
-			t.Errorf("Enable() = %v, want 配置段找不到的错误（且查找要能结束）", err)
+		}{R: r}, start.WithWriter(io.Discard), start.Provide(starter))
+		if err == nil || !strings.Contains(err.Error(), "no section of that type in the config") {
+			t.Errorf("New() = %v, want 配置段找不到的错误（且查找要能结束）", err)
 		}
 	})
 
@@ -553,8 +475,8 @@ func TestSections_StopsOnCycles(t *testing.T) {
 			start.Config
 			A cfgA
 			R *ring
-		}{A: cfgA{Addr: ":83"}, R: r}, start.With(stA("a", nil)))
-		if got := stA("a", nil).Get(boot).cfg; got != (cfgA{Addr: ":83"}) {
+		}{A: cfgA{Addr: ":83"}, R: r}, start.Provide(starter))
+		if got := start.Resolve[*probe[cfgA]](boot).cfg; got != (cfgA{Addr: ":83"}) {
 			t.Errorf("starter 拿到的配置段 = %+v", got)
 		}
 	})
@@ -562,278 +484,111 @@ func TestSections_StopsOnCycles(t *testing.T) {
 	t.Run("段只在环里：每一圈都算一处，按歧义报错", func(t *testing.T) {
 		r.A = &cfgA{Addr: ":84"}
 		defer func() { r.A = nil }()
-		boot, abort, err := start.New(context.Background(), struct {
+		_, _, err := start.New(context.Background(), struct {
 			start.Config
 			R *ring
-		}{R: r})
-		if err != nil {
-			t.Fatalf("New() = %v", err)
-		}
-		defer abort()
-		if _, err := stA("a", nil).Enable(boot); err == nil || !strings.Contains(err.Error(), "exactly one is allowed") {
-			t.Errorf("Enable() = %v, want 歧义错误", err)
+		}{R: r}, start.WithWriter(io.Discard), start.Provide(starter))
+		if err == nil || !strings.Contains(err.Error(), "exactly one is allowed") {
+			t.Errorf("New() = %v, want 歧义错误", err)
 		}
 	})
 }
 
-// ---- With：声明 ----
+// ---- starter：就是一个普通 provider ----
 
-func TestWith_EnablesStartersInOrder(t *testing.T) {
+// starter 在 Build 里拿到的是 Bootstrap 自己：五个取值方法与 Bootstrap 一致，登记也在 Build 里做。
+// New 返回时 starter 已经建好，Run 的启动日志列出装配了什么。
+func TestStarter_BuildGetsTheBuilder(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
 	tr := &trace{}
 	var buf bytes.Buffer
 	cfg := appCfg{A: cfgA{Addr: ":8080"}, B: cfgB{DSN: "dsn"}}
+	started := make(chan struct{}, 1)
 
-	// Build 里能拿到的五样东西。
+	// Build 里能拿到的五样东西，连同 New 的 ctx。
 	var seen struct {
+		ctx     context.Context
 		logger  *slog.Logger
 		level   *slog.LevelVar
 		health  *orbit.Health
 		emitter *orbit.Emitter
 		cfg     start.Config
 	}
-	first := stA("first", func(_ context.Context, _ *probe, b start.Builder) error {
-		seen.logger, seen.level, seen.health, seen.emitter, seen.cfg = b.Logger(), b.LevelVar(), b.Health(), b.Emitter(), b.Config()
+	first := newProbe[cfgA](func(ctx context.Context, _ *probe[cfgA], b start.Builder) error {
+		seen.ctx, seen.logger, seen.level = ctx, b.Logger(), b.LevelVar()
+		seen.health, seen.emitter, seen.cfg = b.Health(), b.Emitter(), b.Config()
 		tr.add("build:first")
-		return b.Unit("worker", blockingUnit(tr, "worker", nil))
+		return b.Unit("worker", blockingUnit(tr, "worker", started))
 	})
-	second := stB("second", func(_ context.Context, _ *probe, _ start.Builder) error {
+	second := newProbe[cfgB](func(context.Context, *probe[cfgB], start.Builder) error {
 		tr.add("build:second")
 		return nil
 	})
-	boot, abort, err := start.New(ctx, cfg, start.WithWriter(&buf), start.With(first, second))
+	boot, abort, err := start.New(ctx, cfg, start.WithWriter(&buf), start.Provide(first, second))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer abort()
 
-	// New 返回时 starter 已经建好：Build 按声明顺序跑完，各拿到自己那一段配置。
+	// New 返回时 starter 已经建好：Build 按登记顺序跑完，各拿到自己那一段配置。
 	if got := fmt.Sprint(tr.snapshot()); got != "[build:first build:second]" {
 		t.Errorf("Build 顺序 = %s, want 按声明顺序", got)
 	}
-	if seen.logger == nil || seen.logger != boot.Logger() || seen.level != boot.LevelVar() ||
+	if seen.ctx != boot.Context() || seen.logger == nil || seen.logger != boot.Logger() || seen.level != boot.LevelVar() ||
 		seen.health != boot.Health() || seen.emitter != boot.Emitter() || seen.cfg != boot.Config() {
 		t.Errorf("Builder 的取值方法与 Bootstrap 的不一致：%+v", seen)
 	}
-	p := first.Get(boot)
+	p := start.Resolve[*probe[cfgA]](boot)
 	if !p.built || p.cfg != cfg.A {
-		t.Errorf("first.Get() = %+v, want 已 Build、拿着 A 段", p)
+		t.Errorf("first 的产物 = %+v, want 已 Build、拿着 A 段", p)
 	}
-	if q := second.Get(boot); !q.built || q.cfg != cfg.B {
-		t.Errorf("second.Get() = %+v, want 已 Build、拿着 B 段", q)
-	}
-	if again := first.Get(boot); again != p {
-		t.Error("Get() 两次返回的不是同一个产物")
+	if q := start.Resolve[*probe[cfgB]](boot); !q.built || q.cfg != cfg.B {
+		t.Errorf("second 的产物 = %+v, want 已 Build、拿着 B 段", q)
 	}
 
-	started := make(chan struct{}, 1)
-	if err := boot.Unit("observer", blockingUnit(tr, "observer", started)); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
 	done := runInBackground(boot, orbit.WithSignals())
 	waitStarted(t, started)
 	cancel()
 	if err := waitRun(t, done); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	// 启动日志列出启用了哪些 starter。
-	if out := buf.String(); !strings.Contains(out, "start: assembled") || !strings.Contains(out, "first") || !strings.Contains(out, "second") {
-		t.Errorf("日志 = %q, want 含 assembled 与两个 starter 的名字", out)
+	if out := buf.String(); !strings.Contains(out, "start: assembled") || !strings.Contains(out, "units=1") {
+		t.Errorf("日志 = %q, want 含 assembled 与 units=1", out)
 	}
 }
 
-// 多次 With 先后拼接；声明的顺序就是启用的顺序。
-func TestWith_RepeatsInCallOrder(t *testing.T) {
+// 定制是 []Option 的 provider：starter 的 ...Option 拿到它，按书写顺序作用在产物上，Build 之前生效。
+// 没登记 []Option 时可变参数传空。
+func TestStarter_OptionsComeFromAProvider(t *testing.T) {
 	tr := &trace{}
-	newBoot(t, context.Background(), appCfg{},
-		start.With(stA("a", tagBuildNamed(tr, "a"))),
-		start.With(stB("b", tagBuildNamed(tr, "b"))),
-		start.With(stC("c", tagBuildNamed(tr, "c"))),
-	)
-	if got := fmt.Sprint(tr.snapshot()); got != "[build:a build:b build:c]" {
-		t.Errorf("Build 顺序 = %s, want [build:a build:b build:c]", got)
-	}
-}
-
-func tagBuildNamed(tr *trace, name string) probeBuild {
-	return func(context.Context, *probe, start.Builder) error {
-		tr.add("build:" + name)
-		return nil
-	}
-}
-
-// 定制在 Build 之前、按书写顺序作用在产物上；With 返回副本，原声明不被修改。
-func TestWith_AppliesCustomizersBeforeBuild(t *testing.T) {
-	ctx := context.Background()
-	tr := &trace{}
-	base := stA("tagged", tagBuild(tr))
-
-	boot, abort, err := start.New(ctx, appCfg{}, start.WithWriter(io.Discard), start.With(base.With(nil, tagWith("one"), tagWith("two"))))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	defer abort()
+	boot := newBoot(t, context.Background(), appCfg{}, start.Provide(
+		newProbe[cfgA](tagBuild[cfgA](tr)),
+		start.Value([]probeOption[cfgA]{tagWith[cfgA]("one"), nil, tagWith[cfgA]("two")}),
+	))
 	if got := fmt.Sprint(tr.snapshot()); got != "[tag:one tag:two]" {
 		t.Errorf("Build 看到的定制 = %s, want [tag:one tag:two]（nil 被跳过、顺序不变）", got)
 	}
-	if p := base.Get(boot); len(p.tags) != 2 {
-		t.Errorf("产物的定制 = %v, want 两个", p.tags)
+	if p := start.Resolve[*probe[cfgA]](boot); len(p.opts) != 2 {
+		t.Errorf("产物的定制 = %v, want 两个", p.opts)
 	}
 
-	// 原声明没被带上定制：在另一个 Bootstrap 里启用它，Build 看不到任何标签。
-	_, abort2, err := start.New(ctx, appCfg{}, start.WithWriter(io.Discard), start.With(base))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	defer abort2()
-	if got := fmt.Sprint(tr.snapshot()); got != "[tag:one tag:two]" {
-		t.Errorf("原声明被 With 改动了：第二次 Build 多看到了标签，轨迹 = %s", got)
+	tr2 := &trace{}
+	newBoot(t, context.Background(), appCfg{}, start.Provide(newProbe[cfgA](tagBuild[cfgA](tr2))))
+	if got := fmt.Sprint(tr2.snapshot()); got != "[]" {
+		t.Errorf("没有 []Option 的 provider 时 Build 看到的定制 = %s, want 空", got)
 	}
 }
 
-// probeOption 是 starter 包自己命名的 Option 类型（具名类型，与官方 starter 的 Option 同形）。
-type probeOption func(*probe)
-
-// WithOptions 收一个具名的 Option 切片：按条件拼出来的选项、要转发的 opts ...Option 都能交给 starter，
-// 效果与逐个传给 Starter.With 相同。
-func TestWithOptions_AcceptsASliceOfNamedOptions(t *testing.T) {
-	tr := &trace{}
-	base := stA("tagged", tagBuild(tr))
-	var opts []probeOption // 按条件拼出来的选项
-	opts = append(opts, probeOption(tagWith("one")), nil, tagWith("two"))
-
-	boot, abort, err := start.New(context.Background(), appCfg{}, start.WithWriter(io.Discard), start.With(start.WithOptions(base, opts...)))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	defer abort()
-	if got := fmt.Sprint(tr.snapshot()); got != "[tag:one tag:two]" {
-		t.Errorf("Build 看到的定制 = %s, want [tag:one tag:two]（nil 被跳过、顺序不变）", got)
-	}
-	if p := base.Get(boot); len(p.tags) != 2 {
-		t.Errorf("产物的定制 = %v, want 两个", p.tags)
-	}
-
-	// 没拼出任何选项：就是不带定制——之后仍可以经 Enable 带定制启用，报的是“已启用”的冲突。
-	var none []probeOption
-	boot2, abort2, err := start.New(context.Background(), appCfg{}, start.WithWriter(io.Discard), start.With(start.WithOptions(base, none...)))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	defer abort2()
-	_, err = base.With(tagWith("late")).Enable(boot2)
-	want := `start: tagged: already enabled; pass its options where it is first enabled`
-	if err == nil || err.Error() != want {
-		t.Errorf("Enable() = %v\nwant %s", err, want)
-	}
-	if p := base.Get(boot2); len(p.tags) != 0 {
-		t.Errorf("产物的定制 = %v, want 一个都没有", p.tags)
-	}
-}
-
-func TestWith_RejectsNilStarter(t *testing.T) {
-	var typed *start.Starter[cfgA, *probe]
-	for name, opts := range map[string][]start.Option{
-		"nil":      {start.With(nil)},
-		"类型化的 nil": {start.With(typed)},
-	} {
-		boot, abort, err := start.New(context.Background(), appCfg{}, append([]start.Option{start.WithWriter(io.Discard)}, opts...)...)
-		if err == nil || err.Error() != "start: With: starter is nil" {
-			t.Errorf("%s：New() = %v, want start: With: starter is nil", name, err)
-		}
-		if boot != nil || abort != nil {
-			t.Errorf("%s：New() = %v, cleanup 非 nil = %v, want nil, nil", name, boot, abort != nil)
-		}
-	}
-}
-
-func TestWith_RejectsDuplicateDeclaration(t *testing.T) {
-	boot, abort, err := start.New(context.Background(), appCfg{}, start.With(stA("same", nil), stB("same", nil)))
-	if err == nil || err.Error() != `start: starter "same" is declared twice` {
-		t.Errorf("New() = %v, want declared twice", err)
-	}
-	if boot != nil || abort != nil {
-		t.Errorf("New() = %v, cleanup 非 nil = %v, want nil, nil", boot, abort != nil)
-	}
-}
-
-// 声明里有起不来的 starter：New 不返回 Bootstrap，已建好的资源在 New 里就按逆序回滚完。
-func TestWith_FailureInsideNewRollsBack(t *testing.T) {
+// New 成功返回之后、Run 之前退出：New 返回的 cleanup 回滚 provider 登记的资源，之后 Run 什么都不做。
+func TestAbort_BeforeRunRollsBack(t *testing.T) {
 	tr := &trace{}
 	w := &flushWriter{tr: tr}
-	ok := stA("first", func(_ context.Context, _ *probe, b start.Builder) error {
-		if err := b.Closer(traceCloser(tr, "c1"), traceCloser(tr, "c2")); err != nil {
-			return err
-		}
-		return b.Cleanup(traceCleanup(tr, "a1"))
-	})
-	boom := errors.New("boom")
-	bad := stB("second", func(context.Context, *probe, start.Builder) error { return boom })
-	never := stC("third", tagBuildNamed(tr, "third"))
-
-	boot, abort, err := start.New(context.Background(), appCfg{}, start.WithWriter(w), start.With(ok, bad, never))
-	if err == nil || err.Error() != "start: second: boom" || !errors.Is(err, boom) {
-		t.Fatalf("New() = %v, want start: second: boom（且 errors.Is 能找到原因）", err)
-	}
-	if boot != nil || abort != nil {
-		t.Fatalf("New() = %v, cleanup 非 nil = %v, want nil, nil", boot, abort != nil)
-	}
-	// 后面的 starter 没有再启用；已登记的按逆序回滚，日志刷出在最后。
-	want := []string{"cleanup:a1", "close:c2", "close:c1", "flush"}
-	if got := tr.snapshot(); !equal(got, want) {
-		t.Errorf("New 里的回滚 = %v, want %v", got, want)
-	}
-}
-
-// 回滚自己出的错与原因一起返回。
-func TestWith_RollbackErrorsJoinTheCause(t *testing.T) {
-	nope := errors.New("nope")
-	boom := errors.New("boom")
-	_, _, err := start.New(context.Background(), appCfg{},
-		start.With(
-			stA("first", func(_ context.Context, _ *probe, b start.Builder) error {
-				return b.Closer(&namedCloser{name: "db", fn: func(context.Context) error { return nope }})
-			}),
-			stB("second", func(context.Context, *probe, start.Builder) error { return boom }),
-		),
-	)
-	for _, want := range []string{"start: second: boom", "start: closer 0 (db): nope"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("New() = %v\nwant 含 %q", err, want)
-		}
-	}
-	if !errors.Is(err, boom) || !errors.Is(err, nope) {
-		t.Errorf("New() = %v, want errors.Is 找得到两个错误", err)
-	}
-}
-
-// 配置结构不对（某个段找不到、有歧义）在构造任何东西之前就报错：不会有监听开了一半又关掉。
-func TestWith_ConfigStructureErrorsComeFirst(t *testing.T) {
-	tr := &trace{}
-	_, _, err := start.New(context.Background(), struct {
-		start.Config
-		A cfgA
-	}{}, // 有 cfgA 段，没有 cfgC 段
-		start.With(stA("a", tagBuildNamed(tr, "a")), stC("c", tagBuildNamed(tr, "c"))))
-	want := "start: c: config has no section of type " + reflect.TypeFor[cfgC]().String() +
-		": add a field of that type to the config passed to start.New"
-	if err == nil || err.Error() != want {
-		t.Errorf("New() = %v\nwant %s", err, want)
-	}
-	if got := tr.snapshot(); len(got) != 0 {
-		t.Errorf("配置结构出错时不该构造任何 starter，已 Build %v", got)
-	}
-}
-
-// New 成功返回之后、Run 之前退出：New 返回的 cleanup 回滚声明的 starter 登记的资源。
-func TestWith_AbortBeforeRunRollsBackDeclaredStarters(t *testing.T) {
-	tr := &trace{}
-	w := &flushWriter{tr: tr}
-	_, abort, err := start.New(context.Background(), appCfg{}, start.WithWriter(w),
-		start.With(stA("db", func(_ context.Context, _ *probe, b start.Builder) error {
+	boot, abort, err := start.New(context.Background(), appCfg{}, start.WithWriter(w), start.Provide(
+		newProbe[cfgA](func(_ context.Context, _ *probe[cfgA], b start.Builder) error {
 			return b.Closer(traceCloser(tr, "pool"))
-		})))
+		}),
+	))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -843,251 +598,12 @@ func TestWith_AbortBeforeRunRollsBackDeclaredStarters(t *testing.T) {
 	if got := tr.snapshot(); !equal(got, want) {
 		t.Errorf("abort() 的回滚 = %v, want %v", got, want)
 	}
-}
-
-// ---- Enable：声明之外单独启用（Wire 的 Provide 走它） ----
-
-func TestEnable_FailureSealsWithoutRollbackThenAbortRollsBackLIFO(t *testing.T) {
-	ctx, cancel := cancellable()
-	defer cancel()
-	tr := &trace{}
-	boot := newBoot(t, ctx, appCfg{})
-
-	ok := stA("first", func(_ context.Context, _ *probe, b start.Builder) error {
-		if err := b.Closer(traceCloser(tr, "c1"), nil, traceCloser(tr, "c2")); err != nil {
-			return err
-		}
-		return b.Cleanup(traceCleanup(tr, "a1"), nil)
-	})
-	boom := errors.New("boom")
-	bad := stB("second", func(context.Context, *probe, start.Builder) error { return boom })
-	never := stC("third", tagBuildNamed(tr, "third"))
-
-	if _, err := ok.Enable(boot); err != nil {
-		t.Fatalf("Enable(first) = %v", err)
-	}
-	_, err := bad.Enable(boot)
-	if err == nil || err.Error() != "start: second: boom" || !errors.Is(err, boom) {
-		t.Fatalf("Enable() = %v, want start: second: boom（且 errors.Is 能找到原因）", err)
-	}
-	if got := tr.snapshot(); len(got) != 0 {
-		t.Errorf("Enable 失败后不该回滚，已执行 %v", got)
-	}
-
-	// 封口：之后的装配一律拒绝，错误里带着原因。
-	sealed := "start: bootstrap is sealed after a failed Enable: start: second: boom"
-	for name, attempt := range map[string]func() error{
-		"Enable":   func() error { _, err := never.Enable(boot); return err },
-		"Unit":     func() error { return boot.Unit("w", orbit.UnitFunc(func(context.Context) error { return nil })) },
-		"Closer":   func() error { return boot.Closer(traceCloser(tr, "x")) },
-		"Cleanup":  func() error { return boot.Cleanup(traceCleanup(tr, "x")) },
-		"Drain":    func() error { return boot.Drain(traceDrain(tr, "drain")) },
-		"Check":    func() error { return boot.Check("x", func(context.Context) error { return nil }) },
-		"unit 重名前": func() error { return boot.Unit("", nil) },
-	} {
-		if err := attempt(); !errors.Is(err, start.ErrSealed) || err.Error() != sealed {
-			t.Errorf("封口后 %s() = %v\nwant %s", name, err, sealed)
-		}
-	}
-	if got := tr.snapshot(); len(got) != 0 {
-		t.Errorf("封口后的登记调用不该有副作用，已执行 %v", got)
-	}
-
-	// Abort 逆序回滚整张表，只做一次。
-	if err := boot.Abort(); err != nil {
-		t.Fatalf("Abort() = %v", err)
-	}
-	want := []string{"cleanup:a1", "close:c2", "close:c1"}
-	if got := tr.snapshot(); !equal(got, want) {
-		t.Fatalf("Abort 的回滚顺序 = %v, want %v", got, want)
-	}
-	if err := boot.Abort(); err != nil {
-		t.Errorf("第二次 Abort() = %v, want nil", err)
-	}
-	if got := tr.snapshot(); !equal(got, want) {
-		t.Errorf("重复 Abort 重复执行了收尾：%v", got)
-	}
-
-	// 封口原因变成 aborted；Run 什么都不做。
-	if _, err := ok.Enable(boot); !errors.Is(err, start.ErrSealed) || err.Error() != "start: bootstrap is sealed: aborted" {
-		t.Errorf("Abort 之后 Enable() = %v, want aborted", err)
-	}
-	if err := boot.Run(); !errors.Is(err, start.ErrSealed) {
-		t.Errorf("Abort 之后 Run() = %v, want ErrSealed", err)
+	if err := boot.Run(); !errors.Is(err, start.ErrSealed) || err.Error() != "start: bootstrap is sealed: aborted" {
+		t.Errorf("Abort 之后 Run() = %v, want aborted", err)
 	}
 	if got := tr.snapshot(); !equal(got, want) {
 		t.Errorf("Abort 之后 Run 重复执行了收尾：%v", got)
 	}
-}
-
-// 幂等：已启用且这次没带定制，返回同一个产物（声明在 start.With 里的 starter 可以再被 Provide 投影）。
-// 已启用又带了新的定制是冲突：报错并封口，不静默丢掉定制。
-func TestEnable_IsIdempotentUntilCustomized(t *testing.T) {
-	ctx := context.Background()
-	declared := stA("declared", tagBuild(&trace{}))
-
-	t.Run("不带定制：返回同一个产物", func(t *testing.T) {
-		boot := newBoot(t, ctx, appCfg{}, start.With(declared))
-		p, err := declared.Enable(boot)
-		if err != nil {
-			t.Fatalf("Enable() = %v", err)
-		}
-		if p != declared.Get(boot) {
-			t.Error("再次 Enable 返回的不是同一个产物")
-		}
-	})
-
-	t.Run("带了定制再启用：冲突", func(t *testing.T) {
-		boot := newBoot(t, ctx, appCfg{}, start.With(declared))
-		_, err := declared.With(tagWith("late")).Enable(boot)
-		want := "start: declared: already enabled; pass its options where it is first enabled"
-		if err == nil || err.Error() != want {
-			t.Fatalf("Enable() = %v\nwant %s", err, want)
-		}
-		if _, err := declared.Enable(boot); !errors.Is(err, start.ErrSealed) {
-			t.Error("冲突之后 Bootstrap 没有封口")
-		}
-	})
-
-	t.Run("先带定制启用，再不带定制：仍是同一个产物", func(t *testing.T) {
-		boot := newBoot(t, ctx, appCfg{})
-		if _, err := declared.With(tagWith("first")).Enable(boot); err != nil {
-			t.Fatalf("Enable() = %v", err)
-		}
-		p, err := declared.Enable(boot)
-		if err != nil || len(p.tags) != 1 {
-			t.Errorf("Enable() = %+v, %v, want 带着一个定制的同一个产物", p, err)
-		}
-	})
-}
-
-func TestEnable_PanicsBecomeErrors(t *testing.T) {
-	cases := []struct {
-		name string
-		st   *start.Starter[cfgA, *probe]
-		want string
-	}{
-		{"Build", stA("risky", func(context.Context, *probe, start.Builder) error { panic("kaboom") }),
-			"start: risky: Build panicked: kaboom\n"},
-		{"new", start.NewStarter("risky", func(cfgA) *probe { panic("kaboom") }, (*probe).Build),
-			"start: risky: new panicked: kaboom\n"},
-		{"定制", stA("risky", nil).With(func(*probe) { panic("kaboom") }),
-			"start: risky: customize panicked: kaboom\n"},
-	}
-	for _, c := range cases {
-		t.Run(c.name+"：经 Enable", func(t *testing.T) {
-			boot := newBoot(t, context.Background(), appCfg{})
-			_, err := c.st.Enable(boot)
-			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
-				t.Errorf("Enable() = %q, want %q", err, c.want)
-			}
-			if !strings.Contains(err.Error(), "goroutine ") {
-				t.Errorf("Enable() = %q, want 带堆栈", err)
-			}
-			if !errors.Is(boot.Unit("w", nil), start.ErrSealed) {
-				t.Error("panic 之后 Bootstrap 没有封口")
-			}
-		})
-		t.Run(c.name+"：经 start.With", func(t *testing.T) {
-			boot, abort, err := start.New(context.Background(), appCfg{}, start.WithWriter(io.Discard), start.With(c.st))
-			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
-				t.Errorf("New() = %q, want %q", err, c.want)
-			}
-			if boot != nil || abort != nil {
-				t.Errorf("New() = %v, cleanup 非 nil = %v, want nil, nil", boot, abort != nil)
-			}
-		})
-	}
-}
-
-func TestEnable_RejectsBadStarter(t *testing.T) {
-	t.Run("Build 里再 Enable（重入）", func(t *testing.T) {
-		boot := newBoot(t, context.Background(), appCfg{})
-		inner := stB("inner", nil)
-		outer := stA("outer", func(_ context.Context, _ *probe, _ start.Builder) error {
-			_, err := inner.Enable(boot)
-			return err
-		})
-		_, err := outer.Enable(boot)
-		want := "start: outer: start: Enable is already running on this bootstrap"
-		if err == nil || err.Error() != want {
-			t.Errorf("Enable() = %v\nwant %s", err, want)
-		}
-	})
-
-	t.Run("Build 里取没启用的 starter 的产物：panic 转成错误", func(t *testing.T) {
-		boot := newBoot(t, context.Background(), appCfg{})
-		outer := stA("outer", func(_ context.Context, _ *probe, _ start.Builder) error {
-			stB("inner", nil).Get(boot)
-			return nil
-		})
-		_, err := outer.Enable(boot)
-		want := "start: outer: Build panicked: start: starter \"inner\" is not enabled: declare it in start.With or call Enable first\n"
-		if err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("Enable() = %q\nwant 前缀 %q", err, want)
-		}
-	})
-
-	t.Run("nil Bootstrap", func(t *testing.T) {
-		if _, err := stA("x", nil).Enable(nil); err == nil || err.Error() != "start: Enable: bootstrap is nil" {
-			t.Errorf("Enable(nil) = %v", err)
-		}
-	})
-
-	t.Run("new 返回 nil 产物", func(t *testing.T) {
-		boot := newBoot(t, context.Background(), appCfg{})
-		nilProduct := start.NewStarter("nil", func(cfgA) *probe { return nil }, (*probe).Build)
-		if _, err := nilProduct.Enable(boot); err == nil || err.Error() != "start: nil: new returned a nil product" {
-			t.Errorf("Enable() = %v", err)
-		}
-	})
-}
-
-func TestGet_PanicsWhenNotEnabled(t *testing.T) {
-	boot := newBoot(t, context.Background(), appCfg{}, start.With(stA("a", nil)))
-
-	want := `start: starter "nope" is not enabled: declare it in start.With or call Enable first`
-	if r := catchPanic(func() { stA("nope", nil).Get(boot) }); r != want {
-		t.Errorf("Get(没启用) panic = %v\nwant %s", r, want)
-	}
-	if r := catchPanic(func() { stA("a", nil).Get(nil) }); r != "start: Get: bootstrap is nil" {
-		t.Errorf("Get(nil) panic = %v", r)
-	}
-	if p := stA("a", nil).Get(boot); !p.built {
-		t.Error("Get() 返回的产物还没 Build")
-	}
-}
-
-// starter 的名字在 Bootstrap 里唯一：另一个同名、产物类型不同的声明来占用它，不返回错的对象，直接说明。
-func TestStarter_NameIsUniquePerBootstrap(t *testing.T) {
-	type other struct{}
-	alien := start.NewStarter("a", func(cfgA) *other { return &other{} }, func(*other, context.Context, start.Builder) error { return nil })
-
-	boot := newBoot(t, context.Background(), appCfg{}, start.With(stA("a", nil)))
-	// 报错里说的是"已经启用着的那个"产物的类型。
-	want := `start: starter "a" is enabled with a different product type *start_test.probe`
-	if r := catchPanic(func() { _, _ = alien.Enable(boot) }); r != want {
-		t.Errorf("同名 starter 的 Enable() panic = %v\nwant %s", r, want)
-	}
-	if r := catchPanic(func() { alien.Get(boot) }); r != want {
-		t.Errorf("同名 starter 的 Get() panic = %v\nwant %s", r, want)
-	}
-
-	// 换一个 Bootstrap 先启用它："a" 就归它，原来那个声明的 Get 同样说清楚。
-	boot2 := newBoot(t, context.Background(), appCfg{})
-	if _, err := alien.Enable(boot2); err != nil {
-		t.Fatalf("Enable() = %v", err)
-	}
-	want2 := `start: starter "a" is enabled with a different product type *start_test.other`
-	if r := catchPanic(func() { stA("a", nil).Get(boot2) }); r != want2 {
-		t.Errorf("Get() panic = %v\nwant %s", r, want2)
-	}
-}
-
-func catchPanic(fn func()) (r any) {
-	defer func() { r = recover() }()
-	fn()
-	return nil
 }
 
 // ---- Run 与收尾 ----
@@ -1099,24 +615,26 @@ func TestRun_CloseOrderIsReverseRegistration(t *testing.T) {
 	defer cancel()
 	tr := &trace{}
 	w := &flushWriter{tr: tr}
-	boot, abort, err := start.New(ctx, appCfg{}, start.WithWriter(w), start.With(stA("db", func(_ context.Context, _ *probe, b start.Builder) error {
-		return b.Closer(traceCloser(tr, "pool"))
-	})))
+	started := make(chan struct{}, 1)
+	boot, abort, err := start.New(ctx, appCfg{}, start.WithWriter(w), start.Provide(
+		newProbe[cfgA](func(_ context.Context, _ *probe[cfgA], b start.Builder) error {
+			return b.Closer(traceCloser(tr, "pool"))
+		}),
+		// 业务组件：把 starter 的产物声明成参数，排在它之后构造，登记自己的资源与 unit。
+		func(_ *probe[cfgA], b *start.Bootstrap) error {
+			if err := b.Closer(traceCloser(tr, "cache")); err != nil {
+				return err
+			}
+			if err := b.Cleanup(traceCleanup(tr, "wire")); err != nil {
+				return err
+			}
+			return b.Unit("worker", blockingUnit(tr, "worker", started))
+		},
+	))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer abort()
-
-	if err := boot.Closer(traceCloser(tr, "cache")); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
-	if err := boot.Cleanup(traceCleanup(tr, "wire")); err != nil {
-		t.Fatalf("Cleanup() = %v", err)
-	}
-	started := make(chan struct{}, 1)
-	if err := boot.Unit("worker", blockingUnit(tr, "worker", started)); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
 
 	done := runInBackground(boot, orbit.WithSignals())
 	waitStarted(t, started)
@@ -1155,27 +673,25 @@ func TestRun_CloseOrderIsReverseRegistration(t *testing.T) {
 // 回滚走的是同一张表、同一个逆序：Abort 回滚整张表；启动前 ctx 就取消时内核不碰 closer，
 // Bootstrap 补关的顺序也与正常关停一致。
 func TestRollback_MatchesRunCloseOrder(t *testing.T) {
-	// 装配一张典型的收尾表：starter 的资源、业务 closer、Wire 的 cleanup。
-	build := func(t *testing.T, boot *start.Bootstrap, tr *trace) {
-		t.Helper()
-		if _, err := stA("db", func(_ context.Context, _ *probe, b start.Builder) error {
-			return b.Closer(traceCloser(tr, "pool"))
-		}).Enable(boot); err != nil {
-			t.Fatalf("Enable() = %v", err)
-		}
-		if err := boot.Closer(traceCloser(tr, "cache")); err != nil {
-			t.Fatalf("Closer() = %v", err)
-		}
-		if err := boot.Cleanup(traceCleanup(tr, "wire")); err != nil {
-			t.Fatalf("Cleanup() = %v", err)
+	// 装配一张典型的收尾表：starter 的资源、业务 closer、provider 交出的 cleanup。
+	providers := func(tr *trace) []any {
+		return []any{
+			newProbe[cfgA](func(_ context.Context, _ *probe[cfgA], b start.Builder) error {
+				return b.Closer(traceCloser(tr, "pool"))
+			}),
+			func(_ *probe[cfgA], b *start.Bootstrap) (*biz, func(), error) {
+				if err := b.Closer(traceCloser(tr, "cache")); err != nil {
+					return nil, nil, err
+				}
+				return &biz{}, traceCleanup(tr, "wire"), nil
+			},
 		}
 	}
 	want := []string{"cleanup:wire", "close:cache", "close:pool"}
 
 	t.Run("Abort 回滚整张表", func(t *testing.T) {
 		tr := &trace{}
-		boot := newBoot(t, context.Background(), appCfg{})
-		build(t, boot, tr)
+		boot := newBoot(t, context.Background(), appCfg{}, start.Provide(providers(tr)...))
 		if err := boot.Abort(); err != nil {
 			t.Fatalf("Abort() = %v", err)
 		}
@@ -1188,11 +704,9 @@ func TestRollback_MatchesRunCloseOrder(t *testing.T) {
 		// orbit.Run 在启动前发现 ctx 已取消会直接返回、不碰 closer；Bootstrap 的收尾要把它们补上。
 		ctx, cancel := cancellable()
 		tr := &trace{}
-		boot := newBoot(t, ctx, appCfg{})
-		build(t, boot, tr)
-		if err := boot.Unit("worker", blockingUnit(tr, "worker", nil)); err != nil {
-			t.Fatalf("Unit() = %v", err)
-		}
+		boot := newBoot(t, ctx, appCfg{}, start.Provide(append(providers(tr),
+			func(b *start.Bootstrap) error { return b.Unit("worker", blockingUnit(tr, "worker", nil)) },
+		)...))
 
 		cancel()
 		err := waitRun(t, runInBackground(boot, orbit.WithSignals()))
@@ -1205,45 +719,19 @@ func TestRollback_MatchesRunCloseOrder(t *testing.T) {
 	})
 }
 
-// 调用方没检查 Enable 的错误就直接 Run：回滚已建好的资源，返回 Enable 记下的那个错误。
-func TestRun_AfterFailedEnableRollsBackAndReturnsCause(t *testing.T) {
-	ctx, cancel := cancellable()
-	defer cancel()
-	tr := &trace{}
-	boot := newBoot(t, ctx, appCfg{})
-
-	boom := errors.New("boom")
-	if _, err := stA("first", func(_ context.Context, _ *probe, b start.Builder) error {
-		return b.Closer(traceCloser(tr, "c1"))
-	}).Enable(boot); err != nil {
-		t.Fatalf("Enable(first) = %v", err)
-	}
-	if _, err := stB("second", func(context.Context, *probe, start.Builder) error { return boom }).Enable(boot); err == nil {
-		t.Fatal("Enable(second) = nil, want error")
-	}
-
-	if err := waitRun(t, runInBackground(boot)); !errors.Is(err, boom) || err.Error() != "start: second: boom" {
-		t.Errorf("Run() = %v, want Enable 的错误", err)
-	}
-	if got := tr.snapshot(); !equal(got, []string{"close:c1"}) {
-		t.Errorf("Run 的回滚 = %v, want [close:c1]", got)
-	}
-}
-
 func TestRun_NoUnits(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{})
-	if err := boot.Cleanup(traceCleanup(tr, "a1")); err != nil {
-		t.Fatalf("Cleanup() = %v", err)
-	}
+	boot := newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error { return b.Cleanup(traceCleanup(tr, "a1")) },
+	))
 
 	err := waitRun(t, runInBackground(boot))
 	if !errors.Is(err, orbit.ErrNoUnits) {
 		t.Fatalf("Run() = %v, want ErrNoUnits", err)
 	}
-	if want := "orbit: no units: register one with Bootstrap.Unit or a starter"; err.Error() != want {
+	if want := "orbit: no units: register one from a provider (Bootstrap.Unit)"; err.Error() != want {
 		t.Errorf("Run() = %q\nwant %q", err, want)
 	}
 	if got := tr.snapshot(); !equal(got, []string{"cleanup:a1"}) {
@@ -1257,15 +745,16 @@ func TestRun_FinishBudget(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	ctx, cancel := cancellable()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{CloseTimeout: 40 * time.Millisecond})
-	for _, name := range []string{"fastest", "fast"} {
-		if err := boot.Closer(traceCloser(tr, name)); err != nil {
-			t.Fatalf("Closer() = %v", err)
-		}
-	}
-	if err := boot.Closer(slowCloser("slow", release)); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
+	boot := newBoot(t, ctx, start.Config{CloseTimeout: 40 * time.Millisecond}, start.Provide(
+		func(b *start.Bootstrap) error {
+			for _, name := range []string{"fastest", "fast"} {
+				if err := b.Closer(traceCloser(tr, name)); err != nil {
+					return err
+				}
+			}
+			return b.Closer(slowCloser("slow", release))
+		},
+	))
 	cancel() // 内核直接早退，整张表留给 Run 之后的收尾
 
 	err := waitRun(t, runInBackground(boot))
@@ -1290,13 +779,14 @@ func TestRun_FinishBudget(t *testing.T) {
 func TestRun_FinishPanicRecovered(t *testing.T) {
 	ctx, cancel := cancellable()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{})
-	if err := boot.Closer(traceCloser(tr, "c1")); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
-	if err := boot.Cleanup(func() { panic("bang") }); err != nil {
-		t.Fatalf("Cleanup() = %v", err)
-	}
+	boot := newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error {
+			if err := b.Closer(traceCloser(tr, "c1")); err != nil {
+				return err
+			}
+			return b.Cleanup(func() { panic("bang") })
+		},
+	))
 	cancel()
 
 	err := waitRun(t, runInBackground(boot))
@@ -1321,18 +811,18 @@ func TestAbort_ReportsErrorsAndLogs(t *testing.T) {
 	defer cancel()
 	var buf bytes.Buffer
 	nope := errors.New("nope")
-	boot, abort, err := start.New(ctx, start.Config{}, start.WithWriter(&buf))
+	boot, abort, err := start.New(ctx, start.Config{}, start.WithWriter(&buf), start.Provide(
+		func(b *start.Bootstrap) error {
+			if err := b.Closer(&namedCloser{name: "db", fn: func(context.Context) error { return nope }}); err != nil {
+				return err
+			}
+			return b.Closer(&namedCloser{name: "broken", fn: func(context.Context) error { panic("oops") }})
+		},
+	))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer abort()
-
-	if err := boot.Closer(&namedCloser{name: "db", fn: func(context.Context) error { return nope }}); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
-	if err := boot.Closer(&namedCloser{name: "broken", fn: func(context.Context) error { panic("oops") }}); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
 
 	err = boot.Abort()
 	msg := err.Error()
@@ -1347,31 +837,38 @@ func TestAbort_ReportsErrorsAndLogs(t *testing.T) {
 	if !errors.Is(err, nope) {
 		t.Errorf("Abort() = %v, want errors.Is 能找到 closer 的错误", err)
 	}
-	// Wire 的 cleanup 不返回错误：同样的错误要能在日志里看到。
+	// New 返回的 cleanup 不返回错误：同样的错误要能在日志里看到。
 	if out := buf.String(); !strings.Contains(out, "start: rollback failed") {
 		t.Errorf("日志 = %q, want 含 rollback failed", out)
 	}
 }
 
+func failingClose(context.Context) error { return errors.New("close failed") }
+func panicCleanup()                      { panic("cleanup failed") }
+
 func TestAbort_LabelsEntries(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
-	boot := newBoot(t, ctx, start.Config{})
-
-	// orbit.CloseFunc 适配的 closer：标签是函数名。
-	_ = boot.Closer(orbit.CloseFunc(func(context.Context) error {
-		return errors.New("close failed")
-	}))
-	// Cleanup 登记的函数不返回 error，只有 panic 才会进到报错里；标签同样是函数名。
-	_ = boot.Cleanup(func() { panic("cleanup failed") })
-	// 普通类型：标签是类型名。
-	_ = boot.Closer(orbitlog.Closer{F: flushFunc(func() error { return errors.New("flush failed") })})
+	boot := newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error {
+			// orbit.CloseFunc 适配的 closer：标签是函数名。
+			if err := b.Closer(orbit.CloseFunc(failingClose)); err != nil {
+				return err
+			}
+			// Cleanup 登记的函数不返回 error，只有 panic 才会进到报错里；标签同样是函数名。
+			if err := b.Cleanup(panicCleanup); err != nil {
+				return err
+			}
+			// 普通类型：标签是类型名。
+			return b.Closer(orbitlog.Closer{F: flushFunc(func() error { return errors.New("flush failed") })})
+		},
+	))
 
 	err := boot.Abort()
 	msg := err.Error()
 	for _, want := range []string{
-		"start: closer 1 (github.com/deeplooplabs/orbit/contrib/start_test.TestAbort_LabelsEntries.func2): panicked: cleanup failed",
-		"start: closer 0 (github.com/deeplooplabs/orbit/contrib/start_test.TestAbort_LabelsEntries.func1): close failed",
+		"start: closer 1 (github.com/deeplooplabs/orbit/contrib/start_test.panicCleanup): panicked: cleanup failed",
+		"start: closer 0 (github.com/deeplooplabs/orbit/contrib/start_test.failingClose): close failed",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("Abort() = %q\nwant 含 %q", msg, want)
@@ -1386,11 +883,8 @@ func TestRun_AbortDuringRunIsNoop(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{})
-	if err := boot.Closer(traceCloser(tr, "c1")); err != nil {
-		t.Fatalf("Closer() = %v", err)
-	}
 	aborted := make(chan error, 1)
+	var boot *start.Bootstrap
 	inUnit := orbit.NewUnit(
 		func(ctx context.Context) error {
 			// 另一个 goroutine 在运行期回滚：必须 no-op，收尾仍由 Run 统一做。
@@ -1400,9 +894,14 @@ func TestRun_AbortDuringRunIsNoop(t *testing.T) {
 		},
 		func(context.Context) error { return nil },
 	)
-	if err := boot.Unit("worker", inUnit); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
+	boot = newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error {
+			if err := b.Closer(traceCloser(tr, "c1")); err != nil {
+				return err
+			}
+			return b.Unit("worker", inUnit)
+		},
+	))
 
 	done := runInBackground(boot, orbit.WithSignals())
 	select {
@@ -1431,53 +930,72 @@ func TestRegistration_Validation(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{})
-
-	noop := orbit.UnitFunc(func(context.Context) error { return nil })
-	if err := boot.Unit("", noop); err == nil || err.Error() != "start: unit name is empty" {
-		t.Errorf("Unit(空名字) = %v", err)
-	}
-	if err := boot.Unit("w", nil); err == nil || err.Error() != `start: unit "w" is nil` {
-		t.Errorf("Unit(nil) = %v", err)
-	}
-	if err := boot.Unit("w", noop); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
-	if err := boot.Unit("w", noop); err == nil || err.Error() != `start: duplicate unit name "w"` {
-		t.Errorf("Unit(重名) = %v", err)
-	}
-
-	// nil closer / nil 函数被跳过，不算错误。
-	if err := boot.Closer(nil, nil); err != nil {
-		t.Errorf("Closer(nil) = %v", err)
-	}
-	if err := boot.Cleanup(nil, nil); err != nil {
-		t.Errorf("Cleanup(nil) = %v", err)
-	}
-	if err := boot.Drain(nil); err != nil {
-		t.Errorf("Drain(nil) = %v", err)
-	}
-
-	// Check 的语义同 orbit.Health.Register。
-	ok := func(context.Context) error { return nil }
-	if err := boot.Check("db", ok); err != nil {
-		t.Fatalf("Check() = %v", err)
-	}
-	if err := boot.Check("", ok); err == nil || err.Error() != "orbit: health check name is empty" {
-		t.Errorf("Check(空名字) = %v", err)
-	}
-	if err := boot.Check("db", nil); err == nil || err.Error() != `orbit: health check "db" is nil` {
-		t.Errorf("Check(nil) = %v", err)
-	}
-	if err := boot.Check("db", ok); err == nil || err.Error() != `orbit: duplicate health check "db"` {
-		t.Errorf("Check(重名) = %v", err)
-	}
-
-	// 非法登记不留副作用：只登记了 unit w 与检查 db。
 	started := make(chan struct{}, 1)
-	if err := boot.Unit("runs", blockingUnit(tr, "runs", started)); err != nil {
-		t.Fatalf("Unit() = %v", err)
+
+	// 登记只在装配期间有效：校验全部在一个动作函数里做。
+	var got struct {
+		emptyName, nilUnit, dupUnit             error
+		nilCloser, nilCleanup, nilDrain         error
+		checkOK, checkEmpty, checkNil, checkDup error
 	}
+	boot := newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error {
+			noop := orbit.UnitFunc(func(context.Context) error { return nil })
+			got.emptyName = b.Unit("", noop)
+			got.nilUnit = b.Unit("w", nil)
+			if err := b.Unit("w", noop); err != nil {
+				return err
+			}
+			got.dupUnit = b.Unit("w", noop)
+
+			// nil closer / nil 函数被跳过，不算错误。
+			got.nilCloser = b.Closer(nil, nil)
+			got.nilCleanup = b.Cleanup(nil, nil)
+			got.nilDrain = b.Drain(nil)
+
+			// Check 的语义同 orbit.Health.Register。
+			ok := func(context.Context) error { return nil }
+			got.checkOK = b.Check("db", ok)
+			got.checkEmpty = b.Check("", ok)
+			got.checkNil = b.Check("db", nil)
+			got.checkDup = b.Check("db", ok)
+
+			return b.Unit("runs", blockingUnit(tr, "runs", started))
+		},
+	))
+
+	if got.emptyName == nil || got.emptyName.Error() != "start: unit name is empty" {
+		t.Errorf("Unit(空名字) = %v", got.emptyName)
+	}
+	if got.nilUnit == nil || got.nilUnit.Error() != `start: unit "w" is nil` {
+		t.Errorf("Unit(nil) = %v", got.nilUnit)
+	}
+	if got.dupUnit == nil || got.dupUnit.Error() != `start: duplicate unit name "w"` {
+		t.Errorf("Unit(重名) = %v", got.dupUnit)
+	}
+	if got.nilCloser != nil {
+		t.Errorf("Closer(nil) = %v", got.nilCloser)
+	}
+	if got.nilCleanup != nil {
+		t.Errorf("Cleanup(nil) = %v", got.nilCleanup)
+	}
+	if got.nilDrain != nil {
+		t.Errorf("Drain(nil) = %v", got.nilDrain)
+	}
+	if got.checkOK != nil {
+		t.Errorf("Check() = %v", got.checkOK)
+	}
+	if got.checkEmpty == nil || got.checkEmpty.Error() != "orbit: health check name is empty" {
+		t.Errorf("Check(空名字) = %v", got.checkEmpty)
+	}
+	if got.checkNil == nil || got.checkNil.Error() != `orbit: health check "db" is nil` {
+		t.Errorf("Check(nil) = %v", got.checkNil)
+	}
+	if got.checkDup == nil || got.checkDup.Error() != `orbit: duplicate health check "db"` {
+		t.Errorf("Check(重名) = %v", got.checkDup)
+	}
+
+	// 非法登记不留副作用：只登记了 unit w、runs 与检查 db。
 	done := runInBackground(boot, orbit.WithSignals())
 	waitStarted(t, started)
 	cancel()
@@ -1495,23 +1013,21 @@ func TestRun_DrainHealthAndEmitter(t *testing.T) {
 	ctx, cancel := cancellable()
 	defer cancel()
 	tr := &trace{}
-	boot := newBoot(t, ctx, start.Config{})
-	if err := boot.Drain(func(context.Context) error {
-		tr.add("drain")
-		return nil
-	}); err != nil {
-		t.Fatalf("Drain() = %v", err)
-	}
-	unhealthy := errors.New("db down")
-	if err := boot.Check("db", func(context.Context) error { return unhealthy }); err != nil {
-		t.Fatalf("Check() = %v", err)
-	}
 	started := make(chan struct{}, 1)
 	appStarting := make(chan struct{}, 1)
-	boot.Emitter().AppStarting().Subscribe(func(context.Context, orbit.AppStartingEvent) { appStarting <- struct{}{} })
-	if err := boot.Unit("worker", blockingUnit(tr, "worker", started)); err != nil {
-		t.Fatalf("Unit() = %v", err)
-	}
+	unhealthy := errors.New("db down")
+	boot := newBoot(t, ctx, start.Config{}, start.Provide(
+		func(b *start.Bootstrap) error {
+			if err := b.Drain(func(context.Context) error { tr.add("drain"); return nil }); err != nil {
+				return err
+			}
+			if err := b.Check("db", func(context.Context) error { return unhealthy }); err != nil {
+				return err
+			}
+			b.Emitter().AppStarting().Subscribe(func(context.Context, orbit.AppStartingEvent) { appStarting <- struct{}{} })
+			return b.Unit("worker", blockingUnit(tr, "worker", started))
+		},
+	))
 
 	done := runInBackground(boot, orbit.WithSignals())
 	waitStarted(t, started)
@@ -1543,10 +1059,9 @@ func TestRun_ConfigBudgetsReachKernel(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		ctx, cancel := cancellable()
 		defer cancel()
-		boot := newBoot(t, ctx, start.Config{ShutdownTimeout: 80 * time.Millisecond})
-		if err := boot.Unit("stubborn", stubbornUnit(release)); err != nil {
-			t.Fatalf("Unit() = %v", err)
-		}
+		boot := newBoot(t, ctx, start.Config{ShutdownTimeout: 80 * time.Millisecond}, start.Provide(
+			func(b *start.Bootstrap) error { return b.Unit("stubborn", stubbornUnit(release)) },
+		))
 
 		done := runInBackground(boot, orbit.WithSignals())
 		cancel()
@@ -1565,15 +1080,16 @@ func TestRun_ConfigBudgetsReachKernel(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		ctx, cancel := cancellable()
 		defer cancel()
-		boot := newBoot(t, ctx, start.Config{DrainFuncTimeout: 40 * time.Millisecond})
-		if err := boot.Drain(func(context.Context) error { <-release; return nil }); err != nil {
-			t.Fatalf("Drain() = %v", err)
-		}
-		started := make(chan struct{}, 1)
 		tr := &trace{}
-		if err := boot.Unit("worker", blockingUnit(tr, "worker", started)); err != nil {
-			t.Fatalf("Unit() = %v", err)
-		}
+		started := make(chan struct{}, 1)
+		boot := newBoot(t, ctx, start.Config{DrainFuncTimeout: 40 * time.Millisecond}, start.Provide(
+			func(b *start.Bootstrap) error {
+				if err := b.Drain(func(context.Context) error { <-release; return nil }); err != nil {
+					return err
+				}
+				return b.Unit("worker", blockingUnit(tr, "worker", started))
+			},
+		))
 
 		done := runInBackground(boot, orbit.WithSignals())
 		waitStarted(t, started)
@@ -1587,128 +1103,4 @@ func TestRun_ConfigBudgetsReachKernel(t *testing.T) {
 			t.Errorf("Run() 用了 %s, want 受 drain_func_timeout 约束", elapsed)
 		}
 	})
-}
-
-// ---- starter 定义与业务组件登记 ----
-
-func TestNewStarter_PanicsOnBadArguments(t *testing.T) {
-	for name, call := range map[string]func(){
-		"空名字":       func() { stA("", nil) },
-		"nil new":   func() { start.NewStarter[cfgA, *probe]("x", nil, (*probe).Build) },
-		"nil build": func() { start.NewStarter("x", func(cfgA) *probe { return &probe{} }, nil) },
-		"配置段是接口": func() {
-			start.NewStarter[any, *probe]("x", func(any) *probe { return &probe{} }, (*probe).Build)
-		},
-	} {
-		func() {
-			defer func() {
-				if r := recover(); r == nil {
-					t.Errorf("%s：NewStarter 没有 panic", name)
-				}
-			}()
-			call()
-		}()
-	}
-	if s := stA("x", nil); s.Name() != "x" {
-		t.Errorf("Name() = %q", s.Name())
-	}
-}
-
-// store 是业务组件的替身；newStore 是它的构造函数，Wire provider 的形状 (T, func(), error)。
-type store struct{ name string }
-
-func newStore(tr *trace) (*store, func(), error) {
-	return &store{name: "kv"}, traceCleanup(tr, "wire"), nil
-}
-
-// Attach 登记 Wire 形状构造函数的收尾：登记在 starter 之后，收尾时抢在它们之前。
-func TestAttach(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("登记 cleanup", func(t *testing.T) {
-		tr := &trace{}
-		w := &flushWriter{tr: tr}
-		boot, abort, err := start.New(ctx, appCfg{}, start.WithWriter(w), start.With(stA("db", func(_ context.Context, _ *probe, b start.Builder) error {
-			return b.Closer(traceCloser(tr, "pool"))
-		})))
-		if err != nil {
-			t.Fatalf("New() = %v", err)
-		}
-		// 文档里写的就是这个形态：Wire 形状的构造函数 + 一句 Attach。
-		s, closeStore, err := newStore(tr)
-		if err := boot.Attach(closeStore, err); err != nil {
-			t.Fatalf("Attach() = %v", err)
-		}
-		if s == nil || s.name != "kv" {
-			t.Errorf("构造出来的组件 = %+v, want 原样可用", s)
-		}
-		abort()
-		want := []string{"cleanup:wire", "close:pool", "flush"}
-		if got := tr.snapshot(); !equal(got, want) {
-			t.Errorf("回滚顺序 = %v, want %v", got, want)
-		}
-	})
-
-	t.Run("构造出错：原样返回错误，不碰 cleanup", func(t *testing.T) {
-		tr := &trace{}
-		boot := newBoot(t, ctx, start.Config{})
-		boom := errors.New("boom")
-		if err := boot.Attach(traceCleanup(tr, "x"), boom); err != boom {
-			t.Errorf("Attach(err) = %v, want 原错误", err)
-		}
-		if got := tr.snapshot(); len(got) != 0 {
-			t.Errorf("构造出错时不该调 cleanup，执行了 %v", got)
-		}
-	})
-
-	t.Run("nil cleanup 被跳过", func(t *testing.T) {
-		boot := newBoot(t, ctx, start.Config{})
-		if err := boot.Attach(nil, nil); err != nil {
-			t.Errorf("Attach(nil cleanup) = %v", err)
-		}
-	})
-
-	t.Run("Bootstrap 已封口：返回错误，并在这里把 cleanup 做掉", func(t *testing.T) {
-		tr := &trace{}
-		boot, abort, err := start.New(ctx, start.Config{})
-		if err != nil {
-			t.Fatalf("New() = %v", err)
-		}
-		abort()
-		err = boot.Attach(traceCleanup(tr, "late"), nil)
-		if !errors.Is(err, start.ErrSealed) {
-			t.Errorf("Attach(封口后) = %v, want ErrSealed", err)
-		}
-		if got := tr.snapshot(); !equal(got, []string{"cleanup:late"}) {
-			t.Errorf("封口后的 cleanup = %v, want 恰好执行一次", got)
-		}
-	})
-
-	t.Run("nil Bootstrap", func(t *testing.T) {
-		tr := &trace{}
-		var boot *start.Bootstrap
-		err := boot.Attach(traceCleanup(tr, "orphan"), nil)
-		if err == nil || err.Error() != "start: Attach: bootstrap is nil" {
-			t.Errorf("Attach(nil) = %v", err)
-		}
-		if got := tr.snapshot(); !equal(got, []string{"cleanup:orphan"}) {
-			t.Errorf("nil Bootstrap 时的 cleanup = %v, want 在这里做掉", got)
-		}
-	})
-}
-
-func TestProjections(t *testing.T) {
-	ctx, cancel := cancellable()
-	defer cancel()
-	boot := newBoot(t, ctx, start.Config{})
-
-	if start.Logger(boot) != boot.Logger() {
-		t.Error("Logger(b) 与 b.Logger() 不是同一个")
-	}
-	if start.Health(boot) != boot.Health() {
-		t.Error("Health(b) 与 b.Health() 不是同一个")
-	}
-	if start.Emitter(boot) != boot.Emitter() {
-		t.Error("Emitter(b) 与 b.Emitter() 不是同一个")
-	}
 }

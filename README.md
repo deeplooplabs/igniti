@@ -91,10 +91,10 @@ Each directory with a `go.mod` is an independent module. The root module stays d
 | Core | `orbit`, `orbittest` |
 | Standard-library-oriented extensions | `contrib/builtin`, `contrib/web` (+ `web/client` HTTP clients with opt-in retry/circuit breaking), `contrib/messaging`, `contrib/registry`, `contrib/cluster`, `contrib/sql` |
 | Optional integrations | `contrib/config`, `contrib/grpc` (+ `grpc/client` opt-in unary retry/circuit-breaking interceptors), `contrib/messaging/kafka`, `contrib/messaging/topicbridge`, `contrib/registry/redis`, `contrib/schedule`, `contrib/log/zap`, `contrib/log/zerolog` |
-| Assembly layer | `contrib/start` (`Bootstrap` and the starter contract), `contrib/web/start`, `contrib/sql/start`, `contrib/messaging/kafka/start`; the application declares the starters it wants, and none is ever enabled implicitly |
+| Assembly layer | `contrib/start` (`Bootstrap` and the provider container), `contrib/web/start`, `contrib/sql/start`, `contrib/messaging/kafka/start`; the application registers ordinary constructors, and nothing is ever enabled implicitly |
 | OpenTelemetry | `contrib/telemetry`, `contrib/web/otel`, `contrib/grpc/otel`, `contrib/sql/otel`, `contrib/messaging/otel`; `contrib/telemetry/slog` is a package in the telemetry module |
 
-The assembly layer is an alternative to writing the composition by hand, not a container or a framework above `orbit.Run`: the application declares the starters it wants, the assembly layer finds each one's configuration section and constructs it, and the `Bootstrap` hands the units, checks, and closers to `orbit.Run`. It composes with [Wire](https://github.com/google/wire) without orbit importing it.
+The assembly layer is an alternative to writing the composition by hand, not a framework above `orbit.Run`: the application registers ordinary constructors with `start.Provide` — its own components and the starters alike — and the runtime container validates the whole dependency graph, calls the providers in dependency order, and injects every parameter by type; the `Bootstrap` hands the units, checks, and closers to `orbit.Run`.
 
 The telemetry module configures trace, metric, and log providers explicitly; it does not install OpenTelemetry globals or read exporter settings from the environment. See the [observability example](_examples/observability/README.md) and [telemetry package guide](contrib/telemetry/README.md).
 
@@ -110,8 +110,8 @@ The [`_examples/`](_examples/) directory contains eleven standalone, runnable Go
 | [`lifecycle`](_examples/lifecycle/) | Unit completion, failure handling, and shutdown behavior |
 | [`messaging`](_examples/messaging/) | In-memory messaging, retries, dead-letter handling, and ordering |
 | [`messaging-kafka`](_examples/messaging-kafka/) | Kafka producer/consumer integration and offset handling |
-| [`clean-arch`](_examples/clean-arch/) | Golden-path service: DDD/Clean layering assembled through the assembly layer with `Bootstrap` inside the Wire graph; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
-| [`start`](_examples/start/) | Assembly layer: starters for logging, probes, HTTP, and named database pools, wired by hand and with `Bootstrap` inside the Wire graph |
+| [`clean-arch`](_examples/clean-arch/) | Golden-path service: DDD/Clean layering with the whole dependency graph — starters, repositories, handlers, background units — wired by the provider container; HTTP API, PostgreSQL transactional outbox, Kafka consumption |
+| [`start`](_examples/start/) | Assembly layer: a runtime provider container — logging, probes, HTTP, and named database pools as ordinary providers next to the application's own constructors |
 | [`schedule`](_examples/schedule/) | Scheduled work and deterministic clock-based tests |
 | [`ha`](_examples/ha/) | Service registration and leader-election patterns |
 | [`grpc`](_examples/grpc/) | gRPC server lifecycle, graceful stop, and opt-in client resilience |

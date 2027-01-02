@@ -1,8 +1,8 @@
 // Package api 是业务 HTTP 接口：三条路由，背后是 kv.Store。
 //
-// 同一组路由支持两种装配形态：
-//   - 手工装配：Mount 把路由注册到 HTTP starter 的路由器上（webstart.Server.Mux）；
-//   - Google Wire：NewHandler 产出根 http.Handler，作为一个 provider 交给 webstart.Provide。
+// NewHandler 产出业务路由的根 handler，是依赖图里的一个产物：webstart.New 的 http.Handler 参数
+// 接的就是它，业务路由与健康探针同在 webstart 的路由树里、过同一条中间件链。
+// 要手工拼路由（不用装配层的 webstart.New）时用 Mount，把路由注册到自己的 mux 上。
 //
 // 探针不在这里：它们由 HTTP starter 在 Build 时挂上（GET /healthz/live、GET /healthz/ready）。
 package api
@@ -21,16 +21,16 @@ type Config struct {
 	Greeting string `yaml:"greeting" env:"EX_START_GREETING"`
 }
 
-// NewHandler 返回业务路由的根 handler——Wire provider 的形状：整个 handler 是依赖图里的一个产物，
-// 由 webstart.Provide 挂到 /。
+// NewHandler 返回业务路由的根 handler：整个 handler 是依赖图里的一个产物，
+// webstart.New 把它挂到 /。
 func NewHandler(cfg Config, store *kv.Store, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	Mount(mux, cfg, store, logger)
 	return mux
 }
 
-// Mount 把业务路由注册到 mux 上。手工装配时 mux 就是 HTTP starter 的路由器：
-// 业务路由与健康探针在同一棵路由树里，过同一条中间件链。
+// Mount 把业务路由注册到 mux 上。手工拼路由时 mux 就是自己的路由器；
+// 装配形态下 NewHandler 在它上面挂好业务路由，再交给 webstart.New。
 func Mount(mux *http.ServeMux, cfg Config, store *kv.Store, logger *slog.Logger) {
 	// handler 返回 5xx 时，原始错误记到装配层的日志器上，而不是 slog.Default()。
 	handle := func(fn web.Handler) http.Handler {

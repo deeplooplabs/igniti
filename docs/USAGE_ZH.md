@@ -20,7 +20,7 @@ go get github.com/deeplooplabs/orbit/contrib/web@latest
 其他集成都属于可选模块。每个嵌套模块分别发布版本，锁定版本时要使用该模块自己的版本。模块总览见[README 模块表](../README_ZH.md#模块)，API 参考见 [pkg.go.dev](https://pkg.go.dev/github.com/deeplooplabs/orbit)。
 
 ```bash
-go get github.com/deeplooplabs/orbit/contrib/start@latest        # 装配层：Bootstrap 与 starter 契约
+go get github.com/deeplooplabs/orbit/contrib/start@latest        # 装配层：Bootstrap 与 provider 容器
 go get github.com/deeplooplabs/orbit/contrib/web/start@latest  # 按 server.http 段装配 HTTP 服务、探针与中间件
 go get github.com/deeplooplabs/orbit/contrib/sql/start@latest  # 按 data.database 段装配具名连接池
 go get github.com/deeplooplabs/orbit/contrib/messaging/kafka/start@latest  # 按 messaging.kafka 段装配 Kafka 的发布器与订阅器
@@ -138,7 +138,7 @@ func run(
 
 `web.Chain` 中第一个 middleware 是最外层。不要给流式响应、SSE 或 WebSocket handler 套 `web.Timeout`；该工具会缓冲响应。listener 上的 `defer` 仅用于提前返回兜底；正常运行时由 HTTP Unit 负责关闭 server。
 
-这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `orbit` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`clean-arch` 示例](../_examples/clean-arch/README.md)完整演示了这种分层：依赖图由 [Wire](https://github.com/google/wire) 生成，日志器、探针、unit 与关停由装配层（`contrib/start`）按配置建好，装配点只负责装配与启动。
+这个片段是一个小服务的装配点。服务变大之后，把业务规则与用例放进不 import `orbit` 和任何驱动的包里，用适配器实现它们声明的端口，由一个组合根统一接线。[`clean-arch` 示例](../_examples/clean-arch/README.md)完整演示了这种分层：依赖图由 `contrib/start` 的 provider 容器接线，日志器、探针、unit 与关停由装配层按配置建好，适配器只声明普通构造函数，装配点只负责登记 provider 与启动。
 
 ### 健康检查与探针
 
@@ -149,36 +149,36 @@ func run(
 
 存活探针应与下游依赖状态解耦，避免依赖故障触发重启风暴。如果不使用 `net/http`，可以在相应传输层探针中调用 `Health.State`、`Health.Check` 或 `Health.Report`。
 
-### 让 starter 代劳装配
+### 让容器代劳装配
 
-上面的片段始终是标准的装配点。当"按配置建日志器和健康注册表、挑内核选项、排 closer 顺序"这套骨架在每个服务里重复出现时，可以交给 `contrib/start` 里可选的装配层。它是显式启用的：应用不要求，就不会构造或启用任何东西。
+上面的片段始终是标准的装配点。当"按配置建日志器和健康注册表、挑内核选项、排 closer 顺序"这套骨架在每个服务里重复出现时，可以交给 `contrib/start` 里可选的装配层。它是显式启用的：应用不要求，就不会构造或启用任何东西。它的核心是一个**运行时 provider 容器**：应用把普通构造函数登记进 `start.Provide`，`New` 先校验整张依赖图，再按依赖顺序逐个调用，把每个参数按类型注入进去。
 
 ```go
-boot, abort, err := start.New(ctx, cfg, start.With( // cfg 是应用的整份配置
-    sqlstart.Starter.With(sqlstart.WithHook(sqlLog)), // 要定制就用 starter 自己的 With
-    webstart.Starter,
+boot, abort, err := start.New(ctx, cfg, start.Provide( // cfg 是应用的整份配置
+    ops.New,                                                 // 业务组件：自己的 provider
+    sqlstart.New,                                            // starter：也是普通 provider
+    start.Value([]sqlstart.Option{sqlstart.WithLogging()}), // 定制也是 provider
+    kv.New,                                                  // 依赖 *sqlstart.Databases
+    api.NewHandler,                                          // 产出 http.Handler：服务的根
+    webstart.New,                                            // 依赖 http.Handler
 ))
 if err != nil {
     return err // 端口被占或数据库连不上在这一行报错，已建好的资源已回滚
 }
 defer abort() // 没走到 Run 时，把已建好的东西逆序回滚
 
-store, closeStore, err := kv.New(sqlstart.Starter.Get(boot), boot.Logger()) // 业务组件仍然是普通构造函数
-if err := boot.Attach(closeStore, err); err != nil {
-    return err
-}
-api.Mount(webstart.Starter.Get(boot).Mux(), cfg.API, store, boot.Logger())
-
+boot.Logger().Info("service starting", "http_addr", start.Resolve[*webstart.Server](boot).Addr())
 return boot.Run(opts...)
 ```
 
-- `start.New` 收应用的整份配置：按类型在其中找到 `start.Config` 与每个已声明 starter 的 `Config` 段（每一段必须在配置结构体里恰好出现一次），按 `orbit.logging`、`orbit.health` 两段建日志器和健康注册表，把配置里的关停预算换算成内核选项，然后按声明顺序启用 starter。校验、监听、启动期 Ping 都在 `start.New` 里执行，所以端口被占或数据库连不上会在这一行报错——它之前建好的资源也在这里按逆序回滚。
-- 业务组件仍然手工构造、手工接线，位置在它依赖的 starter 之后，产物用 `Starter.Get(boot)` 取。它们的收尾用 `boot.Attach(closeStore, err)`、`boot.Cleanup` 或 `boot.Closer` 登记：与 starter 的资源进同一张表，在内核的关资源阶段按登记逆序执行，排在日志刷出之前。
-- 产物要由应用补齐的 starter，用在 `start.New` 与 `Run` 之间。`kafkastart` 按 `orbit.messaging.kafka` 段建好发布器与订阅器，handler 在这之后挂，例如 `kafkastart.SubscribeTyped(kafkastart.Starter.Get(boot), "order_events", handleOrderEvent)`。每个带 `consumer` 块的端点在 `Run` 之前都要有 handler：缺了的话消费 unit 启动即失败，错误里写出缺的是谁。
-- 用 [Wire](https://github.com/google/wire) 时，`Bootstrap` 可以进依赖图，各 starter 自带 `Provide` 函数。注入器的 cleanup 用 `boot.Cleanup(cleanup)` 登记，而不是 defer 它，这样它跑在关资源阶段，而不是等 `Run` 返回之后。
+- `start.New` 收应用的整份配置与 `start.Provide` 登记的 provider。依赖图在构造任何东西**之前**校验完：重复产出、缺依赖、接口歧义、配置段缺失、环，全部先报出来，错误里带 provider 名与参数位置。然后按依赖顺序调用；彼此没有依赖的按登记顺序。
+- 每个参数按类型解析，顺序是：其他 provider 的产出 → 内置对象（`context.Context`、`*start.Bootstrap`、`*slog.Logger`、`*slog.LevelVar`、`*orbit.Health`、`*orbit.Emitter`、`start.Config`）→ 图里恰好唯一实现者的接口 → 按类型找到的配置段。可变参数 `...T` 在图里有产出 `[]T` 的 provider 时注入，否则传空——starter 的选项就是这么带的（`start.Value` 把值包成 provider）。
+- 校验、监听、启动期 Ping 都在 `start.New` 里执行，所以端口被占或数据库连不上会在这一行报错——它之前建好的资源也在这里按逆序回滚，错误带 provider 名前缀（`start: sql/start.New: sqlstart: database "main": ping: …`）。
+- 业务组件也是 provider，就是普通构造函数：依赖什么声明成参数，容器接线。返回 `(P, func(), error)` 的构造函数把收尾交给容器——与 starter 的资源进同一张表，在内核的关资源阶段按登记逆序执行，排在日志刷出之前。
+- 产物按类型取：`start.Resolve[T](boot)`（取不到直接 panic——那是装配代码的笔误），`start.Lookup[T]` 取不到返回 false。登记只在 `New` 之内；`New` 返回之后，登记方法返回 `ErrSealed`。
+- `kafkastart` 的订阅挂在依赖 `*Kafka` 的动作函数上（登记进 `Provide`，容器排在 starter 之后调用它），或在 `start.New` 与 `Run` 之间自己调 `Subscribe` / `SubscribeTyped`。每个带 `consumer` 块的端点在 `Run` 之前都要有 handler：缺了的话消费 unit 启动即失败，错误里写出缺的是谁。
 
-对只有一个 Unit 的 worker 或装配方式比较特殊的服务，直接用 `orbit.Run` 更小。契约、收尾顺序与 Wire 的组织方式见[核心设计](DESIGN.md) §16；[`_examples/start`](../_examples/start/README.md) 用手工与 Wire 两种形态跑同一个服务，可以与 [web 示例](../_examples/web/README.md)里不经装配层的手工接线对照着看。
-
+对只有一个 Unit 的 worker 或装配方式比较特殊的服务，直接用 `orbit.Run` 更小。契约、收尾顺序与容器规则见[核心设计](DESIGN.md) §16；[`_examples/start`](../_examples/start/README.md) 在容器上跑同一个服务，可以与 [web 示例](../_examples/web/README.md)里不经装配层的手工接线对照着看。
 ## 5. 用标准客户端调用下游服务
 
 客户端包保持标准库形状：`contrib/web/client` 返回普通的 `*http.Client`，`contrib/grpc/client` 提供给 `grpc.NewClient` 使用的 unary interceptor。两者都不接管连接生命周期——HTTP 的空闲连接或 `*grpc.ClientConn` 由调用方关闭（Unit 独占的客户端可在 `Up` 内 `defer`；长生命周期句柄可经 `orbit.WithClosers` 注册）。
@@ -261,6 +261,6 @@ func TestService(t *testing.T) {
 - 阅读[核心设计](DESIGN.md)，了解精确的生命周期与取消契约。
 - 阅读[配置指南](CONFIG.md)，了解 `contrib/config`。
 - 阅读[消息模型](MESSAGING.md)，了解 Publisher、Subscription、重试与 Kafka 模式。
-- 查看[clean-arch 示例](../_examples/clean-arch/README.md)，了解按 DDD/Clean 分层、跑在装配层上的 HTTP + PostgreSQL + Kafka 完整服务，依赖图由 Wire 生成。
-- 查看[start 示例](../_examples/start/README.md)，了解同一个服务分别用手工装配和 starter + Wire 装配的写法。
+- 查看[clean-arch 示例](../_examples/clean-arch/README.md)，了解按 DDD/Clean 分层、跑在装配层上的 HTTP + PostgreSQL + Kafka 完整服务，依赖图由容器接线。
+- 查看[start 示例](../_examples/start/README.md)，了解同一个服务分别用手工装配与容器装配的写法。
 - 修改本仓库前阅读[贡献与开发指南](../CONTRIBUTING_ZH.md)。
