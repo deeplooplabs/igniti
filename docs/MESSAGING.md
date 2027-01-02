@@ -557,7 +557,7 @@ orbit:
 - **消费参数（`Subscription`）**：驱动的 `ConsumerConfig` 字段（`group`、`start_offset`、`session_timeout` …，§8.3）与处理语义写在同一个块里，键不重复。处理语义留空一律取核心的默认行为：`concurrency`（默认 1）、`ordering`（`auto` / `key` / `partition`）、`ack_mode`（`auto` / `manual`）、`inflight_timeout`（默认 30s）、`buffer`（默认 0）、`retry: {attempts, delay}`（§5.3 的 `Retry` 中间件，`attempts` 含首次）、`dead_letter`。
 - **`dead_letter`**：死信的逻辑 topic 名。handler 处理失败的消息经 §5.4 的 `DLQErrorHandler` 转投到它——它必须是另一个带 `producer` 的端点；没配的端点沿用核心默认（§5.2：不确认，订阅以失败退出）。
 
-`Build` 在 `start.New` 这一行同步执行，按逻辑名排序（映射的迭代顺序不确定，排序让日志、报错与收尾顺序可复现）：先校验全部配置（任何一个端点写错都不打开连接），再逐个打开集群并登记关闭，全部集群共用一份 10s 预算 Ping 一遍，然后建发布器与订阅器，最后登记名为 `kafka` 的消费 unit（有订阅端点时）与同名的健康检查（一个检查项盖住全部集群）。配置写错、Kafka 连不上都在 `start.New` 报错，已建好的资源在那里逆序回滚。
+`Build` 在 `start.New` 这一行同步执行，按逻辑名排序（映射的迭代顺序不确定，排序让日志、报错与收尾顺序可复现）：先校验全部配置（任何一个端点写错都不打开连接），再逐个打开集群并登记关闭，全部集群共用一份 10s 预算 Ping 一遍，然后建发布器与订阅器，最后登记名为 `kafka` 的消费 unit（有订阅端点时）与同名的健康检查（一个检查项盖住全部集群；`WithoutReadinessCheck()` 时不登记）。配置写错、Kafka 连不上都在 `start.New` 报错，已建好的资源在那里逆序回滚。
 
 ```go
 boot, abort, err := start.New(ctx, cfg, start.Provide(
@@ -581,7 +581,7 @@ return boot.Run()
 ```
 
 - **handler 要在 `Run` 之前挂齐**：`Subscribe` / `SubscribeTyped` 只能挂在配了 `consumer` 的端点上，每个逻辑 topic 一次（重复报 `ErrDuplicateSubscription`）；`consumer` 块推出的选项先作用，调用时传的 opts 排在它们之后，可以覆盖。配成 consumer 的端点只要有一个没挂 handler，消费 unit 启动即失败，错误里列出缺的逻辑名。
-- **定制**（经 `[]kafkastart.Option` 的 provider 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针。
+- **定制**（经 `[]kafkastart.Option` 的 provider 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针；`WithoutReadinessCheck()` 不把 `kafka` 登记进健康检查表——入口不走 Kafka 的服务（HTTP 接单、事件经 outbox 补发）用它：Kafka 故障不再把实例摘出流量，代价是就绪探针的响应体里不再出现 kafka 项。两个开关互相独立，启动期 Ping 照旧。
 - **预算**：关停时消费 unit 先排空（至多 `inflight_timeout`）再关订阅器（至多 receiver close timeout），之后才轮到 closer。`orbit.shutdown_timeout` 盖不住这两段之和时，`Build` 记一条 Warn 并给出需要的值，只告警不改配置（§6.3）。
 - **机密**：映射不参与环境变量覆盖（`contrib/config` 的 env tag 进不了 map），`sasl.password` 在 YAML 里用 `${VAR}` 引用。
 

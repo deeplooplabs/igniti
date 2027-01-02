@@ -53,7 +53,8 @@
 //
 // Build 按逻辑名排序（映射的迭代顺序不确定，排序让日志与报错可复现）做五件事：先校验全部配置，
 // 再按 brokers 归并出集群、逐个打开并登记关闭，然后 Ping 一遍，接着建发布器与订阅器，
-// 最后登记名为 kafka 的消费 unit 与同名的健康检查。端点级规则在这里校验（topic、consumer.group 必填，
+// 最后登记名为 kafka 的消费 unit 与同名的健康检查（WithoutReadinessCheck 时不登记，Kafka
+// 故障不再影响就绪探针）。端点级规则在这里校验（topic、consumer.group 必填，
 // 处理语义的字段不许为负，dead_letter 必须指向另一个带 producer 的端点）；producer / consumer 块里
 // 驱动参数的校验沿用 contrib/messaging/kafka，在建生产者、消费者时报错。消费 unit 在全部 unit
 // 停止之前一直是运行的；发布器与集群连接在其后按建好的逆序关闭（发布器先把自己的生产者冲刷、关闭）。
@@ -117,6 +118,17 @@ type Option func(*Kafka)
 func WithoutPing() Option {
 	return func(k *Kafka) {
 		k.ping = false
+	}
+}
+
+// WithoutReadinessCheck 不把 kafka 检查项登记进健康检查表。默认登记：就绪探针报告它，
+// 集群连不上时探针 503，编排器把实例摘出流量。服务入口不走 Kafka 时用它——比如 HTTP 接单、
+// 事件经 outbox 补发的服务，Kafka 故障不该摘流，要的是"Kafka 故障期间继续接单"的姿势；
+// 代价是探针的响应体里不再出现 kafka 项，Kafka 连不上了探针看不出来，只能靠消费侧的报错日志。
+// 启动期 Ping 不受影响（要一并关掉用 WithoutPing）；消费 unit、发布器与订阅器照常。
+func WithoutReadinessCheck() Option {
+	return func(k *Kafka) {
+		k.readinessCheck = false
 	}
 }
 
@@ -200,6 +212,7 @@ type Kafka struct {
 	isolationSet        bool                                               // WithErrorIsolation 是否调用过（nil 是合法入参）
 	closeTimeout        time.Duration                                      // WithReceiverCloseTimeout
 	ping                bool
+	readinessCheck      bool
 
 	mu         sync.Mutex
 	built      bool
@@ -214,11 +227,12 @@ type Kafka struct {
 // newKafka 是构造函数：只存配置，不连接、不校验（两件事都在 Build 里）。
 func newKafka(cfg Config) *Kafka {
 	return &Kafka{
-		cfg:          maps.Clone(cfg),
-		ping:         true,
-		closeTimeout: messaging.DefaultReceiverCloseTimeout,
-		byName:       make(map[string]endpoint, len(cfg)),
-		subscribed:   make(map[string]struct{}),
+		cfg:            maps.Clone(cfg),
+		ping:           true,
+		readinessCheck: true,
+		closeTimeout:   messaging.DefaultReceiverCloseTimeout,
+		byName:         make(map[string]endpoint, len(cfg)),
+		subscribed:     make(map[string]struct{}),
 	}
 }
 
@@ -361,8 +375,11 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 	}
 
 	// 一个检查项盖住全部集群：就绪探针按它报告，连不上的集群在报错里按 brokers 认出来。
-	if err := b.Check(checkName, func(ctx context.Context) error { return pingAll(ctx, clusters) }); err != nil {
-		return err
+	// WithoutReadinessCheck 时不登记：Kafka 故障不再影响就绪探针，响应体里也不再出现 kafka 项。
+	if k.readinessCheck {
+		if err := b.Check(checkName, func(ctx context.Context) error { return pingAll(ctx, clusters) }); err != nil {
+			return err
+		}
 	}
 
 	k.mu.Lock()
@@ -373,7 +390,8 @@ func (k *Kafka) Build(ctx context.Context, b start.Builder) error {
 	k.built = true
 	k.mu.Unlock()
 	logger.Debug("kafkastart: ready",
-		"clusters", clusterKeys(clusters), "producers", producers, "consumers", consumers, "ping", k.ping)
+		"clusters", clusterKeys(clusters), "producers", producers, "consumers", consumers,
+		"ping", k.ping, "check", k.readinessCheck)
 	return nil
 }
 

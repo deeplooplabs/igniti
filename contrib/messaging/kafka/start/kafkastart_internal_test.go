@@ -689,6 +689,40 @@ func TestKafka_HealthCheck(t *testing.T) {
 	}
 }
 
+// 不把 kafka 检查项登记进就绪探针：报告里没有这一项，集群连不上与否探针都看不见——
+// "Kafka 故障期间继续接单"的姿势。发布器、订阅器与消费 unit 照常装配。
+func TestKafka_WithoutReadinessCheck(t *testing.T) {
+	log := installFakeClusters(t, func(key string, c *fakeCluster) {
+		if key == key1 {
+			c.pingErr = errors.New("connection refused")
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boot, _ := use(t, ctx, ordersEvents(), WithoutPing(), WithoutReadinessCheck())
+
+	if report := boot.Health().Report(ctx); len(report) != 0 {
+		t.Errorf("健康检查项 = %v, want 空", report)
+	}
+	// 集群恢复与否，探针里都不会再出现 kafka 项。
+	log.cluster(key1).pingErr = nil
+	if report := boot.Health().Report(ctx); len(report) != 0 {
+		t.Errorf("集群恢复后健康检查项 = %v, want 空", report)
+	}
+}
+
+// WithoutReadinessCheck 只关检查项，启动期 Ping 照旧：集群连不上，New 还是报错。
+func TestKafka_WithoutReadinessCheck_StillPings(t *testing.T) {
+	installFakeClusters(t, func(key string, c *fakeCluster) {
+		if key == key1 {
+			c.pingErr = errors.New("connection refused")
+		}
+	})
+	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()},
+		start.Provide(New, start.Value([]Option{WithoutReadinessCheck()})))
+	wantErr(t, "start.New()", "start: kafka/start.New: kafkastart: ping "+key1+": connection refused", err)
+}
+
 // ---- 关停预算 ----
 
 // orbit.shutdown_timeout 盖不住消费端的排空预算时 Build 告警，并给出数字；只告警，不改配置。
