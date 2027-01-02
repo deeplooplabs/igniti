@@ -221,12 +221,12 @@ func orderModule(ctx context.Context, db *sql.DB, b *memory.Broker, topic messag
 | `lynx.Get()` / `slog.SetDefault` / `WithIsolated` | 无（没有全局槽） |
 | `app.Run()` + `app.Close()` | `orbit.Run(ctx, units, opts...)` + `cancel()` |
 | 15 个 `lynx.*` 生命周期 topic | 创建 `orbit.Emitter`，用 `WithEmitter` 接入 `Run` 并订阅其强类型生命周期 Topic；自定义业务事件用 `NewTopic[T]` |
-| `boot.Bootstrap`（5 个钩子切片命名类型） | 装配层 `contrib/start` 的 `Bootstrap` + 各模块 starter：显式声明（`start.With`），没有钩子切片类型（DESIGN §16）；或不用装配层：Wire 在应用侧 + `defer cleanup()`（见 §4） |
+| `boot.Bootstrap`（5 个钩子切片命名类型） | 装配层 `contrib/start` 的 `Bootstrap` + 各模块 starter：普通 provider 显式登记进 `start.Provide`（DESIGN §16）；或不用装配层：Wire 在应用侧 + `defer cleanup()`（见 §4） |
 | `lynxtest.Run(t, setup, ...)` | `orbittest.Run(t, fn)` |
 
 ## 4. Wire 集成：Wire 只造依赖，装配用普通 Go 写
 
-下面是不用装配层的写法。仓库里用 Wire 的示例现在都走装配层（[`_examples/start`](../_examples/start/README.md) 的 Wire 形态，以及本节末尾的形态），这段代码只作对照。
+下面是不用装配层的写法。仓库里的示例现在都不用 Wire（装配层自带 provider 容器，见本节末尾），这段代码只作手工接线的对照。
 
 注入器除了 units，还要把装配点要用的句柄（探针的检查对象、closers）交出来——它们必须与 units 出自同一张依赖图，否则装配点只能另建一份，探针查到的就不是服务在用的那个连接：
 
@@ -299,12 +299,12 @@ func run(ctx context.Context) error {
 
 两点工程细节：
 
-- wire 以 `tool` 指令声明在示例的 `go.mod` 里，用 `go tool wire ./...` 重新生成，生成物要提交。不要用 `go generate`：Wire 写进生成物的指令带 `-mod=mod`，在 go.work 下会报错。
-- 只有一个 `func()` cleanup、又想让它进关停阶段的资源，用 `contrib/builtin/wire` 的 `NewCleanup` 包成幂等 closer；资源本身就是带 ctx 的 `Closer` 时直接登记它。用装配层时不需要这层包装：`Boot.Cleanup(cleanup)` 直接登记。
+- 自己用 Wire 时：wire 以 `tool` 指令声明在 `go.mod` 里，用 `go tool wire ./...` 重新生成，生成物要提交。不要用 `go generate`：Wire 写进生成物的指令带 `-mod=mod`，在 go.work 下会报错。仓库里的示例已不用 Wire。
+- 只有一个 `func()` cleanup、又想让它进关停阶段的资源，用 `contrib/builtin/wire` 的 `NewCleanup` 包成幂等 closer；资源本身就是带 ctx 的 `Closer` 时直接登记它。用装配层时不需要这层包装：provider 交出的 `func()` 由容器自动登记进收尾表，登记之后不要再 `defer`。
 
-**用了装配层（`contrib/start`）时是另一种形态**：`Bootstrap` 进依赖图，starter 与业务组件的启用、收尾登记由 provider 之间的依赖关系决定，装配点只剩三行——`initialize` → `d.Boot.Cleanup(cleanup)` → `d.Boot.Run()`。注入器的 cleanup 交给 Bootstrap，不再 `defer`。见 DESIGN §16.5 与 [`_examples/start`](../_examples/start/README.md)（同一个服务的手工 / Wire 两种形态）；完整可运行的分层服务（DDD/Clean 分层 + PostgreSQL outbox + Kafka）见 [`_examples/clean-arch`](../_examples/clean-arch/README.md)。Kafka 那一段同理：集群连接、发布器、订阅器由 `contrib/messaging/kafka/start` 按配置段 `orbit.messaging.kafka` 代建，订阅型适配器的 provider 收 `*kafkastart.Kafka` 挂 handler，见 [MESSAGING.md](./MESSAGING.md) §8.7。
+**用了装配层（`contrib/start`）时没有 Wire**：构造函数直接登记进 `start.Provide`，容器先校验整张依赖图（重复产出、缺依赖、歧义、环都在构造任何东西之前报错），再按依赖顺序逐个调用、按类型注入参数——Wire 在运行时做的事，这里不需要代码生成。provider 的 `(P, func(), error)` 收尾由容器自动登记进收尾表，不再 `defer`。见 DESIGN §16 与 [`_examples/start`](../_examples/start/README.md)；完整可运行的分层服务（DDD/Clean 分层 + PostgreSQL outbox + Kafka）见 [`_examples/clean-arch`](../_examples/clean-arch/README.md)。Kafka 那一段同理：集群连接、发布器、订阅器由 `contrib/messaging/kafka/start` 按配置段 `orbit.messaging.kafka` 代建；订阅的 handler 挂在依赖 `*Kafka` 的动作函数里，见 [MESSAGING.md](./MESSAGING.md) §8.7。
 
-**为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。orbit 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。装配层不改变这个结论，只是把装配那一步里每个服务都相同的骨架收进了 starter：模块贡献的是带 `Provide` 的 starter，一个类型一个 provider，不需要聚合同类型的 provider；业务组件的 unit 与 closer 由组件自己的 provider 经 `Builder` 登记。
+**为什么不用"命名函数类型"让 Wire 聚合模块贡献**：Wire 不能把多个同类型 provider 聚合（会报重复绑定），lynx 的 `boot.Bootstrap` 正是用 5 个钩子切片命名类型绕过这一点，结果示例里全是 `NewDrains() { return nil }` 这类空壳 provider。orbit 的做法是**让 Wire 只负责依赖图，装配那一步用普通 Go 显式写**——框架不认识 Wire。装配层不改变这个结论：容器同样是**一个类型一个 provider**（重复产出在校验期报错），模块贡献的是普通 provider，不需要聚合同类型的 provider；业务组件的 unit 与 closer 由组件自己的 provider 在构造时经 `Builder` 登记。
 
 ## 5. 渐进迁移桥接与它的硬边界
 

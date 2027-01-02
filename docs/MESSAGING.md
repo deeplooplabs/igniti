@@ -525,9 +525,9 @@ broker, err := kafka.NewBroker(kafka.Config{
 
 ### 8.7 starter：按配置代为装配（`contrib/messaging/kafka/start`）
 
-> 导入路径：`import kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"`（包名是 `kafkastart`，与路径末段 `start` 不同，导入时写上别名）。它是独立 module：只用驱动、自己装配的不必 `go get` 它。装配契约（声明、启用、收尾表、Wire）见 [DESIGN.md](./DESIGN.md) §16。
+> 导入路径：`import kafkastart "github.com/deeplooplabs/orbit/contrib/messaging/kafka/start"`（包名是 `kafkastart`，与路径末段 `start` 不同，导入时写上别名）。它是独立 module：只用驱动、自己装配的不必 `go get` 它。装配契约（provider 容器、收尾表）见 [DESIGN.md](./DESIGN.md) §16。
 
-§6.5 那套手工装配——建 `Broker`、派生 `Sender` / `Receiver`、组 `Publishers` / `Subscriptions`、`WithClosers(broker, pm)`、`Health.Register`、启动期 `Ping`——由 starter 代劳。应用声明它，再把订阅的 handler 挂上。
+§6.5 那套手工装配——建 `Broker`、派生 `Sender` / `Receiver`、组 `Publishers` / `Subscriptions`、`WithClosers(broker, pm)`、`Health.Register`、启动期 `Ping`——由 starter 代劳。应用把 `New` 登记进 `start.Provide`，再把订阅的 handler 挂上。
 
 配置段是应用配置里类型为 `Config` 的那一个字段（装配层按类型找到它），习惯上放在 `orbit.messaging.kafka`。它是以逻辑 topic 名为键的映射，名字由应用自定：
 
@@ -560,13 +560,16 @@ orbit:
 `Build` 在 `start.New` 这一行同步执行，按逻辑名排序（映射的迭代顺序不确定，排序让日志、报错与收尾顺序可复现）：先校验全部配置（任何一个端点写错都不打开连接），再逐个打开集群并登记关闭，全部集群共用一份 10s 预算 Ping 一遍，然后建发布器与订阅器，最后登记名为 `kafka` 的消费 unit（有订阅端点时）与同名的健康检查（一个检查项盖住全部集群）。配置写错、Kafka 连不上都在 `start.New` 报错，已建好的资源在那里逆序回滚。
 
 ```go
-boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter.With(kafkastart.WithLogging())))
+boot, abort, err := start.New(ctx, cfg, start.Provide(
+    kafkastart.New,
+    start.Value([]kafkastart.Option{kafkastart.WithLogging()}), // 要定制就再登记一个 []Option 的 provider
+))
 if err != nil {
     return err // 配置写错、Kafka 连不上都在这一行
 }
 defer abort()
 
-k := kafkastart.Starter.Get(boot)
+k := start.Resolve[*kafkastart.Kafka](boot) // 依赖 *Kafka 的动作函数也能挂 handler，见下
 if err := kafkastart.SubscribeTyped(k, "order_events", handleOrderEvent); err != nil {
     return err
 }
@@ -578,11 +581,11 @@ return boot.Run()
 ```
 
 - **handler 要在 `Run` 之前挂齐**：`Subscribe` / `SubscribeTyped` 只能挂在配了 `consumer` 的端点上，每个逻辑 topic 一次（重复报 `ErrDuplicateSubscription`）；`consumer` 块推出的选项先作用，调用时传的 opts 排在它们之后，可以覆盖。配成 consumer 的端点只要有一个没挂 handler，消费 unit 启动即失败，错误里列出缺的逻辑名。
-- **定制**（经 `kafkastart.Starter.With` 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针。
+- **定制**（经 `[]kafkastart.Option` 的 provider 带上）：`WithLogging()` 给每条订阅挂日志中间件（处理成功记 Debug、失败记 Error，排在最外层）；`WithPublishMiddleware` / `WithSubscribeMiddleware` 作用于全部发布器 / 订阅；`WithPublisherMarshaler` / `WithSubscriberMarshaler` 换掉两侧默认的 JSON 编解码器；`WithErrorIsolation` 见 §6.4；`WithErrorHandler(fn)` 换掉处理失败的默认动作，与任何 `dead_letter` 互斥（两者都在定义"处理失败怎么办"）；`WithReceiverCloseTimeout` 调每条订阅关闭 Receiver 的预算；`WithoutPing()` 关掉启动期 Ping——Kafka 在启动时未必可达时用，连通性交给就绪探针。
 - **预算**：关停时消费 unit 先排空（至多 `inflight_timeout`）再关订阅器（至多 receiver close timeout），之后才轮到 closer。`orbit.shutdown_timeout` 盖不住这两段之和时，`Build` 记一条 Warn 并给出需要的值，只告警不改配置（§6.3）。
 - **机密**：映射不参与环境变量覆盖（`contrib/config` 的 env tag 进不了 map），`sasl.password` 在 YAML 里用 `${VAR}` 引用。
 
-Wire：`kafkastart.Provide(b)` 启用 starter 并产出 `*kafkastart.Kafka`；`kafkastart.Publishers(b)` 是只要发布器时的投影 provider。订阅型适配器的 provider 收 `*kafkastart.Kafka`、在构造时挂 handler，它的返回值要被注入器用到，否则 Wire 不会构造它。
+业务构造函数直接把 `*kafkastart.Kafka` 声明成参数（容器把它排在 `New` 之后调用）；只要发布器时用 `k.Publishers()`。订阅的 handler 挂在依赖 `*Kafka` 的动作函数里——登记进 `start.Provide` 的动作函数都会被调用，不存在"返回值没被用到就不构造"的问题。
 
 ---
 
