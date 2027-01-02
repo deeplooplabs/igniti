@@ -208,13 +208,13 @@ func OpenDatabases(t testing.TB, databases sqlstart.Config, opts ...sqlstart.Opt
 	t.Helper()
 	var cfg bootConfig
 	cfg.Orbit.Data.Database = databases
-	// opts 是具名的 Option 切片，Starter.With 摊不开它：用 start.WithOptions 转交。
-	boot, abort, err := start.New(context.Background(), cfg, start.With(start.WithOptions(sqlstart.Starter, opts...)))
+	// opts 是具名的 Option 切片：start.Value 把它包成一个 provider，starter 的可变参数从它注入。
+	boot, abort, err := start.New(context.Background(), cfg, start.Provide(sqlstart.New, start.Value(opts)))
 	if err != nil {
 		t.Fatalf("enable the sql starter: %v", err)
 	}
 	t.Cleanup(abort)
-	return sqlstart.Starter.Get(boot)
+	return start.Resolve[*sqlstart.Databases](boot)
 }
 
 // StartKafka 只启用 Kafka starter，按 endpoints 连接 compose 栈里的 Kafka（启动期 Ping）。
@@ -229,10 +229,10 @@ func StartKafka(t testing.TB, ctx context.Context, endpoints kafkastart.Config) 
 	// starter 才不提示预算不足。测试并不真的等它。
 	cfg.Orbit.ShutdownTimeout = 45 * time.Second
 	cfg.Orbit.Messaging.Kafka = endpoints
-	boot, abort, err := start.New(ctx, cfg, start.With(kafkastart.Starter))
+	boot, abort, err := start.New(ctx, cfg, start.Provide(kafkastart.New))
 	if err != nil {
 		t.Fatalf("enable the kafka starter: %v", err)
 	}
 	t.Cleanup(abort)
-	return boot, kafkastart.Starter.Get(boot)
+	return boot, start.Resolve[*kafkastart.Kafka](boot)
 }

@@ -10,16 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/google/wire"
-
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/orderapp"
 	"github.com/deeplooplabs/orbit/contrib/web"
 )
 
-// ProviderSet 贡献业务路由的根 handler。入站适配器只依赖应用服务，不认识仓储的具体实现。
-var ProviderSet = wire.NewSet(Handler)
-
-// Handler 组装业务路由，作为根 handler 交给 web starter。错误到 HTTP 响应的映射只有
+// Handler 组装业务路由，产出根 http.Handler：webstart.New 的 http.Handler 参数接住它，
+// 业务路由与健康探针因此落在同一棵路由树、过同一条中间件链。错误到 HTTP 响应的映射只有
 // handler 选项里的一处，见 problem。
 func Handler(orders *orderapp.Service, logger *slog.Logger) http.Handler {
 	handles := []web.HandlerOption{

@@ -25,34 +25,31 @@ import (
 //
 // 返回值是内核结果与收尾结果的合并（errors.Join）：优雅关停且收尾无错时为 nil。
 // 几条路径的行为：
-//   - 有 starter 启用失败（经 Enable，New 里声明的失败不会走到这里）、而调用方没检查 Enable 的错误：
-//     Run 回滚已建好的资源，返回 Enable 记下的那个错误；
 //   - 一个 unit 都没登记：返回内核的 ErrNoUnits（附一句提示），收尾照常执行；
-//   - Bootstrap 已被 Abort，或 Run 已经调用过：返回包裹 ErrSealed 的错误，不做任何事。
+//   - Bootstrap 已被 Abort，或 Run 已经调用过：返回包裹 ErrSealed 的错误，不做任何事；
+//   - 在 provider 里调用（装配尚未完成）：返回错误，不做任何事。
 func (b *Bootstrap) Run(opts ...orbit.Option) error {
 	b.mu.Lock()
 	switch b.state {
-	case stateFailed:
-		cause := b.failed
-		b.mu.Unlock()
-		_ = b.Abort() // 回滚已建好的资源；收尾错误已由 Abort 记日志
-		return cause
-	case stateBuilding:
+	case stateAssembled:
 		b.state = stateRunning
+	case stateBuilding:
+		b.mu.Unlock()
+		return errors.New("start: Run called during assembly (inside a provider)")
 	default:
 		err := b.sealedLocked()
 		b.mu.Unlock()
 		return err
 	}
 	units := b.units
-	starters := append([]string(nil), b.starters...)
+	providers := append([]string(nil), b.providers...)
 	runOpts := b.runOptionsLocked(opts)
 	b.mu.Unlock()
 
-	b.logger.Info("start: assembled", "starters", starters, "units", len(units))
+	b.logger.Info("start: assembled", "providers", providers, "units", len(units))
 	runErr := orbit.Run(b.ctx, units, runOpts...)
 	if errors.Is(runErr, orbit.ErrNoUnits) {
-		runErr = fmt.Errorf("%w: register one with Bootstrap.Unit or a starter", runErr)
+		runErr = fmt.Errorf("%w: register one from a provider (Bootstrap.Unit)", runErr)
 	}
 
 	b.mu.Lock()
@@ -66,9 +63,9 @@ func (b *Bootstrap) Run(opts ...orbit.Option) error {
 }
 
 // Abort 回滚还没交给 Run 的 Bootstrap：逆序执行收尾表里的全部条目（Closer 与 Cleanup 登记的），
-// 刷出日志，然后封口。经 Enable 启用 starter 失败后的回滚与 Wire 的 cleanup 都走这里。
+// 刷出日志，然后封口。New 返回的 cleanup 在没走到 Run 时走的就是它。
 //
-// 返回收尾中出现的错误；Wire 的 cleanup 不返回错误，所以同样的错误也记一条 Error 日志。
+// 返回收尾中出现的错误；New 返回的 cleanup 不返回错误，所以同样的错误也记一条 Error 日志。
 // 幂等：重复调用、Run 已经开始之后的调用都是 no-op；并发调用会等第一次回滚做完才返回。
 func (b *Bootstrap) Abort() error {
 	b.abortOnce.Do(func() {
@@ -79,12 +76,12 @@ func (b *Bootstrap) Abort() error {
 	return b.abortErr
 }
 
-// abort 是回滚本身：把装配态或失败态的 Bootstrap 置为 aborted，逆序执行整张收尾表，最后刷出日志。
-// report 非 nil 时用它报告收尾错误；已经不在装配态 / 失败态时什么都不做。
+// abort 是回滚本身：把还没交给 Run 的 Bootstrap（装配中、已装配、某个 provider 失败）置为 aborted，
+// 逆序执行整张收尾表，最后刷出日志。report 非 nil 时用它报告收尾错误；其余状态什么都不做。
 func (b *Bootstrap) abort(report func(error)) error {
 	b.mu.Lock()
 	switch b.state {
-	case stateBuilding, stateFailed:
+	case stateBuilding, stateAssembled, stateFailed:
 		b.state = stateAborted
 	default:
 		b.mu.Unlock()

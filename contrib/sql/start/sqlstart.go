@@ -1,5 +1,5 @@
-// Package sqlstart 是 contrib/sql 的 starter：声明之后由装配层按 orbit.data.database 这一段配置
-// 批量打开连接池，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
+// Package sqlstart 是 contrib/sql 的 start 模块：一个普通 provider，由装配层按 orbit.data.database
+// 这一段配置批量打开连接池，启动期 Ping 一遍、登记健康检查，关闭挂进 Bootstrap 的收尾。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
 // 习惯上放在 orbit.data.database。它是一个以库名为键的映射，名字由应用自定，取库时用它：
@@ -23,16 +23,19 @@
 //	      dsn: ${READONLY_DSN}
 //	      pool: {}
 //
-// 用法只有两步：声明 starter（要日志钩子、要关 Ping 就用它的 With 带上），取它的产物按名字取库。
+// 用法只有两步：把 New 登记进 start.Provide（要选项就再登记一个 []Option 的 provider），业务构造函数
+// 把 *Databases 声明成参数、按名字取库。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(sqlstart.Starter.With(sqlstart.WithLogging())))
+//	boot, abort, err := start.New(ctx, cfg, start.Provide(
+//	    sqlstart.New,
+//	    start.Value([]sqlstart.Option{sqlstart.WithLogging()}),
+//	    newOrderRepo,
+//	))
 //	if err != nil {
 //	    return err // 驱动没注册、数据库连不上都在这里报，不会拖到第一次查询
 //	}
 //	defer abort()
-//	db, err := sqlstart.Starter.Get(boot).Get("main")
-//
-// Google Wire：Provide 同时是 provider，产出 *Databases；业务构造函数按名字取库。
+//	return boot.Run()
 //
 //	func NewOrderRepo(dbs *sqlstart.Databases) (*OrderRepo, error) {
 //	    db, err := dbs.Get("main")
@@ -112,11 +115,24 @@ func (c Database) config() orbitsql.Config {
 	}
 }
 
-// Starter 是数据库 starter 的声明：名字是 sql，配置段是应用配置里类型为 Config 的字段，产物是 *Databases。
-// 传给 start.With 声明它；要产物时用 Starter.Get。
-var Starter = start.NewStarter("sql", newDatabases, (*Databases).Build)
+// New 是数据库 starter 的 provider：配置段 + Bootstrap（+ 选项）→ 建好的 *Databases。
+// 登记进 start.Provide；选项经一个 []Option 的 provider 注入（见 start.Value 的文档）。
+// 装配层按依赖关系排在依赖它的业务构造函数之前调用它。
+func New(cfg Config, b *start.Bootstrap, opts ...Option) (*Databases, error) {
+	d := newDatabases(cfg)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
+	if err := d.Build(b.Context(), b); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
 
-// Option 定制 starter 的产物，在 Build 之前作用在 *Databases 上：经 Starter.With 带上。
+// Option 定制 starter 的产物，在 Build 之前作用在 *Databases 上：
+// 经一个 []Option 的 provider 注入（start.Value([]sqlstart.Option{...})）。
 type Option func(*Databases)
 
 // WithHook 给每个连接池接上驱动层中间件（orbitsql.WithHook）：按传入顺序嵌套，先传入者最外层。
@@ -244,10 +260,10 @@ func (d *Databases) hooksFor(logger *slog.Logger) ([]orbitsql.Hook, error) {
 	return append([]orbitsql.Hook{logging}, d.hooks...), nil
 }
 
-// Get 按名字取连接池。名字没有配置、或 starter 还没启用时返回错误。
+// Get 按名字取连接池。名字没有配置、或还没经过 New 装配时返回错误。
 func (d *Databases) Get(name string) (*sql.DB, error) {
 	if !d.built {
-		return nil, errors.New("sqlstart: databases are not built: take them from sqlstart.Starter (Get) or Provide")
+		return nil, errors.New("sqlstart: databases are not built: take *Databases from the container (sqlstart.New)")
 	}
 	db, ok := d.dbs[name]
 	if !ok {
@@ -259,13 +275,6 @@ func (d *Databases) Get(name string) (*sql.DB, error) {
 // Names 返回全部库名，按字典序。
 func (d *Databases) Names() []string {
 	return slices.Sorted(maps.Keys(d.cfg))
-}
-
-// Provide 是 Wire 的 provider：启用 starter，产出 *Databases 供业务构造函数按名字取库。
-// 要选项（日志钩子、中间件、关闭 Ping）时，声明在 start.With 里、由 Get 取产物；
-// 或照它的样子写一个自己的 provider。
-func Provide(b *start.Bootstrap) (*Databases, error) {
-	return Starter.Enable(b)
 }
 
 // list 把库名排成一行（错误信息用）；一个库都没配置时说 none。

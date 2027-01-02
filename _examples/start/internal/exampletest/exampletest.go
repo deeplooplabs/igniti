@@ -1,7 +1,7 @@
 // Package exampletest 是示例的测试辅助，只被 _test.go 文件 import。
 //
-// 手工装配（根目录）与 Wire 装配（wire/）是同一个服务的两种装配点，必须行为一致：这里把两者的
-// 端到端场景写成同一份，分别拿两个 run 函数跑一遍。
+// 端到端场景在这里写成可复用的函数，装配点（main 的 run）与用到它的组件测试跑同一份：
+// 组件自己被怎么构造，与装配层实际构造它的方式，行为始终一致。
 package exampletest
 
 import (
@@ -30,7 +30,7 @@ import (
 	"github.com/deeplooplabs/orbit/contrib/start"
 )
 
-// Run 是装配点的形状：两个装配点（手工、Wire）都是它。
+// Run 是装配点的形状：main.go 的 run 是它，别的装配形态也可以拿同一组场景跑。
 type Run func(ctx context.Context, cfg appconfig.Config, opts ...orbit.Option) error
 
 // App 是一次示例运行对外可见的部分：两个端口的地址与两个库的 DSN。
@@ -108,14 +108,15 @@ func FailsFastWhenTheHTTPPortIsTaken(t testing.TB, run Run) {
 	defer ln.Close()
 
 	err = run(context.Background(), cfg, orbit.WithSignals())
-	if err == nil || !strings.Contains(err.Error(), "start: web:") || !strings.Contains(err.Error(), "listen") {
+	if err == nil || !strings.Contains(err.Error(), "start: web/start.New: webstart:") || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("run error = %v, want the web starter's listen failure", err)
 	}
 	app.AssertFree(t, "ops")
 }
 
 // FailsWhenADatabaseIsNotConfigured：业务组件按名字取库，名字没有配置就在装配期报错。
-// 失败发生之前 starter 已经启用、建了资源（运维端口的监听，手工装配下还有业务端口的），回滚要把它们都关掉。
+// 失败发生之前 starter 已经启用、建了资源（运维端口的监听），回滚要把它们都关掉；业务端口此时
+// 还没监听——它的 provider 在 kv.New 之后（根 handler 要 kv 的产物）。
 func FailsWhenADatabaseIsNotConfigured(t testing.TB, run Run) {
 	t.Helper()
 	cfg, app := New(t)
@@ -297,7 +298,7 @@ type DSNs struct{ Main, Archive string }
 func NewStore(t testing.TB) (*kv.Store, DSNs, func()) {
 	t.Helper()
 	_, app := New(t)
-	// 装配层按类型在配置里找 starter 的配置段：测试里用一个只有两段的最小配置。
+	// 装配层按类型在配置里找配置段：测试里用一个只有两段的最小配置。
 	cfg := struct {
 		start.Config
 		Databases sqlstart.Config
@@ -307,12 +308,12 @@ func NewStore(t testing.TB) (*kv.Store, DSNs, func()) {
 			kv.Archive: {Driver: kvdriver.Name, DSN: app.ArchiveDSN},
 		},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.With(sqlstart.Starter))
+	boot, abort, err := start.New(context.Background(), cfg, start.WithWriter(io.Discard), start.Provide(sqlstart.New))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
 	t.Cleanup(abort)
-	store, _, err := kv.New(sqlstart.Starter.Get(boot), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	store, _, err := kv.New(start.Resolve[*sqlstart.Databases](boot), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("kv.New: %v", err)
 	}

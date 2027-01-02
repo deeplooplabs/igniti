@@ -4,8 +4,9 @@
 事务性 outbox → Kafka、消费端 Retry + DLQ、健康探针、优雅关停。业务只有“下单—确认”一条线，
 因为它要演示的不是业务功能，而是三件事：**怎么分层、怎么装配、怎么收尾**。
 
-装配走 `contrib/start`：应用加载配置、声明要用哪些 starter，日志、健康注册表、关停预算与各模块的连接、
-unit 由装配层和 starter 按配置代建；业务组件的构造由 Wire 依赖图决定。对照着看：`_examples/start`
+装配走 `contrib/start`：应用加载配置、登记一组 provider（starter 的与业务组件的构造函数），日志、
+健康注册表、关停预算与各模块的连接、unit 由装配层和 starter 按配置代建；调用顺序由依赖关系算出，
+参数由容器注入，全部在一个 `start.New` 里完成。对照着看：`_examples/start`
 讲装配层本身（不需要任何外部服务），`_examples/web` 是不经装配层、从零接线的版本。
 
 ## 运行
@@ -44,16 +45,16 @@ curl -s localhost:18090/healthz/ready                        # {"status":"ok","c
 |---|---|---|---|
 | 领域 | `domain/order` | 聚合、领域事件、仓储端口、领域错误 | 无 |
 | 应用 | `application/orderapp`、`application/outbox` | 用例编排；用例需要的出站端口（`outbox.Store`、`outbox.Publisher`、`outbox.Clock`） | 领域层；其余只有标准库 |
-| 接口层（入站适配器） | `interfaces/rest`、`interfaces/consumer` | 把 HTTP 请求与消息翻译成用例调用；线上的请求/响应形状 | 应用层、领域层；框架 `contrib/web`、`contrib/messaging` 与 Kafka starter 的产物；Wire，只出现在 ProviderSet 里 |
-| 基础设施层（出站适配器） | `infrastructure/postgres`、`infrastructure/kafka`、`infrastructure/ordermem` | 实现端口：SQL、outbox 事件的发布 | 应用层、领域层；sql starter 的产物、`contrib/messaging`；Wire，只出现在 ProviderSet 里 |
-| 组合根 | 根目录的 `main.go`、`config.go`、`wire.go`、`app.go` | 配置聚合、Wire 注入器、装配点 | 所有层、`orbit`、`contrib/start` 与各 starter、Wire |
+| 接口层（入站适配器） | `interfaces/rest`、`interfaces/consumer` | 把 HTTP 请求与消息翻译成用例调用；线上的请求/响应形状 | 应用层、领域层；框架 `contrib/web`、`contrib/messaging` 与 Kafka starter 的产物 |
+| 基础设施层（出站适配器） | `infrastructure/postgres`、`infrastructure/kafka`、`infrastructure/ordermem` | 实现端口：SQL、outbox 事件的发布 | 应用层、领域层；sql starter 的产物、`contrib/messaging` |
+| 组合根 | 根目录的 `main.go`、`config.go`、`app.go` | 配置聚合与装配点（`start.Provide` 登记全部 provider） | 所有层、`orbit`、`contrib/start` 与各 starter |
 
-- **依赖只能从外向内**。接口层与基础设施层都依赖应用层和领域层，彼此之间互不依赖：入站适配器只调应用服务，出站适配器只实现端口。换掉 PostgreSQL 或 Kafka 只动 `infrastructure/` 与注入器。
-- **领域层与应用层不 import 任何框架**：没有 orbit、Wire、SQL、Kafka。`outbox.Relay` 只是带 `Run(ctx)` 方法的普通对象，由组合根包成 unit 登记给装配层。时间也是端口：应用层只声明自己用到的那个方法，组合根注入 `clock.Real()`，测试注入假时钟。
+- **依赖只能从外向内**。接口层与基础设施层都依赖应用层和领域层，彼此之间互不依赖：入站适配器只调应用服务，出站适配器只实现端口。换掉 PostgreSQL 或 Kafka 只动 `infrastructure/` 与装配点（`app.go` 的 provider 列表）。
+- **领域层与应用层不 import 任何框架**：没有 orbit、SQL、Kafka。`outbox.Relay` 只是带 `Run(ctx)` 方法的普通对象，由组合根包成 unit 登记给装配层。时间也是端口：应用层只声明自己用到的那个方法，组合根注入 `clock.Real()`，测试注入假时钟。
 - **适配器只拿 starter 的产物，不建连接**。连接池、Kafka 集群连接与 HTTP 监听由 starter 按配置打开、登记、关闭；适配器在产物之上做自己的事：`postgres.Open` 取出连接池并迁移，`infrastructure/kafka` 包的 `NewEventPublisher` 把发布器包成 `outbox.Publisher`，`rest.Handler` 产出路由，`consumer.New` 把 handler 挂到订阅器上。
-- **适配器里的 Wire 只有声明，没有逻辑**。适配器 import Wire 只是为了写出自己的 ProviderSet（`wire.NewSet`、`wire.Bind`），里面只有构造函数，不含任何装配决策：启用哪些 starter 写在组合根的 `startOptions` 里，跑哪些 unit 由构造函数登记。
+- **适配器里没有装配代码**。构造函数就是普通函数，参数的来源由容器解析：starter 的产物、配置里按类型找到的一段、或端口的唯一实现。启用哪些 starter、登记哪些 provider 写在组合根的 `start.Provide` 列表里，跑哪些 unit 由构造函数登记。
 - **接口只出现在端口上**。`order.Repository`、`outbox.Store`、`outbox.Publisher` 都声明在使用它的一侧，由 `infrastructure/` 实现。应用服务本身是具体类型 `*orderapp.Service`：它只有一个实现，再包一层接口不会让任何测试更容易。
-- **包名各不相同**。领域层叫 `order`、应用层叫 `orderapp`：否则同一个文件里 import 两者就得起别名，Wire 的生成物也会给同名的包加序号后缀。
+- **包名各不相同**。领域层叫 `order`、应用层叫 `orderapp`：否则同一个文件里 import 两者就得起别名，组合根把它们登记进同一张图时也得一直带着别名。
 
 ## 一次请求、一条事件
 
@@ -63,64 +64,51 @@ curl -s localhost:18090/healthz/ready                        # {"status":"ok","c
 4. `kafka` unit（kafka starter 登记的消费 unit）读到事件，handler 调用 `orderapp.Service.ConfirmOrder`：`Order.Confirm` 推进状态，`Save` 落库。
 5. `GET /orders/{id}` 读到 `confirmed`。
 
-## 组合根：Wire 造依赖图，装配层管启动
+## 组合根：装配层管启动，容器管接线
 
-注入器 `initialize`（`wire.go`）只回答一个问题：每个构造函数的参数从哪来。
-
-```go
-func initialize(ctx context.Context, cfg Config) (*deps, func(), error) {
-	wire.Build(
-		wire.Bind(new(any), new(Config)), // start.New 收应用的整份配置，参数类型是 any
-		start.New, startOptions,          // Bootstrap 进依赖图；New 是可变参数，所以要一个 []start.Option 的 provider
-		start.Logger,                     // 投影：业务构造函数要的 *slog.Logger 取自 Bootstrap
-		wire.FieldsOf(new(Config), "Outbox"), // 业务组件只拿到自己的配置段（outbox relay 是唯一有配置段的业务组件）
-		sqlstart.Provide, kafkastart.Provide, kafkastart.Publishers, // 把已声明的 starter 的产物投影出来
-		webstart.Provide,               // 需要业务产物（根 handler）的 starter 经 Provide 启用
-		orderapp.NewService, outbox.NewRelay, newOutboxClock, // 应用层：普通构造函数直接进图
-		postgres.ProviderSet, kafka.ProviderSet, rest.ProviderSet, consumer.ProviderSet,
-		newRelayUnit,                    // 后台任务：构造即登记 unit
-		wire.Struct(new(deps), "*"),     // 装配点要用的句柄
-	)
-	return nil, nil, nil
-}
-```
-
-- **适配器自带 ProviderSet**。端口到实现的绑定写在实现一侧：组合根只写 `postgres.ProviderSet`，不需要认识 `*postgres.OrderRepository`；换实现只改这一行。
-- **应用层不 import Wire**。应用层的构造函数就是普通函数，由组合根直接放进图。
-- **适配器不认识任何配置段**。连接相关的配置（`orbit.data.database`、`orbit.messaging.kafka`、`orbit.server.http`）由 starter 自己在整份配置里按类型找到，适配器只拿到 starter 的产物。业务组件里只有 outbox relay 有自己的配置段，由 `wire.FieldsOf` 切给它。
-- **starter 分两类进图**。不需要业务产物的（`sql`、`kafka`）声明在 `startOptions` 里，与手工装配的 `start.With` 是同一行代码，书写顺序就是启用顺序；业务 provider 要用它们的产物时，由 starter 自己的 `Provide` 投影出来（不带定制时幂等）。需要业务产物的（`web` 要业务产出的根 handler）经 `webstart.Provide` 启用。两处不要重叠：定制只在第一次启用时生效。
-- **有副作用的构造函数靠 `deps` 引用**。`newRelayUnit` 把 relay 登记成 unit，`consumer.New` 把 handler 挂上——Wire 只构造返回值被用到的 provider，所以它们返回的句柄（`Relay`、`Handlers`）要放进 `deps`：不引用，构造函数就不会被调用。
-- **注入器的产物是 `deps`**。装配点要用的句柄放进这个纯数据结构：`Boot`，以及打启动日志用的 `Web`。其余依赖只存在于图里，没有人从这里“解析”依赖。
-
-wire 是 `go.mod` 里声明的 tool，不需要单独安装。改了注入器或任何 provider 之后：
-
-```bash
-go tool wire ./...      # 重新生成 wire_gen.go（生成物要提交）
-go tool wire diff ./... # 提交前核对生成物与注入器一致
-```
-
-不要用 `go generate`：生成物自带的指令带 `-mod=mod`，在仓库的 `go.work` 下会报错。任何一个 provider 出错，生成物都会按构造的逆序调用已经成功的 provider 的 cleanup。
-
-装配点 `run`（`app.go`）只有三步，没有任何一行“建日志器、建 Health、挑内核选项、排 closer 顺序”：
+装配点 `run`（`app.go`）把每个构造函数登记进 `start.Provide`——每个参数从哪来由容器回答：
+别的 provider 的产出、内置对象（`context`、`*slog.Logger`、`*start.Bootstrap` 等）、配置里按类型
+找到的一段、或端口的唯一实现。图先整体校验（形状、重复产出、缺依赖、环），再按依赖顺序逐个调用。
 
 ```go
 func run(ctx context.Context, cfg Config, opts ...orbit.Option) error {
-	d, cleanup, err := initialize(ctx, cfg)
+	boot, abort, err := start.New(ctx, cfg, start.Provide(
+		// starter：连接、监听、探针与消费 unit 都由它们按配置登记。
+		sqlstart.New,   // 数据库连接池：启动期 Ping、db.main 健康检查、关停都在它那里
+		kafkastart.New, // Kafka：连接、发布器、订阅器与消费 unit
+		webstart.New,   // HTTP：根 handler 来自 rest.Handler，往下
+		// 基础设施层：实现端口，只拿 starter 的产物。
+		postgres.Open,               // 取出连接池并执行幂等迁移
+		postgres.NewOrderRepository, // 订单仓储；order.Repository 端口由容器按唯一实现绑定
+		postgres.NewOutbox,          // outbox 存储；outbox.Store 同上
+		newPublishers,               // 发布器集合：出站适配器不依赖整个 *kafkastart.Kafka
+		kafka.NewEventPublisher,     // 事件出口；outbox.Publisher 端口由容器按唯一实现绑定
+		// 应用层：普通构造函数。
+		newOutboxClock,  // relay 的时间端口：组合根给真实时钟，测试换 clock.Fake
+		orderapp.NewService,
+		outbox.NewRelay, // 轮询参数（outbox.Config）由容器按类型在整份配置里找到
+		// 接口层：把进来的请求接到应用服务上。
+		rest.Handler, // 业务路由的根 handler
+		newRelayUnit, // outbox relay 登记成 unit：轮询循环跟着 Run 起停
+		consumer.New, // 事件消费：把 handler 挂到 Kafka starter 的产物上
+	))
 	if err != nil {
-		return err // 生成物已按构造的逆序回滚；start.New 的 cleanup 在链的最末，Bootstrap 也一并回滚
+		return err // 任何一个 provider 失败，New 已经把建好的资源逆序回滚完
 	}
-	if err := d.Boot.Cleanup(cleanup); err != nil { // 注入器的 cleanup 交给 Bootstrap，不要再 defer 它
-		cleanup()
-		return err
-	}
-	d.Boot.Logger().Info("service starting", "http_addr", d.Web.Addr())
-	return d.Boot.Run(opts...)
+	defer abort()
+	boot.Logger().Info("service starting", "http_addr", start.Resolve[*webstart.Server](boot).Addr())
+	return boot.Run(opts...)
 }
 ```
 
-- **`deps` 的第一个字段是 `Boot`**。Wire 按字段顺序构造依赖，Bootstrap 因此最先建、最后回滚。日志器、健康注册表与四个关停预算来自配置的 `orbit` 段；探针、unit、收尾由各 starter 与 provider 在构造时登记进 Bootstrap，启用的先后是 sql → kafka → web（实际构造顺序见 `wire_gen.go`）。
-- **注入器的 cleanup 登记进 Bootstrap，不要 `defer`**。`defer` 要等到 `Run` 返回之后才执行，那时连接池已经关了；登记之后它跑在内核的关资源阶段，排在全部 starter 资源之前。以后哪个业务 provider 返回了 `(T, func(), error)`，它的收尾自动进这条链——要先把统计数据落库再关连接池的那类资源靠的就是这一条。本示例的业务组件没有这类资源，所以链里现在只有 `start.New` 的 cleanup。
-- **摘流是登记出来的，不是 `run` 里的分支**。本示例没有接入服务发现，所以没有登记摘流动作；接入时由提供注册中心的 provider 调 `Boot.Drain` 登记一行，`run` 不变。
+- **端口到实现的绑定由容器完成**。参数是端口（接口）时，容器在登记的 provider 里找唯一的可赋值产出：`orderapp.NewService(order.Repository)` 自动拿到 `*postgres.OrderRepository`。多于一个实现报错，换实现只改 `start.Provide` 列表里的一行。
+- **应用层不依赖任何框架**。应用层的构造函数就是普通函数，由组合根直接登记；`*slog.Logger` 这样的内置对象由容器注入，不需要投影。
+- **适配器不认识任何配置段**。连接相关的配置（`orbit.data.database`、`orbit.messaging.kafka`、`orbit.server.http`）由 starter 自己在整份配置里按类型找到，适配器只拿到 starter 的产物。业务组件里只有 outbox relay 有自己的配置段：`outbox.NewRelay` 的 `Config` 参数由容器按类型在整份配置里找到 `outbox` 段。
+- **starter 就是普通 provider**。`sqlstart.New`、`kafkastart.New`、`webstart.New` 与业务构造函数在同一个 `start.Provide` 列表里；`webstart.New` 的 `http.Handler` 参数接住 `rest.Handler` 产出的根 handler。要定制 starter 就再登记一个 `[]Option` 的 provider（`start.Value([]sqlstart.Option{...})`）。
+- **有副作用的构造函数直接登记**。`newRelayUnit` 把 relay 登记成 unit，`consumer.New` 把 handler 挂上——容器调用每个登记的 provider，不需要谁引用它们的产物。
+- **`start.Resolve` 取产物**。装配点要打启动日志，用 `start.Resolve[*webstart.Server](boot)` 取出业务端口；其余依赖只存在于容器里，没有人从这里“解析”依赖。
+- **调用顺序由依赖关系决定**。日志器、健康注册表与四个关停预算来自配置的 `orbit` 段；探针、unit、收尾由各 starter 与 provider 在构造时登记进 Bootstrap。`webstart.New` 要 `rest.Handler` 的根 handler，它因此在 `rest.Handler` 之后构造；彼此没有依赖的按登记顺序。
+- **provider 的收尾不用手动登记**。返回 `(T, func(), error)` 的 provider，第二个值自动进收尾表：它的构造排在其依赖之后，收尾因此先于其依赖——要先把统计数据落库再关连接池的那类资源靠的就是这一条。本示例的业务组件没有这类资源。- **摘流是登记出来的，不是 `run` 里的分支**。本示例没有接入服务发现，所以没有登记摘流动作；接入时由提供注册中心的 provider 调 `Boot.Drain` 登记一行，`run` 不变。
 
 ## 照着扩展
 
@@ -129,10 +117,10 @@ func run(ctx context.Context, cfg Config, opts ...orbit.Option) error {
 | 一条业务规则 | `domain/order`：改聚合。需要对外发布就再记录一个事件——事件名就是逻辑 topic 名，outbox 与 relay 不用改 |
 | 一个用例 | `application/orderapp`：加一个方法，只编排领域对象与端口 |
 | 一个 HTTP 接口 | `interfaces/rest`：加 handler 与用例调用；线上的请求/响应形状留在这里 |
-| 一种外部存储或驱动 | 应用层声明端口 → `infrastructure/` 下新建适配器包，自带 ProviderSet 与端口绑定 → 注入器加一行。需要新连接的（Redis 之类）先为它写一个 starter（样子见 `_examples/start` 的“写一个自己的 starter”），适配器只拿它的产物 |
-| 一个后台任务 | 写一个像 `newRelayUnit` 这样的 provider：调 `Boot.Unit` 登记它的 unit → 放进 `wire.Build`，并把返回的句柄放进 `deps` |
+| 一种外部存储或驱动 | 应用层声明端口 → `infrastructure/` 下新建适配器包（端口的绑定由容器完成）→ `start.Provide` 里登记它的构造函数。需要新连接的（Redis 之类）先为它写一个 starter（样子见 `_examples/start` 的“写一个自己的 starter”），适配器只拿它的产物 |
+| 一个后台任务 | 写一个像 `newRelayUnit` 这样的 provider：调 `Boot.Unit` 登记它的 unit → 登记进 `start.Provide`（登记的 provider 都会被调用） |
 | 一种事件 | 配置的 `orbit.messaging.kafka` 下加同名端点 → `interfaces/consumer` 写 handler，在 `New` 里订阅 |
-| 一个 starter | `Orbit` 里并列加一段配置、`config.yaml` 加几行、`startOptions` 里声明它 |
+| 一个 starter | `Orbit` 里并列加一段配置、`config.yaml` 加几行、`start.Provide` 里登记它的构造函数 |
 
 ## 配置
 
@@ -225,7 +213,7 @@ orbit:
 ```
 
 - **三条路径用同一张表**。正常关停、装配失败、启动前 ctx 已取消，都是这张表的整体逆序；不存在“`orbit.Run` 关一次、cleanup 链再关一次”。
-- **不带病启动**。数据库连不上、端口被占、配置写错，`run` 在装配期就返回错误并点名资源（例如 `start: sql: sqlstart: database "main": ping: …`），已建好的资源由 `Abort` 逆序关掉。
+- **不带病启动**。数据库连不上、端口被占、配置写错，`run` 在装配期就返回错误并点名资源（例如 `start: sql/start.New: sqlstart: database "main": ping: …`），已建好的资源由 `Abort` 逆序关掉。
 - **真实失败不被吞掉**。排空窗口到期、位点提交失败、closer 超时都会出现在 `Boot.Run` 的返回值里；只有 `context.Canceled` 被归一化成正常退出。优雅关停的时间上界是 ShutdownTimeout + CloseTimeout，与 unit 数量无关。
 - **停机预算**：每个消费端点的收尾要盖得住——`consumer.inflight_timeout`（排空在途处理）加上 `messaging.DefaultReceiverCloseTimeout`（关闭 Receiver 并提交位点，默认 10s），排空窗口里完成的确认才来得及提交。两个端点都取 5s + 10s ≤ 20s；`orbit.shutdown_timeout` 盖不住时 kafka starter 在启动时告警。排空窗口到期时仍在途的处理被取消：消息不确认（重启后由 Kafka 重投）、不进死信，`Run` 返回包装了 `messaging.ErrInflightTimeout` 的错误。
 

@@ -106,7 +106,7 @@ type itConfig struct {
 
 // 全链路：装配（打开集群、Ping、建生产者与消费者）→ 挂 handler → Run → 发布 → 消费、处理失败转死信
 // → 优雅关停并提交位点；同一消费组重启之后，处理完的消息不会再投递一遍。
-func TestIntegrationStarterRoundTrip(t *testing.T) {
+func TestIntegrationRoundTrip(t *testing.T) {
 	brokers := itBrokers(t)
 	suffix := uniqSuffix()
 	orders := "it-starter-orders-" + suffix
@@ -143,11 +143,11 @@ func TestIntegrationStarterRoundTrip(t *testing.T) {
 	}
 	boot := func(t *testing.T, ctx context.Context, app itConfig) (*start.Bootstrap, func(), *kafkastart.Kafka) {
 		t.Helper()
-		b, abort, err := start.New(ctx, app, start.WithWriter(itOutput()), start.With(kafkastart.Starter))
+		b, abort, err := start.New(ctx, app, start.WithWriter(itOutput()), start.Provide(kafkastart.New))
 		if err != nil {
 			t.Fatalf("start.New() = %v", err)
 		}
-		return b, abort, kafkastart.Starter.Get(b)
+		return b, abort, start.Resolve[*kafkastart.Kafka](b)
 	}
 	run := func(b *start.Bootstrap) <-chan error {
 		done := make(chan error, 1)

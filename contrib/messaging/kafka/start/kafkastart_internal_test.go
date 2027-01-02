@@ -222,16 +222,11 @@ func newFailing(t *testing.T, ctx context.Context, cfg any, opts ...start.Option
 	return err
 }
 
-// customized 把带 opts 的 starter 声明出来。
-func customized(opts ...Option) *start.Starter[Config, *Kafka] {
-	return start.WithOptions(Starter, opts...)
-}
-
-// use 建一个 Bootstrap 并启用 Kafka starter（带上 opts），启用必须成功。
+// use 建一个 Bootstrap 并装配 Kafka starter（带上 opts），装配必须成功。
 func use(t *testing.T, ctx context.Context, cfg Config, opts ...Option) (*start.Bootstrap, *Kafka) {
 	t.Helper()
-	boot := newBootstrap(t, ctx, appConfig{Kafka: cfg}, start.With(customized(opts...)))
-	return boot, Starter.Get(boot)
+	boot := newBootstrap(t, ctx, appConfig{Kafka: cfg}, start.Provide(New, start.Value(opts)))
+	return boot, start.Resolve[*Kafka](boot)
 }
 
 // runAsync 在后台调 boot.Run（关掉信号处理），返回取结果的通道。
@@ -328,12 +323,6 @@ func assertClosedInOrder(t *testing.T, log *eventLog, key string, senders ...str
 
 // ---- 声明与配置段 ----
 
-func TestStarter_Name(t *testing.T) {
-	if got, want := Starter.Name(), "kafka"; got != want {
-		t.Errorf("Name() = %q, want %q", got, want)
-	}
-}
-
 // 配置段按类型找：放在 orbit.messaging.kafka 这一层，应用不必指出它在哪。
 func TestKafka_SectionIsFoundByType(t *testing.T) {
 	installFakeClusters(t, nil)
@@ -347,16 +336,18 @@ func TestKafka_SectionIsFoundByType(t *testing.T) {
 	}{}
 	cfg.Orbit.Messaging.Kafka = ordersEvents()
 
-	boot := newBootstrap(t, context.Background(), cfg, start.With(Starter))
-	if got, want := Starter.Get(boot).Names(), []string{"events", "orders"}; !slices.Equal(got, want) {
+	boot := newBootstrap(t, context.Background(), cfg, start.Provide(New))
+	got, want := start.Resolve[*Kafka](boot).Names(), []string{"events", "orders"}
+	if !slices.Equal(got, want) {
 		t.Errorf("Names() = %v, want %v", got, want)
 	}
 }
 
 // 声明了 starter 却没给它留配置段：构造任何东西之前就报错，并说明该怎么加。
 func TestKafka_SectionIsRequired(t *testing.T) {
-	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.WithWriter(io.Discard), start.With(Starter))
-	want := "start: kafka: config has no section of type kafkastart.Config: add a field of that type to the config passed to start.New"
+	_, _, err := start.New(context.Background(), struct{ start.Config }{}, start.WithWriter(io.Discard), start.Provide(New))
+	want := "start: kafka/start.New: parameter 1 (kafkastart.Config): no provider for it and no section of that type in the config:" +
+		" register a provider that returns it, or add a field of that type to the config passed to start.New"
 	if err == nil || err.Error() != want {
 		t.Errorf("start.New() = %v\nwant %s", err, want)
 	}
@@ -601,7 +592,7 @@ func TestKafka_OrderingByPartitionNeedsPartitionedDriver(t *testing.T) {
 // 产物还没经过 Build 时每个取用方法都报同一个错。
 func TestKafka_BeforeBuild(t *testing.T) {
 	k := newKafka(ordersEvents())
-	const want = "kafkastart: kafka is not built: take it from kafkastart.Starter (Get) or Provide"
+	const want = "kafkastart: kafka is not built: take *Kafka from the container (kafkastart.New)"
 	wantErr(t, "Publisher", want, errOf(k.Publisher("events")))
 	wantErr(t, "Subscribe", want, k.Subscribe("events", noop))
 	wantErr(t, "SubscribeTyped", want, SubscribeTyped(k, "events", collector(make(chan orderEvent, 1))))
@@ -629,8 +620,8 @@ func TestKafka_PingFailure(t *testing.T) {
 			c.pingErr = errors.New("connection refused")
 		}
 	})
-	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(Starter))
-	wantErr(t, "start.New()", "start: kafka: kafkastart: ping "+key1+": connection refused", err)
+	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.Provide(New))
+	wantErr(t, "start.New()", "start: kafka/start.New: kafkastart: ping "+key1+": connection refused", err)
 	// Ping 失败就不再往下建生产者、消费者。
 	if got, want := log.snapshot(), []string{"open " + key1, "ping " + key1, "close " + key1}; !slices.Equal(got, want) {
 		t.Errorf("动作 = %v, want %v", got, want)
@@ -640,8 +631,8 @@ func TestKafka_PingFailure(t *testing.T) {
 // Build 中途失败也不留半开的资源：建不出的那个端点报出错因，已经打开的集群在 New 返回之前关掉。
 func TestKafka_BuildFailureRollsBack(t *testing.T) {
 	log := installFakeClusters(t, func(_ string, c *fakeCluster) { c.senderErr = errors.New("topic not found") })
-	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(Starter))
-	wantErr(t, "start.New()", `start: kafka: kafkastart: endpoint "events": topic not found`, err)
+	err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.Provide(New))
+	wantErr(t, "start.New()", `start: kafka/start.New: kafkastart: endpoint "events": topic not found`, err)
 	if got, want := log.snapshot(), []string{"open " + key1, "ping " + key1, "sender " + key1 + " prod-events", "close " + key1}; !slices.Equal(got, want) {
 		t.Errorf("动作 = %v, want %v", got, want)
 	}
@@ -712,7 +703,7 @@ func TestKafka_ShutdownBudgetWarn(t *testing.T) {
 	logsOf := func(t *testing.T, app appConfig) string {
 		t.Helper()
 		logs := &bytes.Buffer{}
-		newBootstrap(t, context.Background(), app, start.WithWriter(logs), start.With(Starter))
+		newBootstrap(t, context.Background(), app, start.WithWriter(logs), start.Provide(New))
 		return logs.String()
 	}
 
@@ -742,69 +733,4 @@ func TestKafka_ShutdownBudgetWarn(t *testing.T) {
 			t.Errorf("日志 = %q, want 没有告警", out)
 		}
 	})
-}
-
-// ---- Wire provider ----
-
-func TestProvide(t *testing.T) {
-	installFakeClusters(t, nil)
-	boot := newBootstrap(t, context.Background(), appConfig{Kafka: ordersEvents()})
-	k, err := Provide(boot)
-	if err != nil {
-		t.Fatalf("Provide() = %v", err)
-	}
-	if got, want := k.Names(), []string{"events", "orders"}; !slices.Equal(got, want) {
-		t.Errorf("Names() = %v, want %v", got, want)
-	}
-	// Provide 产出的就是 starter 的产物：Get 取到的是同一个，再 Provide 一遍还是它。
-	if got := Starter.Get(boot); got != k {
-		t.Errorf("Get(boot) = %p, want Provide 产出的 %p", got, k)
-	}
-	if again, err := Provide(boot); err != nil || again != k {
-		t.Errorf("第二次 Provide() = %p, %v; want %p, nil", again, err, k)
-	}
-	// Publishers 投影产出的就是产物手里的发布器集合。
-	if got := Publishers(boot); got != k.Publishers() {
-		t.Errorf("Publishers(boot) = %p, want %p", got, k.Publishers())
-	}
-}
-
-// 声明在 start.With 里的 starter 再经 Provide 取产物：不带定制，幂等，返回同一个。
-func TestProvide_AfterDeclarationIsIdempotent(t *testing.T) {
-	installFakeClusters(t, nil)
-	boot := newBootstrap(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(Starter))
-	k, err := Provide(boot)
-	if err != nil {
-		t.Fatalf("Provide() = %v", err)
-	}
-	if got := Starter.Get(boot); got != k {
-		t.Errorf("Provide() = %p, want 已启用的产物 %p", k, got)
-	}
-}
-
-// 没有任何端点配 producer 时发布器集合是 nil：投影 provider 照样返回 nil，业务构造函数按它判断。
-func TestPublishers_NilWithoutProducers(t *testing.T) {
-	installFakeClusters(t, nil)
-	cfg := Config{
-		"events": {Config: kafka.Config{Brokers: pair}, Topic: "prod-events", Consumer: &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "billing"}}},
-	}
-	boot, k := use(t, context.Background(), cfg)
-	if k.Publishers() != nil || Publishers(boot) != nil {
-		t.Errorf("Publishers() = %v / %v, want 都是 nil", k.Publishers(), Publishers(boot))
-	}
-}
-
-// Bootstrap 已经封口：Provide 报错、不产出。
-func TestProvide_OnSealedBootstrap(t *testing.T) {
-	boot := newBootstrap(t, context.Background(), appConfig{Kafka: ordersEvents()})
-	if err := boot.Abort(); err != nil {
-		t.Fatalf("Abort() = %v", err)
-	}
-	k, err := Provide(boot)
-	if k != nil {
-		t.Errorf("Provide() = %v, want nil", k)
-	}
-	if !errors.Is(err, start.ErrSealed) {
-		t.Errorf("Provide() = %v, want 包裹 start.ErrSealed", err)
-	}
 }

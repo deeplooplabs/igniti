@@ -1,7 +1,8 @@
 // Package kv 是示例的业务组件：一个极简的 KV 存储，背后是 orbit.data.database 里配置的两个连接池。
 //
 // 它演示业务组件怎么接进装配层：构造函数拿 starter 的产物（*sqlstart.Databases）与装配层的日志器，
-// 返回值是 Wire provider 的形状 (T, func(), error)；收尾要回到 Bootstrap 的收尾表里，而不是自己 defer。
+// 返回值是 provider 的形状 (T, func(), error)；第二个值是收尾，由装配层登记进 Bootstrap 的收尾表，
+// 不是自己 defer。
 package kv
 
 import (
@@ -49,8 +50,8 @@ type Store struct {
 // New 按名字从 starter 的产物里取两个库，取不到就报错：配置里漏了一个库，在装配期就暴露，
 // 不会拖到第一次请求才失败。
 //
-// 返回值是 Wire provider 的形状 (T, func(), error)：第二个值是它的收尾，Wire 把它并进注入器的
-// cleanup 链；手工装配时用 Bootstrap.Cleanup 登记。
+// 返回值是 provider 的形状 (T, func(), error)：第二个值是它的收尾，由装配层登记进收尾表——
+// kv.New 在 sqlstart.New 之后构造（它要后者的产物），收尾因此先于连接池执行。
 func New(dbs *sqlstart.Databases, logger *slog.Logger) (*Store, func(), error) {
 	main, err := dbs.Get(Main)
 	if err != nil {
@@ -100,11 +101,11 @@ func (s *Store) Usage() Usage {
 	return Usage{Gets: s.gets.Load(), Misses: s.misses.Load(), Puts: s.puts.Load()}
 }
 
-// Close 是业务组件的收尾：把使用统计落进主库。它不带参数、不返回 error——Wire 的 cleanup 就是这个
-// 形状；需要报错时改登记 orbit.Closer（orbit.CloseFunc）。
+// Close 是业务组件的收尾：把使用统计落进主库。它不带参数、不返回 error——provider 交出的收尾就是
+// 这个形状（装配层经 Bootstrap.Cleanup 登记）；需要报错时改登记 orbit.Closer（orbit.CloseFunc）。
 //
-// 这一步要用主库的连接池，所以必须跑在连接池关闭之前。收尾按登记的逆序执行，把它登记在 starter
-// 启用之后（Bootstrap.Cleanup）就够了：先关业务组件，再关它们用到的连接池与监听。
+// 这一步要用主库的连接池，所以必须跑在连接池关闭之前。收尾按登记的逆序执行，而它的登记在
+// sql starter 之后（依赖关系决定了构造顺序）：先关业务组件，再关它们用到的连接池与监听。
 // 写失败只记日志——收尾链上的其他资源照样要关。
 func (s *Store) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

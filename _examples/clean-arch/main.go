@@ -1,4 +1,4 @@
-// Command clean-arch 是“生产形态 Golden Path”示例：DDD/Clean 分层 + 装配层（Bootstrap 进 Wire 依赖图）+
+// Command clean-arch 是“生产形态 Golden Path”示例：DDD/Clean 分层 + 装配层（contrib/start）+
 // HTTP API + PostgreSQL（事务性 outbox）+ Kafka。
 //
 // 它演示的不是业务功能，而是一个服务怎么按层组织、怎么装配：
@@ -7,10 +7,10 @@
 //	application/       应用层：用例与出站端口（只依赖领域层）
 //	interfaces/        接口层（入站适配器）：HTTP、事件消费
 //	infrastructure/    基础设施层（出站适配器）：PostgreSQL、Kafka
-//	*.go（根目录）      组合根：Wire 注入器 + 装配点
+//	*.go（根目录）      组合根：装配点（start.Provide 登记全部 provider）与配置
 //
 // 依赖方向只能从外向内。连接、监听、探针、unit 与收尾的登记由各 starter 完成，业务组件的构造由
-// provider 之间的依赖关系决定；装配点（app.go 的 run）只有三步：造依赖图 → 登记注入器的 cleanup → Run。
+// provider 之间的依赖关系决定；装配点（app.go 的 run）只有两步：登记 provider → Run。
 //
 // 运行与配置见本目录 README.md。
 package main

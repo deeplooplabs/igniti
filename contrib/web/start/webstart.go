@@ -1,5 +1,5 @@
-// Package webstart 是 contrib/web 的 starter：声明之后由装配层按配置监听端口、挂健康探针、
-// 装中间件链，把 HTTP 服务登记成一个名为 http 的 unit。
+// Package webstart 是 contrib/web 的 start 模块：一个普通 provider，由装配层按配置监听端口、
+// 挂健康探针、装中间件链，把 HTTP 服务登记成一个名为 http 的 unit。
 //
 // 配置段是应用配置里类型为 Config 的那一个字段（装配层按类型找到它，应用不必指出它在哪），
 // 习惯上放在 orbit.server.http：
@@ -21,20 +21,30 @@
 //	  write_timeout: 0s
 //	  idle_timeout: 120s
 //
-// 用法只有两步：声明 starter，取它的产物挂路由。
+// 用法只有两步：把 New 连同产出根 handler 的业务构造函数一起登记进 start.Provide。handler 是
+// http.Handler 参数：业务构造函数返回什么 mux，它就挂什么。
 //
-//	boot, abort, err := start.New(ctx, cfg, start.With(webstart.Starter))
+//	boot, abort, err := start.New(ctx, cfg, start.Provide(
+//	    api.NewHandler, // 产出 http.Handler：业务的根
+//	    webstart.New,   // 依赖 http.Handler：先挂探针，再把它挂到 /
+//	))
 //	if err != nil {
 //	    return err // 端口被占、配置非法都在这里报，不会拖到 Run
 //	}
 //	defer abort()
-//	webstart.Starter.Get(boot).Handle("GET /orders", orders)
 //	return boot.Run()
 //
-// 用 Google Wire 时业务 provider 产出根 http.Handler，经 Provide 交给 starter：它先挂健康探针、
-// 再把业务 handler 挂到 /。
+// 手工挂路由时不要根 handler：包一个自己的 provider，传 nil，路由挂在 Server 的路由器上
+// （New 与它不能同时登记，产出同为 *Server）：
 //
-// 两种给法下健康探针都在 GET /healthz/live 与 GET /healthz/ready，整棵路由树都过中间件链；
+//	start.Provide(
+//	    func(cfg webstart.Config, b *start.Bootstrap) (*webstart.Server, error) {
+//	        return webstart.New(cfg, b, nil)
+//	    },
+//	    func(s *webstart.Server) { s.Handle("GET /orders", orders) },
+//	)
+//
+// 两种形态下健康探针都在 GET /healthz/live 与 GET /healthz/ready，整棵路由树都过中间件链；
 // 日志器取装配层的（start.Config.Logging），readiness 的检查预算取 orbit.health.check_timeout。
 package webstart
 
@@ -105,24 +115,23 @@ type TimeoutConfig struct {
 // defaultMiddlewares 是 middlewares 不写时的默认链。
 var defaultMiddlewares = []Middleware{{RequestID: true}, {AccessLog: true}, {Recover: true}}
 
-// Starter 是 HTTP 服务的 starter：名字是 web，配置段是应用配置里类型为 Config 的字段，产物是 *Server。
-// 传给 start.With 声明它；要产物时用 Starter.Get。
-var Starter = start.NewStarter("web", newServer, (*Server).Build)
-
-// newServer 是 starter 的构造函数：只存配置、建路由器，不监听、不校验（两件事都在 Build 里）。
-func newServer(cfg Config) *Server { return &Server{cfg: cfg, mux: http.NewServeMux()} }
-
-// Option 定制 starter 的产物，在 Build 之前作用在 *Server 上：经 Starter.With 带上。
-type Option func(*Server)
-
-// WithHandler 指定根 handler：Build 时先挂健康探针，再把它挂到 /。
-// 手工装配不需要它——直接用 Handle 在 Mux() 上注册路由。
-func WithHandler(h http.Handler) Option {
-	return func(s *Server) { s.handler = h }
+// New 是 HTTP 服务的 starter provider：配置段、Bootstrap 与根 handler → 建好的 *Server。
+// 登记进 start.Provide；handler 是业务构造函数产出的根 http.Handler，Build 时先挂健康探针、
+// 再把它挂到 /。
+func New(cfg Config, b *start.Bootstrap, handler http.Handler) (*Server, error) {
+	s := newServer(cfg)
+	s.handler = handler
+	if err := s.Build(b.Context(), b); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
+// newServer 是构造函数：只存配置、建路由器，不监听、不校验（两件事都在 Build 里）。
+func newServer(cfg Config) *Server { return &Server{cfg: cfg, mux: http.NewServeMux()} }
+
 // Server 是 HTTP 服务的 starter 产物，Build 之后也是取监听地址、注册路由的入口。
-// 它由装配层构造，经 Starter.Get（或 Provide）拿到。
+// 它由装配层构造（webstart.New 的产物），经 start.Resolve 取。
 type Server struct {
 	cfg     Config
 	handler http.Handler
@@ -190,20 +199,12 @@ func (s *Server) Build(ctx context.Context, b start.Builder) error {
 // Addr 返回实际监听地址（Build 之后才有值）；端口写 0 时从这里拿实际端口。
 func (s *Server) Addr() string { return s.addr }
 
-// Mux 返回 starter 的路由器：手工装配在它上面注册业务路由，Build 之前就可以调。
-// 探针在 Build 时挂上去；用了 WithHandler 时根 handler 占着 /。
+// Mux 返回服务的路由器：手工装配在它上面注册业务路由，Build 之后、Run 之前都可以调。
+// 探针在 Build 时挂上去；带了根 handler 时它占着 /。
 func (s *Server) Mux() *http.ServeMux { return s.mux }
 
 // Handle 是 Mux().Handle 的简写。
 func (s *Server) Handle(pattern string, h http.Handler) { s.mux.Handle(pattern, h) }
-
-// Provide 是 Wire 的 provider：启用 starter，产出 *Server。handler 是业务产出的根 http.Handler
-// （通常是业务自己的 mux），经 WithHandler 挂到 /。
-//
-// 用了 Provide 就不要再把 Starter 声明进 start.With：定制只在第一次启用时生效，两处都写会报错。
-func Provide(b *start.Bootstrap, handler http.Handler) (*Server, error) {
-	return Starter.With(WithHandler(handler)).Enable(b)
-}
 
 // middlewares 校验并构造中间件链，同时返回各项的名字（日志用）。
 func (c Config) middlewares(logger *slog.Logger) ([]web.Middleware, []string, error) {

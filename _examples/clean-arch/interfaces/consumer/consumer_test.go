@@ -106,16 +106,14 @@ func TestNewNamesTheEndpointThatIsNotConfigured(t *testing.T) {
 			Consumer: &kafkastart.Subscription{ConsumerConfig: driver.ConsumerConfig{Group: "dlq-inspector"}},
 		},
 	}
-	boot, abort, err := start.New(context.Background(), cfg, start.With(kafkastart.Starter.With(kafkastart.WithoutPing())))
+	boot, abort, err := start.New(context.Background(), cfg,
+		start.Provide(kafkastart.New, start.Value([]kafkastart.Option{kafkastart.WithoutPing()})))
 	if err != nil {
 		t.Fatalf("enable the kafka starter: %v", err)
 	}
 	defer abort()
 
-	handlers, err := consumer.New(kafkastart.Starter.Get(boot), orderapp.NewService(ordermem.New()), orbittest.Logger(t))
-	if handlers != nil {
-		t.Error("consumer.New returned handlers although a subscription failed")
-	}
+	err = consumer.New(start.Resolve[*kafkastart.Kafka](boot), orderapp.NewService(ordermem.New()), orbittest.Logger(t))
 	want := `consumer: subscribe order.created: kafkastart: topic "order.created" is not configured (configured: order.created.DLT)`
 	if err == nil || err.Error() != want {
 		t.Errorf("consumer.New error = %v\nwant %s", err, want)

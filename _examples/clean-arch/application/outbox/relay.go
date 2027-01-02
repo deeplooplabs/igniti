@@ -2,7 +2,7 @@
 //
 // 它属于应用层：只认识两个出站端口——Store（取事件并原子标记）与 Publisher（发事件）——
 // 实现分别在 infrastructure/postgres 与 infrastructure/kafka。除标准库外它不依赖任何东西：
-// 不依赖 PostgreSQL、Kafka，也不依赖 Wire 或 orbit——Relay 只是带 Run 方法的普通对象，
+// 不依赖 PostgreSQL、Kafka，也不依赖 orbit——Relay 只是带 Run 方法的普通对象，
 // 由组合根用 orbit.UnitFunc 交给 orbit.Run。
 package outbox
 

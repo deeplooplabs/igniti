@@ -34,16 +34,10 @@ func newBoot(t *testing.T, ctx context.Context, cfg appConfig, opts ...start.Opt
 	return boot, abort
 }
 
-func TestStarter_Name(t *testing.T) {
-	if got, want := ops.Starter.Name(), "ops"; got != want {
-		t.Errorf("Name() = %q, want %q", got, want)
-	}
-}
-
-// 声明之后由装配层构造：Build 里监听并把关闭登记进 Bootstrap，回滚之后监听就关了。
+// 登记之后由装配层构造：Build 里监听并把关闭登记进 Bootstrap，回滚之后监听就关了。
 func TestServer_BuildListensAndRollsBack(t *testing.T) {
-	boot, abort := newBoot(t, context.Background(), appConfig{Ops: ops.Config{Addr: "127.0.0.1:0"}}, start.With(ops.Starter))
-	srv := ops.Starter.Get(boot)
+	boot, abort := newBoot(t, context.Background(), appConfig{Ops: ops.Config{Addr: "127.0.0.1:0"}}, start.Provide(ops.New))
+	srv := start.Resolve[*ops.Server](boot)
 	if srv.Addr() == "" || srv.Addr() == "127.0.0.1:0" {
 		t.Fatalf("Addr = %q after Build, want the actual port", srv.Addr())
 	}
@@ -70,8 +64,8 @@ func TestServer_AddrDefaultsToLoopback(t *testing.T) {
 	}
 	probe.Close()
 
-	boot, _ := newBoot(t, context.Background(), appConfig{Ops: ops.Config{}}, start.With(ops.Starter))
-	if got := ops.Starter.Get(boot).Addr(); got != ops.DefaultAddr {
+	boot, _ := newBoot(t, context.Background(), appConfig{Ops: ops.Config{}}, start.Provide(ops.New))
+	if got := start.Resolve[*ops.Server](boot).Addr(); got != ops.DefaultAddr {
 		t.Errorf("addr 留空时 Addr() = %q, want %q", got, ops.DefaultAddr)
 	}
 }
@@ -84,10 +78,11 @@ func TestServer_BuildFailsWhenPortIsTaken(t *testing.T) {
 	}
 	defer ln.Close()
 
-	boot, _ := newBoot(t, context.Background(), appConfig{Ops: ops.Config{Addr: ln.Addr().String()}})
-	_, err = ops.Starter.Enable(boot)
-	if err == nil || !strings.Contains(err.Error(), "start: ops: ops: listen ") {
-		t.Fatalf("Enable error = %v, want the listen failure attributed to the ops starter", err)
+	_, _, err = start.New(context.Background(), appConfig{Ops: ops.Config{Addr: ln.Addr().String()}},
+		start.WithWriter(io.Discard), start.Provide(ops.New))
+	want := "start: internal/ops.New: ops: listen "
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("start.New error = %v, want the listen failure attributed to the ops provider", err)
 	}
 }
 
@@ -95,8 +90,8 @@ func TestServer_BuildFailsWhenPortIsTaken(t *testing.T) {
 func TestServer_ServesDebugEndpoints(t *testing.T) {
 	// Run 用的是 New 收到的 ctx：取消它就是优雅关停。
 	ctx, cancel := context.WithCancel(context.Background())
-	boot, _ := newBoot(t, ctx, appConfig{Ops: ops.Config{Addr: "127.0.0.1:0"}}, start.With(ops.Starter))
-	base := "http://" + ops.Starter.Get(boot).Addr()
+	boot, _ := newBoot(t, ctx, appConfig{Ops: ops.Config{Addr: "127.0.0.1:0"}}, start.Provide(ops.New))
+	base := "http://" + start.Resolve[*ops.Server](boot).Addr()
 	lv := boot.LevelVar()
 
 	done := make(chan error, 1)

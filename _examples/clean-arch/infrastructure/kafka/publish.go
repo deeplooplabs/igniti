@@ -11,22 +11,13 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/wire"
-
 	"github.com/deeplooplabs/orbit/_examples/clean-arch/application/outbox"
 	"github.com/deeplooplabs/orbit/contrib/messaging"
 )
 
-// ProviderSet 贡献实现 outbox.Publisher 的事件出口。接口绑定写在这里：
-// 实现依赖应用层定义的端口，组合根不需要认识具体类型。
-var ProviderSet = wire.NewSet(
-	NewEventPublisher,
-	wire.Bind(new(outbox.Publisher), new(*EventPublisher)),
-)
-
 // NewEventPublisher 创建 outbox relay 用的事件出口。pubs 是 Kafka starter 的发布器集合
-// （组合根用投影 kafkastart.Publishers 取得）；一个端点都没配 producer 时它是 nil，
-// outbox 的事件无处可发，所以在这里就报错。
+// （组合根的 newPublishers 从 starter 的产物里取出来，登记成依赖图里的一个产物）；
+// 一个端点都没配 producer 时它是 nil，outbox 的事件无处可发，所以在这里就报错。
 func NewEventPublisher(pubs *messaging.Publishers) (*EventPublisher, error) {
 	if pubs == nil {
 		return nil, errors.New("kafka: the outbox needs a producer: no endpoint in orbit.messaging.kafka has a producer section")

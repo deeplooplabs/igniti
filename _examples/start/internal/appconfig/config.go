@@ -12,7 +12,7 @@
 //
 // 每一段的类型就是对应 starter 的 Config：装配层按类型在整份配置里找到它，应用不必在装配代码里
 // 再指一次路径。往服务里加一个 starter，就是在这里并列加一段（字段类型是那个 starter 的 Config）、
-// 在 config.yaml 里加几行、在 start.With 里声明它。
+// 在 config.yaml 里加几行、在 start.Provide 里登记它的构造函数。
 package appconfig
 
 import (

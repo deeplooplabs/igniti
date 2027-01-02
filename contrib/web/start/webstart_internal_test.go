@@ -68,13 +68,15 @@ func TestServer_Build_TimeoutsReachServer(t *testing.T) {
 		ReadTimeout:       2 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       4 * time.Second,
-	}}, start.WithWriter(io.Discard), start.With(Starter))
+	}}, start.WithWriter(io.Discard), start.Provide(
+		func(cfg Config, b *start.Bootstrap) (*Server, error) { return New(cfg, b, nil) },
+	))
 	if err != nil {
 		t.Fatalf("start.New() = %v", err)
 	}
 	defer abort()
 
-	srv := Starter.Get(boot).srv
+	srv := start.Resolve[*Server](boot).srv
 	if srv == nil {
 		t.Fatal("Build 之后 s.srv = nil")
 	}

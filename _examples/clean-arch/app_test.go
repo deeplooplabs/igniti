@@ -115,7 +115,7 @@ func TestRunFailsFastWhenADependencyIsDown(t *testing.T) {
 	if err == nil {
 		t.Fatal("run succeeded with an unreachable database, want it to fail during assembly")
 	}
-	for _, want := range []string{`start: sql:`, `database "main"`, "ping"} {
+	for _, want := range []string{`start: sql/start.New:`, `database "main"`, "ping"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("run error = %v, want it to contain %q: the sql starter's ping failure", err, want)
 		}
@@ -124,20 +124,17 @@ func TestRunFailsFastWhenADependencyIsDown(t *testing.T) {
 
 // HTTP 这一段不依赖任何外部服务，可以单独装配核对：web starter 按 orbit.server.http 的配置包住
 // 适配器贡献的路由——中间件链、探针与监听都来自 starter，业务路由与 /healthz 落在同一棵路由树、
-// 过同一条链。
+// 过同一条链。根 handler 不需要依赖图：start.Value 直接把成品包成一个 provider。
 func TestWebStarterServesTheHandler(t *testing.T) {
 	cfg := Default()
 	cfg.Orbit.Server.HTTP.Addr = "127.0.0.1:0" // 系统分配端口：不与一个正在运行的示例实例抢 18090
 	runCtx, cancel := context.WithCancel(context.Background())
-	boot, abort, err := start.New(runCtx, cfg, start.With(
-		webstart.Starter.With(webstart.WithHandler(
-			rest.Handler(orderapp.NewService(ordermem.New()), orbittest.Logger(t)),
-		)),
-	))
+	handler := rest.Handler(orderapp.NewService(ordermem.New()), orbittest.Logger(t))
+	boot, abort, err := start.New(runCtx, cfg, start.Provide(webstart.New, start.Value(handler)))
 	if err != nil {
 		t.Fatalf("start.New: %v", err)
 	}
-	base := "http://" + webstart.Starter.Get(boot).Addr()
+	base := "http://" + start.Resolve[*webstart.Server](boot).Addr()
 
 	done := make(chan error, 1)
 	go func() { done <- boot.Run(orbit.WithSignals()) }()
@@ -284,7 +281,7 @@ func startKafkaOnly(t *testing.T, repo order.Repository, tune ...func(*kafkastar
 	runCtx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	h.boot, h.k = testutil.StartKafka(t, runCtx, endpoints)
-	if _, err := consumer.New(h.k, h.orders, h.logs.Logger()); err != nil {
+	if err := consumer.New(h.k, h.orders, h.logs.Logger()); err != nil {
 		t.Fatalf("consumer.New: %v", err)
 	}
 	h.done = make(chan error, 1)

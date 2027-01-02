@@ -94,8 +94,8 @@ func publishOnce(t *testing.T, cfg Config, level string, opts ...Option) (seen, 
 	defer cancel()
 	logs := &bytes.Buffer{}
 	app := appConfig{Config: start.Config{Logging: start.LoggingConfig{Level: level}}, Kafka: cfg}
-	boot := newBootstrap(t, ctx, app, start.WithWriter(logs), start.With(customized(opts...)))
-	k := Starter.Get(boot)
+	boot := newBootstrap(t, ctx, app, start.WithWriter(logs), start.Provide(New, start.Value(opts)))
+	k := start.Resolve[*Kafka](boot)
 	tap := make(chan seen, 4)
 	if err := k.Subscribe("tap", func(_ context.Context, msg *messaging.Message) error {
 		tap <- snap(msg)
@@ -316,16 +316,19 @@ func TestKafka_InvalidOptions(t *testing.T) {
 	t.Run("WithErrorHandler 与 dead_letter 并用", func(t *testing.T) {
 		cfg := ordersEvents()
 		cfg["events"].Consumer.DeadLetter = "orders"
-		err := newFailing(t, context.Background(), appConfig{Kafka: cfg}, start.With(customized(WithErrorHandler(noopHandler))))
-		wantErr(t, "start.New()", `start: kafka: kafkastart: WithErrorHandler cannot be combined with dead_letter (set for "events"): keep one way to handle failures`, err)
+		err := newFailing(t, context.Background(), appConfig{Kafka: cfg},
+			start.Provide(New, start.Value([]Option{WithErrorHandler(noopHandler)})))
+		wantErr(t, "start.New()", `start: kafka/start.New: kafkastart: WithErrorHandler cannot be combined with dead_letter (set for "events"): keep one way to handle failures`, err)
 	})
 	t.Run("WithErrorIsolation(nil)", func(t *testing.T) {
-		err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(customized(WithErrorIsolation(nil))))
-		wantErr(t, "start.New()", "start: kafka: kafkastart: messaging: error isolation requires a non-nil subscription error handler", err)
+		err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()},
+			start.Provide(New, start.Value([]Option{WithErrorIsolation(nil)})))
+		wantErr(t, "start.New()", "start: kafka/start.New: kafkastart: messaging: error isolation requires a non-nil subscription error handler", err)
 	})
 	t.Run("WithReceiverCloseTimeout(-1s)", func(t *testing.T) {
-		err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()}, start.With(customized(WithReceiverCloseTimeout(-time.Second))))
-		wantErr(t, "start.New()", "start: kafka: kafkastart: receiver close timeout must not be negative, got -1s", err)
+		err := newFailing(t, context.Background(), appConfig{Kafka: ordersEvents()},
+			start.Provide(New, start.Value([]Option{WithReceiverCloseTimeout(-time.Second)})))
+		wantErr(t, "start.New()", "start: kafka/start.New: kafkastart: receiver close timeout must not be negative, got -1s", err)
 	})
 	t.Run("WithReceiverCloseTimeout(0)：不等待，合法", func(t *testing.T) {
 		use(t, context.Background(), ordersEvents(), WithReceiverCloseTimeout(0))
@@ -536,15 +539,15 @@ func TestKafka_DriverValidation(t *testing.T) {
 		want string
 	}{
 		{"连接配置", Config{"orders": {Config: kafka.Config{Brokers: []string{" "}}, Topic: "t", Producer: &kafka.ProducerConfig{}}},
-			`start: kafka: kafkastart: endpoint "orders": kafka: brokers[0] is empty`},
+			`start: kafka/start.New: kafkastart: endpoint "orders": kafka: brokers[0] is empty`},
 		{"生产参数", Config{"orders": {Config: kafka.Config{Brokers: pair}, Topic: "t", Producer: &kafka.ProducerConfig{RequiredAcks: 5}}},
-			`start: kafka: kafkastart: endpoint "orders": kafka: producer.required_acks must be -1 (all ISR) or 1 (leader), got 5`},
+			`start: kafka/start.New: kafkastart: endpoint "orders": kafka: producer.required_acks must be -1 (all ISR) or 1 (leader), got 5`},
 		{"消费参数", Config{"orders": {Config: kafka.Config{Brokers: pair}, Topic: "t", Consumer: &Subscription{ConsumerConfig: kafka.ConsumerConfig{Group: "g", StartOffset: "middle"}}}},
-			`start: kafka: kafkastart: endpoint "orders": kafka: consumer.start_offset must be earliest or latest, got "middle"`},
+			`start: kafka/start.New: kafkastart: endpoint "orders": kafka: consumer.start_offset must be earliest or latest, got "middle"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := newFailing(t, context.Background(), appConfig{Kafka: tc.cfg}, start.With(customized(WithoutPing())))
+			err := newFailing(t, context.Background(), appConfig{Kafka: tc.cfg}, start.Provide(New, start.Value([]Option{WithoutPing()})))
 			wantErr(t, "start.New()", tc.want, err)
 		})
 	}
